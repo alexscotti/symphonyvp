@@ -7,6 +7,7 @@ and 4K Blu-ray players and streaming devices work through it.
 
 This repository holds the processor and its image.
 
+- [Releases](https://github.com/alexscotti/symphonyvp/releases): the USB stick image and update files
 - [Installing](docs/install.md)
 - [User guide](docs/user-guide.md)
 - [API](docs/api.md)

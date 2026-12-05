@@ -99,11 +99,12 @@ Work through these once, in this order.
 Play an HDR film and compare: **Compare** on the Dashboard (or Play/Pause on
 the remote) shows the picture without SymphonyVP for 30 seconds.
 
-## 7. Pair the Cube's remote
+## 7. The Cube's remote
 
 The Cube's remote reaches the box in two ways:
 
-- **Infrared**, with no setup: point the remote at the Cube.
+- **Infrared**, with no setup: point the remote at the Cube. The direction
+  keys, OK, Back, Home, Menu, the playback keys, volume and mute all work.
 - **Bluetooth**, once paired: from anywhere in the room. Its pairing with
   Fire OS does not carry over, so pair it with SymphonyVP once:
 

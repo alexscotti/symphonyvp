@@ -38,7 +38,8 @@ EV_KEY = 1
 KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT = 103, 108, 105, 106
 KEY_OK = {28, 96, 352, 353}          # ENTER, KPENTER, OK, SELECT
 KEY_BACK = {1, 158}                  # ESC, BACK
-KEY_MENU = {139, 127}                # MENU, COMPOSE (some remotes)
+KEY_MENU = {139, 127, 46}            # MENU, COMPOSE (some remotes); 46: Menu over IR (CoreELEC's
+                                     # remote-config rewrites 139 to 46)
 KEY_PLAYPAUSE = {164, 207, 119}      # PLAYPAUSE, PLAY, PAUSE
 SKIP_DEVICES = ('cec_input', 'input_hdmirx', 'vad_keypad')
 EVENT = struct.Struct('llHHi')

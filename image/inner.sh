@@ -109,6 +109,8 @@ mc "$W/aml_autoscript" aml_autoscript; mc "$W/cfgload" cfgload; mc "$W/cfgload_e
 mc "$W/dtb.img" dtb.img; mc "$W/config.ini" config.ini; mc /repo/image/flash/slot.ini slot.ini
 # the start-up picture (CoreELEC's init shows /flash/oemsplash-1080.png in place of its own)
 mc /repo/image/flash/oemsplash-1080.png oemsplash-1080.png
+# the Cube remote's IR keys (CoreELEC's remote-config loads /flash/remote*.conf)
+mc /repo/image/flash/remote.conf remote.conf
 mc "$W/kernel.img" kernel_A.img; mc "$W/official/SYSTEM" SYSTEM_A; mc "$W/SLOT_A.manifest" SLOT_A.manifest
 if [ -n "${EXTRA_FLASH:-}" ] && [ -d "$EXTRA_FLASH" ]; then for f in "$EXTRA_FLASH"/*; do mc "$f" "$(basename "$f")"; echo "   flash extra: $(basename "$f")"; done; fi
 fsck.fat -n "$FAT" >/dev/null

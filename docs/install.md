@@ -112,6 +112,9 @@ with SymphonyVP once (its pairing with Fire OS does not carry over).
    paired. If it is listed under the remotes found instead, press **Pair**
    beside it.
 
+Until it is paired, the remote's direction keys, OK, Back, Home, Menu and
+the playback keys still reach the box by infrared when pointed at it.
+
 Pairing is kept across restarts and updates. To test it, press **Menu**: a
 small menu opens over the picture (Up/Down pick a setting, Left/Right change
 it, Back closes). **Play/Pause** starts a 30-second Compare. **Forget** on

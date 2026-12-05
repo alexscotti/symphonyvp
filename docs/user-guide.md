@@ -100,7 +100,7 @@ default). While the picture is bypassed a red BYPASS tag shows in its corner.
 
 Pair the remote once: **System > Remote > Find remote**, then hold the
 remote's Home button for 10 seconds; it pairs by itself (step by step in
-[Installing](install.md)). The remote works with the box only once paired.
+[Installing](install.md)). Unpaired, its keys still reach the box by infrared when pointed at it.
 
 ## On-screen messages
 

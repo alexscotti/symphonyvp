@@ -103,8 +103,9 @@ the remote) shows the picture without SymphonyVP for 30 seconds.
 
 The Cube's remote reaches the box in two ways:
 
-- **Infrared**, with no setup: point the remote at the Cube. The direction
-  keys, OK, Back, Home, Menu, the playback keys, volume and mute all work.
+- **Infrared**, with no setup: point the remote at the Cube. Every key
+  SymphonyVP uses works this way: Menu, the direction keys, OK, Back and
+  Play/Pause.
 - **Bluetooth**, once paired: from anywhere in the room. Its pairing with
   Fire OS does not carry over, so pair it with SymphonyVP once:
 

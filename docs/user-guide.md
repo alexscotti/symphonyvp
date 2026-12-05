@@ -178,8 +178,8 @@ ends a Compare from anywhere. The menu changes the active profile, like the
 web page, and closes by itself after the Menu Timeout (System > Processing,
 10 s by default). While the picture is bypassed a red BYPASS tag shows in its corner.
 
-The remote works by infrared, with no setup, when pointed at the Cube (the
-direction keys, OK, Back, Home, Menu, the playback keys, volume and mute).
+The remote works by infrared, with no setup, when pointed at the Cube: Menu,
+the direction keys, OK, Back and Play/Pause.
 Pair it once to use it over Bluetooth from anywhere in the room: **System > Remote > Find remote**,
 then hold the remote's Home button for 10 seconds; it pairs by itself (step
 by step in [Installing](install.md)).

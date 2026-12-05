@@ -1,0 +1,22 @@
+[Unit]
+Description=SymphonyVP HDMI input -> video layer (vpin)
+# The processor owns the display. Kodi is masked by the image
+# (/storage/.config/system.d/kodi.service -> /dev/null; delete it to undo).
+# After vpd: vpd sets the SDR output curve, which the kernel loads when
+# capture starts.
+After=systemd-modules-load.service symphonyvp-vpd.service
+
+[Service]
+Type=simple
+# The EDID the input presents to a source, for the 1.4 and 2.0 slots of port 0:
+# what vpapi last gave it (the Input EDID setting; vpapi keeps it current from
+# then on), else the built-in one (edid/symphonyvp.bin). Without one the input
+# offers a placeholder.
+ExecStartPre=/bin/sh -c 'f=/storage/symphonyvp/edid_port0.bin; [ -s "$f" ] || f=/storage/.vp/edid_port0.bin; cat "$f" > /sys/class/hdmirx/hdmirx0/edid_with_port'
+ExecStart=/storage/.vp/bin/vpin --port 0
+KillSignal=SIGTERM
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,3 @@
+Copied from CoreELEC/common_drivers 4dbe1c27ae176fde4c1cbef7506618fd7f62b976,
+include/uapi/amlogic/ (the kernel the image runs, image/pins.env).
+SPDX: GPL-2.0 WITH Linux-syscall-note (uapi headers, usable from user space).

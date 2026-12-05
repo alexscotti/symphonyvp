@@ -1,0 +1,344 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""edidedit.py - the web UI's EDID editor: EDID <-> editable JSON, and the
+high-level changes the editor offers: the edidjson library (vendored here),
+HDR10 (PQ), HLG, BT.2020, HDR10+, Dolby Vision and 3D toggles, and a Dolby
+Vision v2 metadata panel (getting HDR from the source is what a video
+processor's input EDID is for).
+
+Every change works on the editor's JSON, then encodes the whole EDID and
+decodes it again, so the JSON returned is exactly what the bytes say.
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import edidjson  # noqa: E402  (vendored: edidjson/VENDORED.txt)
+
+import edid as edidlib  # noqa: E402
+
+
+class EditError(ValueError):
+    pass
+
+
+def to_json(raw):
+    """EDID bytes -> pretty, annotated JSON text (`_derived` values are
+    read-only: encode() ignores them)."""
+    try:
+        return json.dumps(edidjson.decode(bytes(raw), annotate=True), indent=2)
+    except Exception as e:
+        raise EditError(f'not an EDID edidjson can read ({e})')
+
+
+def parse(text):
+    try:
+        obj = json.loads(text)
+    except (TypeError, json.JSONDecodeError) as e:
+        raise EditError(f'invalid JSON: {e}')
+    if not isinstance(obj, dict):
+        raise EditError('invalid JSON: not an EDID object')
+    return obj
+
+
+def encode(obj):
+    """The EDID object -> bytes the input can take (1-4 blocks, checksums)."""
+    try:
+        raw = edidjson.encode(obj)
+    except Exception as e:
+        raise EditError(f'encode error: {e}')
+    try:
+        return edidlib.validate(raw)
+    except edidlib.EdidError as e:
+        raise EditError(str(e))
+
+
+def normalize(obj):
+    raw = encode(obj)
+    return raw, edidjson.decode(raw, annotate=True)
+
+
+# ---- finding blocks -------------------------------------------------------------
+
+def cta_ext(obj):
+    for ext in obj.get('extensions', []):
+        if 'data_blocks' in ext:
+            return ext
+    return None
+
+
+def find(obj, **match):
+    ext = cta_ext(obj)
+    for db in (ext or {}).get('data_blocks', []):
+        if all(db.get(k) == v for k, v in match.items()):
+            return db
+    return None
+
+
+def dv_block(obj):
+    for ext in obj.get('extensions', []):
+        for db in ext.get('data_blocks', []):
+            if db.get('kind') == 'dolby_vision':
+                return db
+    return None
+
+
+# ---- features: HDR10, HLG, BT.2020, HDR10+, Dolby Vision, 3D -----------------------
+
+EOTF_PQ, EOTF_HLG, EOTF_SDR = 0x04, 0x08, 0x01
+
+DEFAULT_HDR_STATIC = {'block': 'hdr_static_metadata', 'extended_tag': 6,
+                      'name': 'hdr_static_metadata', 'eotf': EOTF_SDR, 'sm': 1}
+DEFAULT_COLORIMETRY = {'block': 'colorimetry', 'extended_tag': 5, 'name': 'colorimetry',
+                       'xvYCC601': False, 'xvYCC709': False, 'sYCC601': False, 'opYCC601': False,
+                       'opRGB': False, 'BT2020cYCC': False, 'BT2020YCC': False, 'BT2020RGB': False,
+                       'md0': False, 'default': False, 'srgb': False, 'ictcp': False,
+                       'st2113rgb': False}
+# Defaults (HDR10+ App Version 1; Dolby Vision v2, BT.2020
+# primaries, low-latency 12-bit YCbCr 4:2:2, DM v3.x, ~1000 cd/m2).
+DEFAULT_HDR10PLUS = {'block': 'vendor_video', 'extended_tag': 1, 'oui': '90-84-8B',
+                     'vendor': 'HDR10+', 'kind': 'hdr10plus', 'application_version': 1,
+                     'full_frame_peak_lum_index': 0, 'peak_lum_index': 0}
+DEFAULT_DV = {'block': 'vendor_video', 'extended_tag': 1, 'oui': '00-D0-46',
+              'vendor': 'Dolby', 'kind': 'dolby_vision', 'version': 2,
+              'dm_version': 1, 'yuv422_12bit': True, 'backlight_control': False,
+              'global_dimming': False, 'backlt_min_luma': 0, 'target_min_pq_raw': 0,
+              'interface': 'low_latency', 'supports_10b_12b_444': '12bit',
+              'target_max_pq_raw': 15,
+              'unique_gx_raw': 43, 'unique_gy_raw': 76, 'unique_rx_raw': 21,
+              'unique_ry_raw': 10, 'unique_bx_raw': 1, 'unique_by_raw': 3}
+FEATURES = ('hdr10', 'hlg', 'bt2020', 'hdr10plus', 'dolbyvision', 'threed')
+
+
+def hdmi_block(obj):
+    return find(obj, kind='hdmi')
+
+
+def three_d(obj):
+    h = hdmi_block(obj)
+    if not h or 'hdmi_video_hex' not in h:
+        return False
+    raw = bytes.fromhex(h['hdmi_video_hex'])
+    return len(raw) >= 1 and bool(raw[0] & 0x80)
+
+
+def set_3d(h, want):
+    """Set/clear 3D in the HDMI VSDB's HDMI-Video region ):
+    enable = set 3D_present (a minimal region if none); disable = clear
+    3D_present and 3D_Multi, zero the 3D length, keep the HDMI VIC list."""
+    hexs = h.get('hdmi_video_hex')
+    if want:
+        if hexs:
+            raw = bytearray.fromhex(hexs)
+            raw[0] |= 0x80
+            h['hdmi_video_hex'] = raw.hex()
+        else:
+            # A VSDB that ends at Max_TMDS_Clock has no flags byte: write it
+            # whole, or the encoder leaves the HDMI-Video region out (a toggle
+            # would silently do nothing on such a block).
+            for k in ('latency_present', 'i_latency_present', 'content_type_graphics',
+                      'content_type_photo', 'content_type_cinema', 'content_type_game'):
+                h.setdefault(k, False)
+            h['hdmi_video_present'] = True
+            h['hdmi_video_hex'] = '8000'
+    elif hexs:
+        raw = bytearray.fromhex(hexs)
+        if len(raw) >= 2:
+            vic_len = raw[1] >> 5
+            raw[0] &= 0x1F
+            raw[1] &= 0xE0
+            h['hdmi_video_hex'] = (bytes(raw[:2]) + bytes(raw[2:2 + vic_len])).hex()
+        else:
+            raw[0] &= 0x7F
+            h['hdmi_video_hex'] = raw.hex()
+
+
+def features(obj):
+    hs = find(obj, block='hdr_static_metadata')
+    eotf = (hs or {}).get('eotf', 0) or 0
+    col = find(obj, block='colorimetry') or {}
+    return {'cta': cta_ext(obj) is not None,
+            'hdmi': hdmi_block(obj) is not None,
+            'hdr10': bool(eotf & EOTF_PQ), 'hlg': bool(eotf & EOTF_HLG),
+            'bt2020': bool(col.get('BT2020YCC') or col.get('BT2020RGB')),
+            'hdr10plus': find(obj, kind='hdr10plus') is not None,
+            'dolbyvision': dv_block(obj) is not None,
+            'threed': three_d(obj)}
+
+
+def set_features(obj, want):
+    """want: {feature: bool} for the features to change. Answers the
+    normalized object."""
+    ext = cta_ext(obj)
+    if ext is None:
+        raise EditError('this EDID has no CTA-861 extension to carry these')
+    blocks = ext['data_blocks']
+
+    def changed():
+        ext['padding'] = ''          # the block set changed: let encode re-pad
+
+    for key, bit in (('hdr10', EOTF_PQ), ('hlg', EOTF_HLG)):
+        if key not in want:
+            continue
+        hs = find(obj, block='hdr_static_metadata')
+        if want[key]:
+            if hs is None:
+                hs = dict(DEFAULT_HDR_STATIC)
+                blocks.append(hs)
+            hs['eotf'] = (hs.get('eotf', 0) or 0) | bit | EOTF_SDR
+            changed()
+        elif hs is not None:
+            hs['eotf'] = (hs.get('eotf', 0) or 0) & ~bit
+            if hs['eotf'] & ~EOTF_SDR == 0:      # nothing but SDR left: no HDR block
+                blocks.remove(hs)
+            changed()
+    if 'bt2020' in want:
+        col = find(obj, block='colorimetry')
+        if want['bt2020']:
+            if col is None:
+                col = dict(DEFAULT_COLORIMETRY)
+                blocks.append(col)
+            col['BT2020YCC'] = col['BT2020RGB'] = True
+            changed()
+        elif col is not None:
+            col['BT2020YCC'] = col['BT2020RGB'] = col['BT2020cYCC'] = False
+            changed()
+    for key, kind, default in (('hdr10plus', 'hdr10plus', DEFAULT_HDR10PLUS),
+                               ('dolbyvision', 'dolby_vision', DEFAULT_DV)):
+        if key not in want:
+            continue
+        present = any(db.get('kind') == kind for db in blocks)
+        if want[key] and not present:
+            blocks.append(dict(default))
+            changed()
+        elif not want[key] and present:
+            ext['data_blocks'] = blocks = [db for db in blocks if db.get('kind') != kind]
+            changed()
+    if 'threed' in want:
+        h = hdmi_block(obj)
+        if h is None:
+            if want['threed']:
+                raise EditError('no HDMI VSDB to carry 3D')
+        else:
+            before = h.get('hdmi_video_hex')
+            set_3d(h, want['threed'])
+            if h.get('hdmi_video_hex') != before:
+                changed()
+    return normalize(obj)
+
+
+# ---- Dolby Vision v2 metadata, in people's units ----------------------------------
+
+def nits2pq(nits):
+    if nits <= 0:
+        return 0.0
+    m1, m2 = 2610.0 / 16384, 128 * (2523.0 / 4096)
+    c1, c2, c3 = 3424.0 / 4096, 32 * (2413.0 / 4096), 32 * (2392.0 / 4096)
+    ln = (nits / 10000.0) ** m1
+    return ((c1 + c2 * ln) / (1.0 + c3 * ln)) ** m2
+
+
+def clamp(v, lo, hi):
+    return max(lo, min(hi, int(round(v))))
+
+
+PRIMARIES = (('Rx', 'unique_rx_raw', 0.625, 31), ('Ry', 'unique_ry_raw', 0.25, 31),
+             ('Gx', 'unique_gx_raw', 0.0, 127), ('Gy', 'unique_gy_raw', 0.5, 127),
+             ('Bx', 'unique_bx_raw', 0.125, 7), ('By', 'unique_by_raw', 0.03125, 7))
+
+
+def dv_form(obj):
+    blk = dv_block(obj)
+    if blk is None or blk.get('version') != 2:
+        return None
+    der = blk.get('_derived', {})
+    form = {'max_cdm2': der.get('target_max_cdm2'), 'max_pq': der.get('target_max_pq'),
+            'min_pq': der.get('target_min_pq'), 'backlt_cdm2': der.get('backlt_min_luma_cdm2'),
+            'dm_version': blk.get('dm_version'), 'dm_version_str': der.get('dm_version_str'),
+            'interface': blk.get('interface'), 's444': blk.get('supports_10b_12b_444'),
+            'yuv422': blk.get('yuv422_12bit'), 'backlight_control': blk.get('backlight_control'),
+            'global_dimming': blk.get('global_dimming')}
+    form.update({k: der.get(k) for k, *_ in PRIMARIES})
+    return form
+
+
+def set_dv(obj, f):
+    """f: any of max_cdm2, min_pq, backlt_cdm2, dm_version, interface, s444,
+    yuv422, backlight_control, global_dimming, Rx..By (people's units)."""
+    blk = dv_block(obj)
+    if blk is None:
+        raise EditError('no Dolby Vision block in this EDID')
+    if blk.get('version') != 2:
+        raise EditError(f"the Dolby Vision editor takes version 2 blocks only (this is v{blk.get('version')})")
+    try:
+        if f.get('max_cdm2') is not None:
+            code = clamp(nits2pq(float(f['max_cdm2'])) * 4095, 0, 4095)
+            blk['target_max_pq_raw'] = clamp((code - 2055) / 65.0, 0, 31)
+        if f.get('min_pq') is not None:
+            blk['target_min_pq_raw'] = clamp(float(f['min_pq']) / 20.0, 0, 31)
+        if f.get('backlt_cdm2') is not None:
+            blk['backlt_min_luma'] = clamp((float(f['backlt_cdm2']) - 25) / 25.0, 0, 3)
+        if f.get('dm_version') is not None:
+            blk['dm_version'] = clamp(float(f['dm_version']), 0, 7)
+        if f.get('interface') is not None:
+            blk['interface'] = f['interface']
+        if f.get('s444') is not None:
+            blk['supports_10b_12b_444'] = f['s444']
+        for k, key in (('yuv422', 'yuv422_12bit'), ('backlight_control', 'backlight_control'),
+                       ('global_dimming', 'global_dimming')):
+            if f.get(k) is not None:
+                blk[key] = bool(f[k])
+        for k, key, base, hi in PRIMARIES:
+            if f.get(k) is not None:
+                blk[key] = clamp((float(f[k]) - base) * 256, 0, hi)
+    except (TypeError, ValueError) as e:
+        raise EditError(f'not a number: {e}')
+    return normalize(obj)
+
+
+# ---- one call for the web UI ---------------------------------------------------------
+
+def handle(req):
+    """POST /api/edid/edit: {json, op, ...} -> {json, features, dv, bytes, summary}.
+    op: 'validate' (normalize), 'features' (with `set`: {feature: bool}),
+    'dv' (with `set`: dv form values)."""
+    obj = parse(req.get('json'))
+    op = req.get('op', 'validate')
+    if op == 'validate':
+        raw, new = normalize(obj)
+    elif op == 'features':
+        want = {k: bool(v) for k, v in (req.get('set') or {}).items() if k in FEATURES}
+        raw, new = set_features(obj, want)
+    elif op == 'dv':
+        raw, new = set_dv(obj, req.get('set') or {})
+    else:
+        raise EditError(f'unknown op {op!r}')
+    return {'json': json.dumps(new, indent=2), 'features': features(new), 'dv': dv_form(new),
+            'bytes': len(raw), 'summary': edidlib.summary(raw)}
+
+
+# ---- the Input EDID's LLDV addition --------------------------------------------------
+
+LLDV_TARGETS = (203, 320, 499, 774, 1037, 1604, 2147, 2875, 3857, 6013, 9434)
+
+
+def add_lldv(raw, nits):
+    """`raw` with Dolby Vision low latency at target `nits`: any Dolby Vision
+    block the EDID already has is replaced by ours, a v2 block with the
+    low-latency interface only (a standard-interface source would send a
+    tunnel the input cannot use) and the defaults of DEFAULT_DV. Answers the
+    new bytes."""
+    obj = parse(to_json(raw))
+    ext = cta_ext(obj)
+    if ext is None:
+        raise EditError('the EDID has no CTA-861 extension to carry Dolby Vision')
+    for e in obj.get('extensions', []):          # every Dolby Vision block goes
+        if 'data_blocks' in e:
+            e['data_blocks'] = [db for db in e['data_blocks'] if db.get('kind') != 'dolby_vision']
+            e['padding'] = ''
+    ext['data_blocks'].append(dict(DEFAULT_DV))
+    try:
+        new, _ = set_dv(obj, {'max_cdm2': nits, 'interface': 'low_latency'})
+    except EditError as e:
+        raise EditError(f'Dolby Vision does not fit in this EDID ({e})')
+    return new

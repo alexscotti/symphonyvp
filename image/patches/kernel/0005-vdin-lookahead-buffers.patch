@@ -1,0 +1,63 @@
+SymphonyVP: vdin0 up to 20 buffers, 4K 422 buffers sized as written
+
+The processor's look-ahead (tonemap.ko's hold) keeps captured frames in
+vdin0's buffers until they are shown, so its depth is vdin0's buffer count
+less the ones the video layer and vdin's writer use. Measured 2026-12-05:
+12 buffers (VDIN_CANVAS_MAX_CNT; frame_buff_num above it is ignored) carry 6
+frames smoothly, 8 starve vdin.
+
+- VDIN_CANVAS_MAX_CNT 20 (12); vdin0 also takes vdin1's 8 canvas ids
+  (0x32-0x39): vdin1 is not used on the box.
+- A 4K 422 frame written 10 bit full pack (what vdin0 writes, bitdepth
+  0x2a02) is sized 2.5 bytes a pixel instead of 3 (444 8 bit "up to"):
+  ~24 MB a buffer at 3840x2160 instead of ~28.5, so more fit in the
+  codec_mm_cma pool vdin0 shares (dts frame_buff_num/cma_size set it).
+
+diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_canvas.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_canvas.c
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_canvas.c	2026-12-05 03:55:25
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_canvas.c	2026-12-05 03:55:38
+@@ -67,9 +67,11 @@
+ #endif
+ 
+ const unsigned int vdin_canvas_ids[VDIN_MAX_DEVS][VDIN_CANVAS_MAX_CNT] = {
+-	{
++	{	/* SymphonyVP: and vdin1's 8 (vdin1 is not used on the box) */
+ 		0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b,
+-		0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31
++		0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31,
++		0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
++		0x38, 0x39
+ 	},
+ 	{
+ 		0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
+@@ -506,7 +508,14 @@
+ 		 * other up to 10 bit mode
+ 		 */
+ 		if (devp->index == 0) {
+-			if (vdin_is_4k(devp)) {
++			if (vdin_is_4k(devp) && devp->full_pack == VDIN_422_FULL_PK_EN) {
++				/* SymphonyVP: 4k 422 10 bit full pack is what is
++				 * written (2.5 bytes a pixel, not 3): smaller
++				 * buffers, more of them for the look-ahead
++				 */
++				h_size = roundup((h_size * 5) / 2, devp->canvas_align);
++				devp->canvas_align_w = (h_size * 2) / 5;
++			} else if (vdin_is_4k(devp)) {
+ 				/*up to 444 8bit*/
+ 				h_size = roundup(h_size * VDIN_YUV444_8BIT_PER_PIXEL_BYTE,
+ 						 devp->canvas_align);
+diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_vf.h b/common_drivers/drivers/media/vin/tvin/vdin/vdin_vf.h
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_vf.h	2026-12-05 03:55:25
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_vf.h	2026-12-05 03:55:38
+@@ -44,7 +44,10 @@
+ 
+ #define VFRAME_DISP_MAX_NUM	25
+ #define VDIN_CANVAS_MIN_CNT	3
+-#define VDIN_CANVAS_MAX_CNT	12
++/* SymphonyVP: 20 (12): vdin0 holds frames for the processor's look-ahead
++ * (vdin0 takes vdin1's 8 canvas ids, vdin_canvas.c).
++ */
++#define VDIN_CANVAS_MAX_CNT	20
+ #define VDIN_CANVAS_INTERLACED_MIN_CNT	8
+ /* total canvas num in chips */
+ #define VDIN_TOTAL_CANVAS_NUM	20

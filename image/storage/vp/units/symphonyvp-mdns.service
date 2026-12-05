@@ -1,0 +1,21 @@
+[Unit]
+Description=SymphonyVP mDNS advert (_symphonyvp._tcp, port 80) through avahi
+# CoreELEC's avahi runs only with /storage/.cache/services/avahi.conf and reads
+# its adverts from the read-only /etc/avahi/services, so this turns it on and
+# mounts /storage/.vp/avahi there first. It also turns IPv6 on for wired links
+# (CoreELEC's connman has it off, and re-applies off whenever it brings a link
+# up, so a sysctl alone does not last): with no IPv6 address avahi leaves AAAA
+# queries unanswered, and a Mac (which asks for both) then waits 5 s on every
+# lookup of the box's name. connman saves the setting (the same one as
+# Settings > Connections > IPv6); vpapi listens on IPv4 and IPv6.
+Before=avahi-daemon.service
+After=connman.service
+Wants=avahi-daemon.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'mkdir -p /storage/.cache/services && rm -f /storage/.cache/services/avahi.disabled && touch /storage/.cache/services/avahi.conf'
+ExecStart=/bin/sh -c 'for svc in $(connmanctl services 2>/dev/null | grep -o "ethernet_[0-9a-f_]*cable"); do grep -qs "^IPv6.method=auto" /storage/.cache/connman/$svc/settings || connmanctl config $svc --ipv6 auto; done; true'
+ExecStart=/bin/sh -c 'mountpoint -q /etc/avahi/services || mount --bind /storage/.vp/avahi /etc/avahi/services'
+[Install]
+WantedBy=multi-user.target

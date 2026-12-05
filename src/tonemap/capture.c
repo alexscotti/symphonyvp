@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * capture.c - look-ahead L2: each frame measured when it is CAPTURED (part of
+ * tonemap.ko).
+ *
+ * On T7 the capture side (vdin0) has no HDR2 histogram, but vdin writes, next
+ * to the compressed frame the video layer shows, a small uncompressed copy of
+ * it (its "double write": 960x540, 4:2:2, 8 bits, one plane; measured on the
+ * Cube 2026-12-05 with vf_info). As a frame enters the look-ahead hold, a
+ * kernel thread samples that copy (every other pixel pair, every other line),
+ * converts each pixel from BT.2020 limited-range Y'CbCr to R'G'B' (still PQ)
+ * and counts max(R',G',B') into 128 bins of PQ: the same histogram the HDR2
+ * block makes when the frame is shown. The black bars the display-side search
+ * found are left out. The result goes to the daemon as a VP_TM_CAPTURED
+ * record, N frames before the frame is shown.
+ *
+ *   /sys/module/tonemap/parameters/capture_hist   1 (default): measure; 0: off
+ *   /sys/module/tonemap/parameters/capture_state  frames measured, skipped, ms
+ *   /sys/module/tonemap/parameters/dw_order       byte order of the 4:2:2
+ *       copy: 0 Y U Y V, 1 U Y V Y, 2 V Y U Y (default: measured on the Cube
+ *       2026-12-05, the Oppo's blue menu: lanes 1 and 3 equal (luma), lane 2
+ *       the higher chroma (Cb, blue)), 3 Y V Y U
+ *   /sys/module/tonemap/parameters/dw_lanes       the four byte lanes' means
+ *       on the last frame (to check dw_order on a live picture: luma lanes
+ *       vary with the picture, chroma lanes sit near 128 on grey)
+ */
+#include <linux/delay.h>
+#include <linux/dma-direction.h>
+#include <linux/kernel.h>
+#include <linux/kthread.h>
+#include <linux/mm.h>
+#include <linux/module.h>
+#include <linux/moduleparam.h>
+#include <linux/sched.h>
+#include <linux/spinlock.h>
+#include <linux/timekeeping.h>
+#include <linux/wait.h>
+#include <linux/amlogic/media/vfm/vframe.h>
+#include <linux/amlogic/media/codec_mm/codec_mm.h>
+
+#include "tonemap_uapi.h"
+#include "hold.h"
+
+static uint capture_hist = 1;
+module_param(capture_hist, uint, 0644);
+MODULE_PARM_DESC(capture_hist, "measure frames when captured (look-ahead): 1 on, 0 off");
+static uint dw_order = 2;
+module_param(dw_order, uint, 0644);
+MODULE_PARM_DESC(dw_order, "the 4:2:2 copy's byte order: 0 YUYV, 1 UYVY, 2 VYUY, 3 YVYU");
+
+/* Byte positions of Y0 U Y1 V in a pixel pair, by dw_order. */
+static const u8 lanes_of[4][4] = {
+	{ 0, 1, 2, 3 },		/* Y U Y V */
+	{ 1, 0, 3, 2 },		/* U Y V Y */
+	{ 1, 2, 3, 0 },		/* V Y U Y */
+	{ 0, 3, 2, 1 },		/* Y V Y U */
+};
+static char capture_state[96] = "idle";
+module_param_string(capture_state, capture_state, sizeof(capture_state), 0444);
+static char dw_lanes[64] = "";
+module_param_string(dw_lanes, dw_lanes, sizeof(dw_lanes), 0444);
+
+#define PENDING 8
+static struct pend {
+	unsigned long phys;
+	u32 stride, w, h;		/* bytes a line, pixels, lines */
+	u32 seq;
+} pending[PENDING];
+static unsigned int p_head, p_count;
+static DEFINE_SPINLOCK(p_lock);
+static DECLARE_WAIT_QUEUE_HEAD(p_wait);
+static struct task_struct *worker;
+static unsigned long n_done, n_skip;
+static u64 ns_total;
+
+/* hold.c, interrupt context: a captured frame, if it carries the copy. */
+void capture_frame(struct vframe_s *vf, u32 seq)
+{
+	const struct canvas_config_s *c = &vf->canvas0_config[0];
+	unsigned long flags;
+
+	if (!READ_ONCE(capture_hist))
+		return;
+	/* the copy: one plane, 4:2:2, 2 bytes a pixel, linear */
+	if (!(vf->type & VIDTYPE_COMPRESS) || vf->plane_num != 1 || !c->phy_addr ||
+	    c->block_mode || !vf->width || !vf->height || c->width < vf->width * 2 ||
+	    !(vf->type & VIDTYPE_VIU_422)) {
+		n_skip++;
+		return;
+	}
+	spin_lock_irqsave(&p_lock, flags);
+	if (p_count < PENDING) {
+		struct pend *p = &pending[(p_head + p_count) % PENDING];
+
+		p->phys = c->phy_addr;
+		p->stride = c->width;
+		p->w = vf->width;
+		p->h = vf->height;
+		p->seq = seq;
+		p_count++;
+	} else {
+		n_skip++;
+	}
+	spin_unlock_irqrestore(&p_lock, flags);
+	wake_up(&p_wait);
+}
+
+/* BT.2020 limited range, 8 bits, in 1/65536: max(R',G',B') -> PQ bin 0-127. */
+static inline unsigned int bin_of(int y, int u, int v)
+{
+	int Y = (y - 16) * 299, Cb = (u - 128) * 293, Cr = (v - 128) * 293;
+	int r = Y + ((Cr * 96639) >> 16);
+	int g = Y - ((Cb * 10784) >> 16) - ((Cr * 37444) >> 16);
+	int b = Y + ((Cb * 123299) >> 16);
+	int m = max(r, max(g, b));
+
+	return clamp(m, 0, 65535) >> 9;
+}
+
+static void measure(const struct pend *p)
+{
+	struct vp_tm_frame *r;
+	u8 *base;
+	u32 t, l, bot, rt, fw, fh, y0, y1, x0, x1, x, y, pixels = 0;
+	u64 lane[4] = { 0 }, lanes_n = 0, t0 = ktime_get_ns();
+	const u8 *ln = lanes_of[min_t(uint, READ_ONCE(dw_order), 3)];
+	int yi = ln[0], ui = ln[1], y2 = ln[2], vi = ln[3];
+
+	if (!pfn_valid(PHYS_PFN(p->phys))) {
+		n_skip++;
+		return;
+	}
+	base = page_address(pfn_to_page(PHYS_PFN(p->phys)));
+	if (!base) {
+		n_skip++;
+		return;
+	}
+	r = kzalloc(sizeof(*r), GFP_KERNEL);
+	if (!r)
+		return;
+	/* what vdin wrote, not what an earlier read of this buffer left in the cache */
+	codec_mm_dma_flush(base, p->stride * p->h, DMA_FROM_DEVICE);
+
+	/* the bars found on the shown frames, scaled to the copy */
+	tm_bars(&t, &l, &bot, &rt, &fw, &fh);
+	y0 = fh ? t * p->h / fh : 0;
+	y1 = fh ? p->h - bot * p->h / fh : p->h;
+	x0 = fw ? (l * p->w / fw) & ~1u : 0;
+	x1 = fw ? (p->w - rt * p->w / fw) & ~1u : p->w;
+	if (y1 <= y0 + 8 || x1 <= x0 + 8) {
+		y0 = 0; y1 = p->h; x0 = 0; x1 = p->w;
+	}
+	for (y = y0; y < y1; y += 2) {
+		const u8 *row = base + (size_t)y * p->stride;
+
+		for (x = x0; x + 1 < x1; x += 4) {	/* every other pixel pair */
+			const u8 *m = row + x * 2;
+
+			r->hist[bin_of(m[yi], m[ui], m[vi])]++;
+			r->hist[bin_of(m[y2], m[ui], m[vi])]++;
+			pixels += 2;
+			if ((y & 31) == 0) {
+				lane[0] += m[0]; lane[1] += m[1]; lane[2] += m[2]; lane[3] += m[3];
+				lanes_n++;
+			}
+		}
+		cond_resched();
+	}
+	/* still the same frame? (a hold this short may have shown it and given
+	 * it back; vdin may then have written a new frame into the buffer) */
+	if (!hold_is_queued(p->seq)) {
+		n_skip++;
+		kfree(r);
+		return;
+	}
+	r->version = VP_TM_VERSION;
+	r->frame = p->seq;
+	r->time_ns = ktime_get_ns();
+	r->kind = VP_TM_CAPTURED;
+	r->seq = p->seq;
+	r->pixels = pixels;
+	tm_queue_captured(r);
+	kfree(r);
+	n_done++;
+	ns_total += ktime_get_ns() - t0;
+	if (lanes_n)
+		scnprintf(dw_lanes, sizeof(dw_lanes), "%llu %llu %llu %llu",
+			  div64_u64(lane[0], lanes_n), div64_u64(lane[1], lanes_n),
+			  div64_u64(lane[2], lanes_n), div64_u64(lane[3], lanes_n));
+	scnprintf(capture_state, sizeof(capture_state), "measured %lu skipped %lu avg %llu us %ux%u",
+		  n_done, n_skip, div64_u64(ns_total, n_done * 1000), p->w, p->h);
+}
+
+static int capture_thread(void *arg)
+{
+	while (!kthread_should_stop()) {
+		struct pend p;
+		unsigned long flags;
+		bool have = false;
+
+		wait_event_interruptible(p_wait, p_count || kthread_should_stop());
+		spin_lock_irqsave(&p_lock, flags);
+		if (p_count) {
+			p = pending[p_head];
+			p_head = (p_head + 1) % PENDING;
+			p_count--;
+			have = true;
+		}
+		spin_unlock_irqrestore(&p_lock, flags);
+		if (have)
+			measure(&p);
+	}
+	return 0;
+}
+
+int capture_init(void)
+{
+	worker = kthread_run(capture_thread, NULL, "vp_capture");
+	return IS_ERR(worker) ? PTR_ERR(worker) : 0;
+}
+
+void capture_exit(void)
+{
+	if (!IS_ERR_OR_NULL(worker))
+		kthread_stop(worker);
+	worker = NULL;
+}

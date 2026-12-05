@@ -1,0 +1,314 @@
+SymphonyVP: force SDR output, optionally in a BT.2020 container
+
+aml_media parameter force_sdr_out (/sys/module/aml_media/parameters/):
+  0  stock behaviour (hdr_policy decides; the default)
+  1  HDR10/HLG/HDR10+ on the main video layer is tone mapped to SDR whatever
+     the sink supports, and kept in BT.2020: identity gamut matrix
+     (gamut_convert_process dest = BT.2020), BT.2020 NCL RGB->YCbCr output
+     matrix in the HDR block, output_format BT2020 so hdmi_packet_process
+     sends features bit 30 + primaries 9 + transfer 1, and hdmitx21 labels
+     it AVI C=extended EC=BT.2020 with no DRM infoframe, at any colour depth
+     and even to a sink without HDR support. SDR BT.2020 sources pass as BT.2020.
+  2  the same forced HDR->SDR, but as BT.709 (the stock conversion and label).
+A change counts as a signal change (amcsc re-runs its policy and packets
+at the next frame). Applied by src/kernel/build (patch -p1 in the linux tree).
+
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-03 23:00:39
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-03 23:02:56
+@@ -544,7 +544,22 @@
+ #endif
+ module_param(primary_policy, uint, 0664);
+ MODULE_PARM_DESC(primary_policy, "\n current primary_policy\n");
++
++/* SymphonyVP: HDR10/HLG/HDR10+ video on the main layer is tone mapped to
++ * SDR whatever the sink supports, and sent
++ *   1: in a BT.2020 container (no 2020->709 gamut conversion, BT.2020 output
++ *      matrix, AVI colorimetry BT.2020, no DRM infoframe),
++ *   2: as BT.709 (the stock HDR->SDR conversion).
++ * 0: the stock behaviour (hdr_policy decides).
++ * A change counts as a signal change: the next frame is processed anew.
++ */
++uint force_sdr_out;
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
++static uint cur_force_sdr_out;
++#endif
++module_param(force_sdr_out, uint, 0664);
++MODULE_PARM_DESC(force_sdr_out, "\n hdr->sdr always: 0 off, 1 bt2020 container, 2 bt709\n");
++#ifndef CONFIG_AMLOGIC_ZAPPER_CUT
+ int boot_hdr_policy(char *str)
+ {
+ 	if (strncmp("1", str, 1) == 0) {
+@@ -8880,6 +8895,12 @@
+ 			signal_change_flag |= SIG_HDR_MODE;
+ 		}
+ 
++		if (force_sdr_out != cur_force_sdr_out) {
++			pr_csc(4, "force_sdr_out changed from %d to %d.\n",
++			       cur_force_sdr_out, force_sdr_out);
++			signal_change_flag |= SIG_HDR_MODE;
++		}
++
+ 		// get source type by hdr policy
+ 		if (get_hdr_policy() == 0) {
+ 			// source type limited by sink capability
+@@ -9046,6 +9067,7 @@
+ #endif
+ 		cur_hdr_policy = get_hdr_policy();
+ 		cur_primary_policy = get_primary_policy();
++		cur_force_sdr_out = force_sdr_out;
+ 	}
+ 
+ 	if (cpu_after_eq(MESON_CPU_MAJOR_ID_G12A) &&
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.h b/common_drivers/drivers/media/enhancement/amvecm/amcsc.h
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.h	2026-12-03 23:00:39
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc.h	2026-12-03 23:02:56
+@@ -170,6 +170,7 @@
+ 
+ int get_hdr_policy(void);
+ int get_primary_policy(void);
++extern uint force_sdr_out;
+ void set_cur_hdr_policy(uint policy);
+ enum output_format_e get_force_output(void);
+ void set_force_output(enum output_format_e output);
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-03 23:00:39
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-03 23:02:56
+@@ -51,6 +51,37 @@
+ module_param(prime_mode, uint, 0664);
+ MODULE_PARM_DESC(prime_mode, "\n prime_mode\n");
+ 
++/* SymphonyVP (force_sdr_out 1): the layer's output is SDR in a BT.2020 container */
++bool sdr_bt2020_layer(enum hdr_module_sel module_sel)
++{
++	enum vd_path_e p;
++
++	if (force_sdr_out != 1)
++		return false;
++	switch (module_sel) {
++	case VD1_HDR:
++	case S5_VD1_SLICE1:
++	case S5_VD1_SLICE2:
++	case S5_VD1_SLICE3:
++		p = VD1_PATH;
++		break;
++	case VD2_HDR:
++		p = VD2_PATH;
++		break;
++	case VD3_HDR:
++		p = VD3_PATH;
++		break;
++	default:
++		return false;
++	}
++	return target_format[p] == BT2020;
++}
++
++static enum dest_hdr_type_e sdr_bt2020_dest(enum vd_path_e vd_path)
++{
++	return force_sdr_out == 1 && target_format[vd_path] == BT2020 ? DEST_HDR10 : DEST_NONE;
++}
++
+ #define INORM	50000
+ static u32 bt2020_primaries[3][2] = {
+ 	{0.17 * INORM + 0.5, 0.797 * INORM + 0.5},	/* G */
+@@ -2257,6 +2288,36 @@
+ 		}
+ 	}
+ 
++	/* SymphonyVP: force_sdr_out, HDR->SDR in a BT.2020 (1) or BT.709 (2) container */
++	if ((force_sdr_out == 1 || force_sdr_out == 2) &&
++	    cur_hdr_policy != 2 && !is_amdv_on() &&
++	    get_hdr_module_status(vd_path, vpp_index) == HDR_MODULE_ON &&
++	    (vd_path == VD1_PATH ||
++	     (vd_path == VD2_PATH && !is_video_layer_on(VD1_PATH)))) {
++		enum output_format_e sdr = force_sdr_out == 1 ? BT2020 : BT709;
++
++		switch (source_format[vd_path]) {
++		case HDRTYPE_HDR10:
++			hdr_process_mode[vd_path] = PROC_HDR_TO_SDR;
++			target_format[vd_path] = sdr;
++			break;
++		case HDRTYPE_HLG:
++			hlg_process_mode[vd_path] = PROC_HLG_TO_SDR;
++			target_format[vd_path] = sdr;
++			break;
++		case HDRTYPE_HDR10PLUS:
++			hdr10_plus_process_mode[vd_path] = PROC_HDRP_TO_SDR;
++			target_format[vd_path] = sdr;
++			break;
++		case HDRTYPE_SDR2020:
++			if (sdr_process_mode[vd_path] == PROC_BYPASS)
++				target_format[vd_path] = sdr;
++			break;
++		default:
++			break;
++		}
++	}
++
+ out:
+ 	pr_csc(4, "am_vecm: sdr_process_mode[vd_path]=%d, hdr_process_mode[vd_path]=%d, hlg_process_mode[vd_path]=%d, hdr10_plus_process_mode[vd_path]=%d, target_format[vd_path]=%d\n",
+ 		sdr_process_mode[vd_path], hdr_process_mode[vd_path], hlg_process_mode[vd_path], hdr10_plus_process_mode[vd_path], target_format[vd_path]);
+@@ -2730,11 +2791,15 @@
+ 	}
+ 	/* none hdr+ and cuva*/
+ 	if (f_h) {
++		static u32 last_sdr_features;
++
+ 		if (vd_signal.signal_type == SIGNAL_SDR &&
+-			last_signal_type == SIGNAL_SDR) {
++			last_signal_type == SIGNAL_SDR &&
++			(!force_sdr_out || send_info.features == last_sdr_features)) {
+ 			return;
+ 		}
+ 		last_signal_type = vd_signal.signal_type;
++		last_sdr_features = send_info.features;
+ 		f_h(&send_info);
+ 		notify_vd_signal_to_amvideo(&vd_signal, vpp_index);
+ 	}
+@@ -3383,7 +3448,8 @@
+ 				hdr_proc(vf, OSD3_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
+ 			}
+ 		} else if (hdr_process_mode[vd_path] == PROC_HDR_TO_SDR) {
+-			gamut_convert_process(vinfo, source_type, vd_path, &m, 8, DEST_NONE);
++			gamut_convert_process(vinfo, source_type, vd_path, &m, 8,
++					      sdr_bt2020_dest(vd_path));
+ 			eo_clip_proc(master_info, eo_sel);
+ 			if (vd_path == VD1_PATH)
+ 				hdr_proc_multi_slices(vf, VD1_HDR, HDR_SDR,
+@@ -3423,13 +3489,19 @@
+ 			hdr_proc(vf, OSD2_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
+ 			hdr_proc(vf, OSD3_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
+ 		} else if (hlg_process_mode[vd_path] == PROC_HLG_TO_SDR) {
++			struct matrix_s *gm = NULL;
++
++			if (sdr_bt2020_dest(vd_path) == DEST_HDR10) {
++				gamut_convert_process(vinfo, source_type, vd_path, &m, 8, DEST_HDR10);
++				gm = &m;
++			}
+ 			if (vd_path == VD1_PATH)
+ 				hdr_proc_multi_slices(vf, VD1_HDR, HLG_SDR,
+-					vinfo, NULL, s5_silce_mode, vpp_index);
++					vinfo, gm, s5_silce_mode, vpp_index);
+ 			else if (vd_path == VD2_PATH)
+-				hdr_proc(vf, VD2_HDR, HLG_SDR, vinfo, NULL, vpp_index);
++				hdr_proc(vf, VD2_HDR, HLG_SDR, vinfo, gm, vpp_index);
+ 			else if (vd_path == VD3_PATH)
+-				hdr_proc(vf, VD3_HDR, HLG_SDR, vinfo, NULL, vpp_index);
++				hdr_proc(vf, VD3_HDR, HLG_SDR, vinfo, gm, vpp_index);
+ 			hdr_proc(vf, OSD1_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
+ 			hdr_proc(vf, OSD2_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
+ 			hdr_proc(vf, OSD3_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
+@@ -3472,7 +3544,8 @@
+ 			hdr_proc(vf, OSD2_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
+ 			hdr_proc(vf, OSD3_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
+ 		} else if (hdr10_plus_process_mode[vd_path] == PROC_HDRP_TO_SDR) {
+-			gamut_convert_process(vinfo, source_type, vd_path, &m, 8, DEST_NONE);
++			gamut_convert_process(vinfo, source_type, vd_path, &m, 8,
++					      sdr_bt2020_dest(vd_path));
+ 			if (vd_path == VD1_PATH)
+ 				hdr_proc_multi_slices(vf, VD1_HDR, HDR10P_SDR,
+ 					vinfo, &m, s5_silce_mode, vpp_index);
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c	2026-12-03 23:00:39
++++ b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c	2026-12-03 23:01:02
+@@ -3937,6 +3937,11 @@
+ 			hdr_mtx_param.mtx_cgain[i] = rgb2ycbcr_709[i];
+ 			hdr_mtx_param.mtx_ogain[i] = rgb2ycbcr_709[i];
+ 			hdr_mtx_param.mtx_out[i] = rgb2ycbcr_709[i];
++			if (sdr_bt2020_layer(module_sel)) {
++				hdr_mtx_param.mtx_cgain[i] = rgb2ycbcr_ncl2020[i];
++				hdr_mtx_param.mtx_ogain[i] = rgb2ycbcr_ncl2020[i];
++				hdr_mtx_param.mtx_out[i] = rgb2ycbcr_ncl2020[i];
++			}
+ 		}
+ 		hdr_mtx_param.mtx_on = MTX_ON;
+ 		hdr_mtx_param.p_sel = hdr_process_select;
+@@ -3962,6 +3967,10 @@
+ 			hdr_mtx_param.mtx_cgain[i] = rgb2ycbcr_709[i];
+ 			hdr_mtx_param.mtx_ogain[i] = rgb2ycbcr_ncl2020[i];
+ 			hdr_mtx_param.mtx_out[i] = rgb2ycbcr_709[i];
++			if (sdr_bt2020_layer(module_sel)) {
++				hdr_mtx_param.mtx_cgain[i] = rgb2ycbcr_ncl2020[i];
++				hdr_mtx_param.mtx_out[i] = rgb2ycbcr_ncl2020[i];
++			}
+ 		}
+ 		hdr_mtx_param.mtx_on = MTX_ON;
+ 		hdr_mtx_param.p_sel = hdr_process_select;
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.h b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.h
+--- a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.h	2026-12-03 23:00:39
++++ b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.h	2026-12-03 23:01:02
+@@ -85,6 +85,8 @@
+ 			      struct vinfo_s *vinfo,
+ 			      struct matrix_s *gmt_mtx,
+ 			      enum vpp_index_e vpp_index);
++/* SymphonyVP: the layer's output is SDR in a BT.2020 container (amcsc_pip.c) */
++bool sdr_bt2020_layer(enum hdr_module_sel module_sel);
+ 
+ enum mtx_csc_e {
+ 	MATRIX_NULL = 0,
+diff -ru a/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c b/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c
+--- a/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c	2026-12-03 23:00:39
++++ b/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c	2026-12-03 23:02:56
+@@ -857,6 +857,11 @@
+ 
+ #define GET_LOW8BIT(a)	((a) & 0xff)
+ #define GET_HIGH8BIT(a)	(((a) >> 8) & 0xff)
++#ifdef CONFIG_AMLOGIC_MEDIA_ENHANCEMENT_VECM
++extern uint force_sdr_out; /* amvecm/amcsc.c (SymphonyVP) */
++#else
++#define force_sdr_out 0
++#endif
+ static struct master_display_info_s drm_config_data;
+ static void hdmitx_set_drm_pkt(struct master_display_info_s *data)
+ {
+@@ -872,6 +877,7 @@
+ 	enum hdmi_hdr_transfer hdr_transfer_feature = T_UNKNOWN;
+ 	enum hdmi_hdr_color hdr_color_feature = C_UNKNOWN;
+ 	unsigned int colormetry = 0;
++	bool sdr2020 = false;
+ 
+ 	HDMITX_DEBUG_PACKET("%s[%d]\n", __func__, __LINE__);
+ 
+@@ -881,6 +887,13 @@
+ 		hdr_transfer_feature = (data->features >> 8) & 0xff;
+ 		hdr_color_feature = (data->features >> 16) & 0xff;
+ 		colormetry = (data->features >> 30) & 0x1;
++		/* SymphonyVP (force_sdr_out 1): SDR in a BT.2020 container is
++		 * labelled BT.2020 with no DRM infoframe, at any colour depth
++		 * and whether or not the sink takes HDR.
++		 */
++		sdr2020 = force_sdr_out == 1 && colormetry &&
++			hdr_transfer_feature == T_BT709 &&
++			hdr_color_feature == C_BT2020;
+ 	} else {
+ 		memset(&drm_config_data, 0, sizeof(struct master_display_info_s));
+ 	}
+@@ -905,7 +918,8 @@
+ 				hdr_transfer_feature == T_BT709) {
+ 				/* for 8bit mode, also send hdr.sdr packet, not return here */
+ 				HDMITX_DEBUG_PACKET("%s: send hdr.sdr pkt\n", __func__);
+-			} else if (!(hdev->tx_comm.config_csc_en && is_support_y422(prxcap))) {
++			} else if (!sdr2020 &&
++				   !(hdev->tx_comm.config_csc_en && is_support_y422(prxcap))) {
+ 				hdev->hdr_transfer_feature = T_BT709;
+ 				hdev->hdr_color_feature = C_BT709;
+ 				hdev->colormetry = 0;
+@@ -968,7 +982,7 @@
+ 		}
+ 	}
+ 
+-	if (!data || !hdev->tx_comm.rxcap.hdr_info2.hdr_support) {
++	if (!data || (!hdev->tx_comm.rxcap.hdr_info2.hdr_support && !sdr2020)) {
+ 		drm_hb[1] = 0;
+ 		drm_hb[2] = 0;
+ 		drm_db[0] = 0;
+@@ -1060,7 +1074,7 @@
+ 	/* bt2020 + gamma transfer */
+ 	if (hdev->hdr_transfer_feature == T_BT709 &&
+ 	    hdev->hdr_color_feature == C_BT2020) {
+-		if (hdev->sdr_hdr_feature == 0) {
++		if (hdev->sdr_hdr_feature == 0 || sdr2020) {
+ 			hdmi_drm_infoframe_set(NULL);
+ 			hdmi_avi_infoframe_config(CONF_AVI_BT2020, SET_AVI_BT2020);
+ 		} else if (hdev->sdr_hdr_feature == 1) {

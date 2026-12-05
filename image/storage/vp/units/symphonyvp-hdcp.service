@@ -1,0 +1,24 @@
+[Unit]
+Description=SymphonyVP HDCP keys (the device's own, through its secure firmware)
+# The Cube keeps its HDCP keys in its secure firmware. Fire OS loads them at
+# boot with its tee_hdcp (on the Cube's own vendor partition, which CoreELEC
+# mounts at /vendor): HDMI output and input, 1.4 and 2.2. Loaded before the
+# input opens, the input enables 2.2 itself (its "merge HDCP RX 22 firmware
+# failed" message does not matter on the T7: measured 2026-12-04, an Oppo
+# authenticates 2.2). Without the input keys a source
+# that requires HDCP gets no authentication and sends black (an Oppo) or an
+# unencrypted picture only (a Dune). Run once, before the input opens, after
+# CoreELEC's OP-TEE supplicant. The firmware output goes to /tmp: nothing is
+# written to the Cube's internal storage.
+After=opentee_linuxdriver.service
+Before=symphonyvp-input.service
+ConditionPathExists=/vendor/bin/tee_hdcp
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=LD_LIBRARY_PATH=/vendor/lib:/system/lib
+ExecStart=-/vendor/bin/tee_hdcp -o /tmp/hdcp_rx22_firmware.le
+
+[Install]
+WantedBy=multi-user.target

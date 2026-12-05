@@ -1,0 +1,244 @@
+# SymphonyVP user guide
+
+SymphonyVP turns a Fire TV Cube (3rd generation) into an HDR video processor:
+a player's HDMI output goes into the Cube, and the Cube sends a tone-mapped
+picture on to your display. It is not a player and runs no apps.
+
+This guide describes what works today. Anything not listed here is not built
+yet; anything marked *untested* has not been checked on real hardware.
+
+## What you need
+
+- A Fire TV Cube, 3rd generation, with its bootloader unlocked (see
+  Pro-me3us's XDA thread
+  [[UNLOCK/MAGISK/TWRP] FireTV 3rd gen Cube (gazelle)](https://xdaforums.com/t/unlock-magisk-twrp-firetv-3nd-gen-cube-gazelle-ps7718.4800530/), and
+  [Installing SymphonyVP](install.md)).
+  SymphonyVP does not change Fire OS; it boots from a USB stick.
+- A USB stick of 8 GB or more.
+- Wired Ethernet on the same network as the phone or computer you will use
+  to set it up.
+- An HDR10 source (a disc player or media player) and a display.
+
+## Installing
+
+See [Installing SymphonyVP](install.md): unlocking the Cube, writing the USB
+stick, connecting it, and the first setup.
+
+## The web page
+
+Open `http://symphony-vp-0.local/` (or the Cube's IP address) in a browser
+on the same network. Everything is set there; every change reaches the
+picture at once.
+
+- **Dashboard**: the input and output signal, the measured peak and average
+  brightness, and two live charts: how bright the picture is right now (a
+  histogram), and the tone curve in use. The table under the charts gives the
+  curve as numbers.
+- **Tune**: the active profile's settings (below). **Undo** takes back the
+  last change (up to 20).
+- **Profiles**: keep several sets of settings (for example "Film" and
+  "Night"), copy, rename, reorder, delete, and choose which one is active.
+- **System**: the software version and updates, the input EDID, and a
+  settings backup you can download and restore.
+
+## Settings
+
+| Setting | What it does |
+|---|---|
+| Display Peak | How bright your display is with full white, in nits (20 to 4000). The tone curve maps the film's highlights into this. Projectors are often 48 to 150 nits; TVs 200 and more. |
+| Display Black | Your display's black level, in nits. |
+| Display Gamma | The gamma your display is set to: 2.2 (most TVs), 2.4 (a display calibrated for a dark room, often a projector) or BT.1886 (2.4 adjusted for the display's black level). The dashboard shows which one the output is made for. |
+| Measure | Which part of the frame the brightness is measured in: the picture without black bars (found automatically; subtitles in the bars are never measured), the same without the subtitle band at the bottom of the picture, or the whole frame. |
+| Curve | The tone mapping function, from libplacebo: Spline (default), BT.2390, BT.2446a, ST 2094-40, Reinhard, Hable, Clip. |
+| Brightness | Exposure before the curve, in steps of a quarter stop. |
+| Scene Adaptation | How far the curve's knee follows the scene's average brightness. |
+| Contrast | Spline only: higher keeps midtone contrast, lower keeps highlight detail. |
+| Mode | Dynamic: the curve follows each scene's measured peak. Static: a fixed source peak (1000 to 10000 nits). |
+| Peak Percentile | Which share of the brightest pixels count as the peak (99.995 by default). |
+| Smoothing | Over how many frames the measured peak is smoothed. |
+| Scene Cut | How readily a jump in brightness counts as a new scene. |
+
+The measured peak follows libplacebo's own peak detection; letterbox bars do
+not count towards the average.
+
+## Measuring the display
+
+**Display** page: test patterns drawn over the picture in the box's output
+signal. For Display Peak, show a white window (10 % of the screen, level 100)
+and measure it with a meter; enter the reading in the profile's Display Peak.
+For Display Black, show a black field. The remote's Back key, or Stop, ends a
+pattern; it ends by itself after 15 minutes.
+
+## Look-ahead
+
+**System > Processing > Look-ahead** (Off, or 2 to 10 frames). The box holds
+each frame back that many frames and measures it the moment it arrives, so
+the curve for each frame is made knowing what comes next: the picture makes
+room for a bright highlight before it is shown instead of reacting after it,
+holds while it is on screen, and a scene cut changes the curve on exactly its
+first frame. The picture is delayed by that many frames (10 frames is about
+0.4 s at 24 fps; the Dashboard shows the time): set your AVR's audio delay
+(lip sync) to the same, or the sound will lead the picture. Use Off for games.
+
+## Recorder
+
+**Recorder** page: while an HDR or Dolby Vision film plays, Record keeps what
+the box measures on each frame (up to 5 minutes). Download it to attach to a
+bug report. Replay runs the recording through the box with the current
+settings and plots the peak the curve is made for, recorded against now, with
+the scene cuts: change Smoothing or Scene Cut in Tune, replay, and compare on
+the same frames.
+
+## The remote and the on-screen menu
+
+The Cube's own remote opens a small menu over the picture: **Menu** opens and
+closes it, **Up/Down** pick a setting, **Left/Right** change it, **OK** runs
+Compare or opens More settings, **Back** goes back. **Play/Pause** starts or
+ends a Compare from anywhere. The menu changes the active profile, like the
+web page, and closes by itself after the Menu Timeout (System, 10 s by
+default). While the picture is bypassed a red BYPASS tag shows in its corner.
+
+Pair the remote once: **System > Remote > Find remote**, then hold the
+remote's Home button for 10 seconds; it pairs by itself. Unpaired, the
+remote's IR still reaches the box when pointed at it.
+
+## On-screen messages
+
+A controller (a home automation system, a script) can put text over the
+picture for a while: the volume, the film's format, anything. **Display >
+On-screen messages** defines the AREAS it can use: where the text goes (one
+of nine positions, inside the picture or on the whole screen), how it looks
+(size, colours, background, corners, width, lines) and how long it stays.
+A new box has none: the controller usually defines the ones it uses when
+it starts, or you define them here. The controller sends the area, the text and, if it wants, the seconds
+(`POST /api/osd/show`, see the API); newer text in an area replaces the old.
+
+## Maintenance
+
+**System > Maintenance**: download the logs or a support bundle (attach it to
+a bug report), restart the box, or reset every setting to its default
+(Factory reset: profiles, processor settings, picture position, the
+uploaded EDID and the on-screen message areas; the network and the remote stay paired).
+
+## Copy protection (HDCP)
+
+The box uses the Cube's own HDCP keys, loaded from its Fire OS at start-up,
+so players that require HDCP (Blu-ray and 4K Blu-ray players, streaming
+devices) work through it: HDCP 1.4 and 2.2 on the input and the output.
+
+## Screen
+
+Fits the picture to your screen. **System > Screen**, the Screen setting:
+
+| Choice | For |
+|---|---|
+| Off | The whole picture on the whole screen. |
+| Image Shift | A screen where every picture's lower edge must sit at the same height, such as a constant-height screen with a top mask, or a projector whose lens is set for one picture. The picture is moved so its lower (or upper) edge lines up with the Reference picture's. |
+| Anamorphic Lens | A projector with an anamorphic lens. The black bars are cropped and the picture stretched taller by the Lens Factor (1.33 for most lenses), so a wide film fills the screen; a 16:9 picture is shown narrower, filling the screen's height. |
+| Stretch | A picture narrower than 16:9 (4:3) stretched evenly to the full width. |
+| Panorama | The same, keeping the middle of the picture as it is and stretching the sides. |
+
+Image Shift also has Reference (the aspect ratio your lens and screen are set
+for) and Align (bottom or top edge). Trim moves the picture a little further,
+and Zoom shrinks it slightly, for Image Shift and Anamorphic Lens.
+
+The Screen works from the picture's aspect ratio, which a home-automation
+system that knows the film's aspect ratio tells the box (see `docs/api.md`,
+`/api/screen`). With none set, the picture counts as the whole 16:9 frame.
+The page shows the ratio in use and how the picture is shown.
+
+## Scaling
+
+**System > Scaling**. Scaling Filter: how the picture is resized to the
+output. Automatic (the default) picks a filter for each resize; Lanczos is
+the sharpest, Soft the smoothest. Super Resolution turns on the hardware
+upscaler that sharpens as it enlarges, for a 1080p picture on a 4K display.
+
+## 3D
+
+**System > 3D**. A 3D source (Blu-ray 3D, sent as frame packing) is passed
+on in 3D when your display accepts 3D at that resolution and frame rate;
+otherwise the box shows it in 2D (the left eye). Choose 2D to always watch in
+2D. The page shows whether the input and the output are 3D. Tone mapping
+does not apply (3D is SDR), and of the Screen settings only the vertical
+shift is used while the output is 3D: both eyes move together. The on-screen
+menu and messages appear in both eyes.
+
+A player sends 3D only when it is told the display takes it. The built-in
+EDID does not offer 3D: use Follow Display with a 3D display, or a custom
+EDID with 3D switched on (Edit EDID, below).
+
+## Input EDID (what the source is told)
+
+A source picks its resolution, frame rate and HDR from the EDID the box's
+HDMI input shows it. **System > Input EDID** chooses that EDID:
+
+| Choice | What the source sees |
+|---|---|
+| Follow Display (default) | An exact copy of your display's EDID. Change the display and the source is told at once. |
+| Built-in | Everything the box takes in: up to 4K60, HDR10 and HLG. |
+| Custom | An EDID file you upload (choose Custom, then **Upload EDID file**), exactly as it is. |
+
+Follow Display passes on everything the display says, including what the box
+cannot take in (above 4K60, HDMI 2.1 features, Dolby Vision), and an SDR
+display means the source sends SDR, which the box passes through. For HDR
+from the source to an SDR display or projector, use Built-in, or upload an
+EDID that offers HDR.
+
+The page shows the display's EDID beside the one the input presents, and
+both can be downloaded.
+
+**Add LLDV** adds Dolby Vision low latency to whichever EDID is chosen above.
+A player that supports it then sends its Dolby Vision picture, already
+mapped to **LLDV Target**. With a high target (the default, 3,857 nits) the
+player hardly changes the picture and SymphonyVP tone maps it; with a target
+at your display's peak, the player's Dolby Vision tone mapping does the work.
+Switch it off and the EDID is exactly as before.
+
+**Edit EDID** opens an editor. Load the display's EDID, the one the input
+presents, the built-in or custom one, or an EDID file; switch HDR10, HLG,
+BT.2020, HDR10+, Dolby Vision or 3D on and off (with the Dolby Vision
+details: peak brightness, colour primaries, interface), or change any field
+in the EDID itself. **Use as custom EDID** makes the input present it;
+**Save .bin** downloads it. For example, to get HDR from the source with an
+SDR display: load the display's EDID, switch HDR10 on, and use it. When the choice changes what the input presents, the
+source briefly loses the picture while it reads the new EDID.
+
+## What it does today, and does not
+
+- HDR10 input is tone mapped to SDR, and so is Dolby Vision from a player
+  that sends low latency Dolby Vision (Add LLDV, below). HLG input and other
+  Dolby Vision are not handled by SymphonyVP's curve yet; SDR input passes
+  through.
+- The output follows the input's frame rate (23.976, 24, 25, 29.97, 30, 50,
+  59.94 or 60) at the input's resolution, or the largest the display offers at
+  that rate, so films are not converted to 60 Hz.
+- HDR10 output (tone mapped to the display's peak) is not built yet.
+
+## Updates and reverting
+
+The Cube keeps two installed versions, in slots A and B. **System > Software**
+shows both, which one is running, and which one starts next.
+
+- **Install update file**: choose a `symphonyvp-cube-<version>.vpupdate`
+  file. The box checks every part of it, writes it into the slot that is not
+  running and restarts into it (about a minute without picture). The version
+  you were running stays installed.
+- If the new version does not come up properly within three minutes (its web
+  page does not answer, or the video input does not start), the box goes back
+  to the previous version by itself, and the page says what happened.
+- **Go back to <version>**: start the other slot's version again.
+
+Your settings, profiles and input EDID are kept across updates and going back.
+
+If a new version's kernel stops with an error, the box restarts by itself
+into the previous version. If it hangs instead (no picture and no web page
+after a few minutes), switch the box off and on: while a new version is on
+trial, starting from power-on always starts the previous version.
+
+## For developers
+
+The HTTP API the web page uses is documented in `docs/api.md`; every setting
+and its range comes from `/api/schema`, so other clients can draw themselves
+from the box's own description. The box also announces itself on the network
+as `_symphonyvp._tcp` (port 80).

@@ -1,0 +1,16 @@
+[Unit]
+Description=SymphonyVP: the software in /storage matches the running slot
+# Before everything that runs from /storage/.vp or /storage/.symphony. Only
+# acts when the box came up in a slot nobody prepared for (a fallback, a
+# hand-edited slot.ini): puts that slot's software back and restarts once.
+DefaultDependencies=no
+After=local-fs.target
+Before=symphonyvp-tonemap.service symphonyvp-vpd.service symphonyvp-input.service symphonyvp-api.service symphonyvp-mdns.service symphony-servreg.service symphony-registry.service symphony-usb.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /storage/.vp/vpapi/vpupdate.py sync
+
+[Install]
+WantedBy=multi-user.target

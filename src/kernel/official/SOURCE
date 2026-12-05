@@ -1,0 +1,11 @@
+Module.symvers: the exported symbols of the CoreELEC 22.0-Piers_rc1 kernel
+(5.15.196, linux-amlogic 968a93c2 + common_drivers 4dbe1c27, clang 17) with
+their modversions checksums, read from a running Cube (/proc/kallsyms +
+/proc/kcore: __ksymtab*, __kcrctab*) by tools/ksymvers on 2026-12-03.
+Cross-checked: module_layout 0xab95d40c and _printk 0x92997ed8 equal the
+checksums in the release's own wifi_dummy.ko. Regenerate for a new release.
+
+config: the same kernel's /proc/config.gz (modprobe configs), 2026-12-03.
+release: its /proc/version. vermagic: the vermagic of the release's modules
+(modinfo -F vermagic on any .ko in SYSTEM's /lib/modules/5.15.196).
+src/kernel/build checks our kernel against all four.

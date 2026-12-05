@@ -1,0 +1,915 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * vpd - the SymphonyVP curve daemon (phase 3 core: measure, smooth, curve).
+ *
+ * Per frame, from tonemap.ko (/dev/symphonyvp_tm, tonemap_uapi.h):
+ *   1. Measure, like libplacebo's peak detection: the peak is a percentile of
+ *      the frame's 128-bin max(R,G,B) histogram over all pixels (bins are
+ *      PQ-uniform: bin i covers PQ [i/128, (i+1)/128)), interpolated inside
+ *      its bin, never below PQ 0.5 (~92 nits, where libplacebo's
+ *      histogram starts); the average is the mean PQ of the pixels above the black
+ *      cutoff (1% PQ: bin 0), so letterbox bars do not count.
+ *   2. Smooth, as libplacebo does: an IIR low-pass with coefficient
+ *      1 - exp(-1 / --smoothing frames) on the peak and the average; then a
+ *      scene change, the frame average differing from the smoothed one by
+ *      `--scene-low` to `--scene-high` % PQ (weighted by the share of
+ *      non-black picture), blends toward the frame (smoothstep), fully at
+ *      the high threshold.
+ *   3. Curve: libplacebo's tone mapping function (`--curve`, default spline)
+ *      from [0, smoothed peak] to [display black, display peak], sampled at
+ *      the 149 points of the HDR2 block's gain LUT and written back.
+ * Output full scale (SDR white) is the display peak. The gain LUT tops out at
+ * 64x on a 10000-nit scale, so white cannot sit below ~157 nits with the
+ * kernel's SDR output curve; for a dimmer display vpd writes its own output
+ * curve into aml_media's oe_y_lut_sdr with white at 1/out_scale of its input
+ * (out_scale = 157 / display peak) and computes its gains for it, down to
+ * 20 nits. It makes the kernel load a new curve at the next frame (aml_media
+ * vp_oe_seq, kernel patch 0004) and puts the kernel's own back when it exits.
+ * If vpd stops, tonemap.ko returns to its fixed curve after 2 s.
+ *
+ * Settings come from the command line and, with --config FILE, from that
+ * file (key=value lines, the same names without "--", e.g. display_peak=200),
+ * re-read whenever it changes: vpapi writes it from the active profile.
+ * Every 6 frames vpd writes its live state to --status FILE (JSON, atomic):
+ * the measurements, the histogram and the curve, for the API and web UI.
+ *
+ *   vpd [--config file] [--status file] [--display-peak nits] [--display-black nits]
+ *       [--curve name] [--brightness ev] [--contrast c] [--knee k] [--percentile p]
+ *       [--smoothing frames] [--scene-low pq%] [--scene-high pq%] [--fixed-peak nits]
+ *       [--log-s seconds]
+ *
+ * Display gamma (--gamma / config "gamma"): the output curve is 2.2 (the
+ * kernel's own table at 157 nits and up), 2.4 or BT.1886 (from display_peak
+ * and display_black), all on the kernel's axis and scaled the same way.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/stat.h>
+
+#include <libplacebo/tone_mapping.h>
+
+#include "../tonemap/tonemap_uapi.h"
+
+/* The kernel's SDR output curves (common_drivers 4dbe1c27, set_hdr2_v0.c). */
+#define OE_POINTS 149
+#define OE_PARAM "/sys/module/aml_media/parameters/oe_y_lut_sdr"
+static const int oe_normal[OE_POINTS] = {
+	0, 0, 0, 1, 1, 2, 2, 4, 5, 6, 6, 7,
+	7, 8, 9, 9, 10, 11, 12, 13, 14, 15, 16, 18,
+	19, 21, 23, 24, 26, 29, 31, 34, 36, 40, 43, 46,
+	49, 55, 59, 64, 68, 75, 81, 87, 93, 98, 103, 107,
+	112, 116, 120, 124, 128, 135, 141, 147, 153, 159, 165, 170,
+	175, 185, 194, 202, 210, 218, 226, 233, 240, 253, 266, 277,
+	289, 299, 309, 319, 329, 347, 364, 380, 396, 410, 424, 438,
+	451, 476, 499, 521, 542, 562, 582, 600, 618, 652, 684, 714,
+	743, 771, 797, 823, 847, 894, 938, 979, 1019, 1056, 1093, 1127,
+	1161, 1225, 1285, 1342, 1396, 1448, 1497, 1545, 1591, 1679, 1761, 1839,
+	1913, 1984, 2052, 2118, 2181, 2301, 2414, 2520, 2622, 2719, 2812, 2902,
+	2989, 3072, 3153, 3231, 3308, 3382, 3454, 3525, 3593, 3661, 3727, 3791,
+	3854, 3916, 3977, 4037, 4095,
+};
+static int write_oe(const int *t)
+{
+	char buf[OE_POINTS * 6];
+	int n = 0;
+	FILE *f = fopen(OE_PARAM, "w");
+
+	if (!f)
+		return -1;
+	for (int i = 0; i < OE_POINTS; i++)
+		n += snprintf(buf + n, sizeof(buf) - n, "%s%d", i ? "," : "", t[i]);
+	int ok = fputs(buf, f) >= 0;
+	return fclose(f) == 0 && ok ? 0 : -1;
+}
+
+/* The SDR output curve for a display gamma: "2.2" (the kernel's own tables,
+ * exactly), "2.4" (a pure power) or "bt1886" (ITU-R BT.1886 for this
+ * display's white and black). Input: linear light on the gain LUT's axis,
+ * display white at 1/out_scale (see output_scale()); output 0-4095.
+ * The kernel copies the curve into the HDR block only when its HDR mode is set
+ * up again; bumping aml_media vp_oe_seq (kernel patch 0004) makes that the
+ * next frame. */
+#define OE_SEQ "/sys/module/aml_media/parameters/vp_oe_seq"
+
+/* The gain LUT reaches at most 64x on a 10000-nit scale, so display white
+ * (the output curve's full input) cannot sit below ~157 nits of that scale;
+ * for a dimmer display the output curve takes white at 1/out_scale of its
+ * input instead, which the gains then reach. Any display peak down to 20. */
+static double output_scale(double display_peak)
+{
+	return display_peak >= 157 ? 1 : 157 / display_peak;
+}
+
+static void build_oe(int *t, const char *gamma, double out_scale, double white, double black)
+{
+	extern double x_nits[];
+	double g = 2.4;
+
+	if (!strcmp(gamma, "2.2") && out_scale == 1) {
+		memcpy(t, oe_normal, sizeof(int) * OE_POINTS);	/* the kernel's own, exactly */
+		return;
+	}
+	if (!strcmp(gamma, "2.2"))
+		g = 2.2;
+	/* BT.1886: L = a * max(V + b, 0)^2.4, so V = (L / a)^(1/2.4) - b */
+	double rw = pow(white, 1 / g), rb = pow(fmax(black, 0), 1 / g);
+	double a = pow(rw - rb, g), b = rb / (rw - rb);
+	for (int i = 0; i < OE_POINTS; i++) {
+		double f = fmin(1, x_nits[i] / 10000 * out_scale);	/* share of white */
+		double v;
+
+		if (!strcmp(gamma, "bt1886"))
+			v = pow(f * white / a, 1 / g) - b;
+		else
+			v = pow(f, 1 / g);
+		t[i] = (int)lround(4095 * fmin(1, fmax(0, v)));
+	}
+}
+
+/* Write the curve when it differs from the last one written, and make the
+ * kernel take it at the next frame. */
+static int set_oe(const char *gamma, double out_scale, double white, double black)
+{
+	static int last[OE_POINTS];
+	static int have;
+	int t[OE_POINTS];
+
+	build_oe(t, gamma, out_scale, white, black);
+	if (have && !memcmp(t, last, sizeof(t)))
+		return 0;
+	if (write_oe(t) < 0)
+		return -1;
+	memcpy(last, t, sizeof(t));
+	have = 1;
+	FILE *f = fopen(OE_SEQ, "r+");
+	if (f) {
+		unsigned int seq = 0;
+
+		if (fscanf(f, "%u", &seq) != 1)
+			seq = 0;
+		rewind(f);
+		fprintf(f, "%u\n", seq + 1);
+		fclose(f);
+	}
+	return 0;
+}
+
+static volatile sig_atomic_t stop_requested;
+static void on_signal(int sig) { (void)sig; stop_requested = 1; }
+
+/* SMPTE ST 2084 */
+static const double M1 = 2610.0 / 16384, M2 = 2523.0 / 4096 * 128;
+static const double C1 = 3424.0 / 4096, C2 = 2413.0 / 4096 * 32, C3 = 2392.0 / 4096 * 32;
+
+static double pq_to_nits(double e)
+{
+	if (e <= 0)
+		return 0;
+	double p = pow(e, 1 / M2);
+	double n = p - C1 > 0 ? p - C1 : 0;
+	return 10000 * pow(n / (C2 - C3 * p), 1 / M1);
+}
+
+/* The gain LUT's input points, as the kernel spaces them (gen_oe_x_val),
+ * in nits: 10000 nits = 2^32. */
+double x_nits[VP_TM_POINTS];
+
+static void make_x_axis(void)
+{
+	double x[VP_TM_POINTS];
+	int n = 0, i, j;
+
+	x[n++] = 0;
+	for (i = 1; i < 8; i++)
+		x[n++] = (double)(1u << (i + 3));
+	for (j = 11; j < 20; j++)
+		for (i = 0; i < 4; i++)
+			x[n++] = (double)(1u << (j - 2)) * i + (double)(1u << j);
+	for (j = 20; j < 31; j++)
+		for (i = 0; i < 8; i++)
+			x[n++] = (double)(1u << (j - 3)) * i + (double)(1u << j);
+	for (i = 0; i < 16; i++)
+		x[n++] = (double)(1u << 27) * i + 2147483648.0;
+	x[VP_TM_POINTS - 1] = 4294967295.0;
+	for (i = 0; i < VP_TM_POINTS; i++)
+		x_nits[i] = x[i] / 4294967296.0 * 10000;
+}
+
+#define LA_MAX 64		/* frames the look-ahead window can hold */
+
+struct opts {
+	double display_peak, display_black, percentile, smoothing, scene_low, scene_high;
+	double fixed_peak, log_s, brightness_ev, contrast, knee;
+	double lookahead;	/* frames known ahead (0: the reactive engine) */
+	char curve[32];
+	char gamma[16];		/* display gamma: 2.2, 2.4, bt1886 */
+};
+
+/* One setting by its name (command line without "--", or config file key).
+ * 1 = taken, 0 = unknown name, -1 = bad value. */
+static int set_opt(struct opts *o, const char *k, const char *v)
+{
+	char *end;
+	double d = strtod(v, &end);
+	int num = end != v && *end == 0;
+
+	if (!strcmp(k, "gamma")) {
+		if (strcmp(v, "2.2") && strcmp(v, "2.4") && strcmp(v, "bt1886"))
+			return -1;
+		snprintf(o->gamma, sizeof(o->gamma), "%s", v);
+		return 1;
+	}
+	if (!strcmp(k, "curve")) {
+		if (!pl_find_tone_map_function(v))
+			return -1;
+		snprintf(o->curve, sizeof(o->curve), "%s", v);
+		return 1;
+	}
+	struct { const char *name; double *dst; double lo, hi; } t[] = {
+		{ "display_peak", &o->display_peak, 20, 10000 },
+		{ "display_black", &o->display_black, 0, 10 },
+		{ "percentile", &o->percentile, 1, 100 },
+		{ "smoothing", &o->smoothing, 1, 1000 },
+		{ "scene_low", &o->scene_low, 0, 100 },
+		{ "scene_high", &o->scene_high, 0, 100 },
+		{ "fixed_peak", &o->fixed_peak, 0, 10000 },
+		{ "log_s", &o->log_s, 1, 3600 },
+		{ "brightness", &o->brightness_ev, -4, 4 },
+		{ "contrast", &o->contrast, 0, 1.5 },
+		{ "knee", &o->knee, 0, 1 },
+		{ "lookahead", &o->lookahead, 0, LA_MAX - 1 },
+	};
+	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		if (strcmp(k, t[i].name))
+			continue;
+		if (!num || d < t[i].lo || d > t[i].hi)
+			return -1;
+		*t[i].dst = d;
+		return 1;
+	}
+	return 0;
+}
+
+/* key=value lines; '#' comments. Returns the number of bad lines. */
+static int read_config(struct opts *o, const char *path)
+{
+	FILE *f = fopen(path, "r");
+	char line[256];
+	int bad = 0;
+
+	if (!f)
+		return -1;
+	while (fgets(line, sizeof(line), f)) {
+		char *e = strchr(line, '\n'), *eq;
+		if (e)
+			*e = 0;
+		if (!line[0] || line[0] == '#' || !(eq = strchr(line, '=')))
+			continue;
+		*eq = 0;
+		if (set_opt(o, line, eq + 1) != 1) {
+			printf("vpd: %s: ignoring %s=%s\n", path, line, eq + 1);
+			bad++;
+		}
+	}
+	fclose(f);
+	return bad;
+}
+
+static time_t mtime_of(const char *path)
+{
+	struct stat st;
+	return stat(path, &st) ? 0 : st.st_mtime;
+}
+
+#define PEAK_FLOOR_PQ 0.5
+
+/* One frame: the percentile peak (all pixels), the mean PQ above the black
+ * cutoff, and the share of pixels above it. False if the frame is empty. */
+static int measure(const struct vp_tm_frame *f, double percentile, double *peak_pq,
+		   double *avg_pq, double *active)
+{
+	double total = 0, lit = 0, sum = 0, want, cum = 0;
+	int i;
+
+	for (i = 0; i < VP_TM_BINS; i++)
+		total += f->hist[i];
+	if (total <= 0)
+		return 0;
+	for (i = 1; i < VP_TM_BINS; i++) {         /* bin 0 is below 1% PQ: black */
+		lit += f->hist[i];
+		sum += f->hist[i] * (i + 0.5) / VP_TM_BINS;
+	}
+	*active = lit / total;
+	*avg_pq = lit > 0 ? sum / lit : 0;
+
+	want = ceil(total * percentile / 100);
+	*peak_pq = 1;
+	for (i = 0; i < VP_TM_BINS; i++) {
+		if (f->hist[i] && cum + f->hist[i] >= want) {
+			*peak_pq = (i + (want - cum) / f->hist[i]) / VP_TM_BINS;
+			break;
+		}
+		cum += f->hist[i];
+	}
+	/* libplacebo's histogram starts at PQ 0.5 (~92 nits): its peak never
+	 * reads lower, and its smoothing works from there. */
+	if (*peak_pq < PEAK_FLOOR_PQ)
+		*peak_pq = PEAK_FLOOR_PQ;
+	return 1;
+}
+
+static double smoothstep(double e0, double e1, double x)
+{
+	double t = fmin(fmax((x - e0) / (e1 - e0), 0), 1);
+	return t * t * (3 - 2 * t);
+}
+
+static void describe_opts(const struct opts *o, double out_scale)
+{
+	printf("vpd: curve %s, display %.3g-%.0f nits, brightness %+.2f EV, contrast %.2f, knee %.2f, "
+	       "peak p%g, smoothing %.0f frames, scene %.1f-%.1f %%PQ%s, output curve %s, gamma %s\n",
+	       o->curve, o->display_black, o->display_peak, o->brightness_ev, o->contrast, o->knee,
+	       o->percentile, o->smoothing, o->scene_low, o->scene_high,
+	       o->fixed_peak > 0 ? ", fixed source peak" : "", out_scale > 1 ? "scaled" : "normal",
+	       o->gamma);
+}
+
+static int la_active;		/* the look-ahead is making the curves now */
+
+/* Live state for the API: JSON, written to a temporary file then renamed. */
+static void write_status(const char *path, const struct opts *o, const struct vp_tm_frame *f,
+			 const struct vp_tm_curve *c, double out_scale, double fps, double peak_pq,
+			 double avg_pq, double s_peak, double src_peak, double active,
+			 uint32_t lost, uint32_t cuts, double applied)
+{
+	char tmp[512];
+	struct timespec now;
+	FILE *j;
+
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	if (!(j = fopen(tmp, "w")))
+		return;
+	clock_gettime(CLOCK_REALTIME, &now);
+	fprintf(j, "{\"time\":%.3f,\"frame\":%u,\"fps\":%.2f,\"lost\":%u,\"scene_cuts\":%u,"
+		"\"curve_applied\":%.3f,\"frame_peak_nits\":%.1f,\"frame_avg_nits\":%.2f,"
+		"\"smoothed_peak_nits\":%.1f,\"source_peak_nits\":%.1f,\"picture_share\":%.3f,"
+		"\"curve\":\"%s\",\"display_peak\":%.1f,\"display_black\":%.4f,"
+		"\"output_curve\":\"%s\",\"output_scale\":%.3f,\"display_gamma\":\"%s\","
+		"\"lookahead\":%g,\"lookahead_active\":%d,\"hist\":[",
+		now.tv_sec + now.tv_nsec / 1e9, f->frame, fps, lost, cuts, applied,
+		pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak), src_peak, active,
+		o->curve, o->display_peak, o->display_black, out_scale > 1 ? "scaled" : "normal",
+		out_scale, o->gamma, o->lookahead, la_active);
+	for (int i = 0; i < VP_TM_BINS; i++)
+		fprintf(j, "%s%u", i ? "," : "", f->hist[i]);
+	fprintf(j, "],\"lut_in_nits\":[");
+	for (int i = 0; i < VP_TM_POINTS; i++)
+		fprintf(j, "%s%.4g", i ? "," : "", x_nits[i]);
+	/* What each LUT point outputs, as a share of output full scale (SDR white). */
+	fprintf(j, "],\"lut_out\":[");
+	for (int i = 0; i < VP_TM_POINTS; i++)
+		fprintf(j, "%s%.5f", i ? "," : "",
+			fmin(1, c->gain[i] / (double)VP_TM_GAIN_ONE * x_nits[i] / 10000 * out_scale));
+	fprintf(j, "]}\n");
+	if (fclose(j) == 0)
+		rename(tmp, path);
+}
+
+/* The engine's state across frames, and what one frame gave. */
+struct engine {
+	double s_peak, s_avg;		/* smoothed, PQ; s_peak < 0: no frame yet */
+};
+
+struct step {
+	double peak_pq, avg_pq, active, src_peak;
+	int cut;
+};
+
+static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
+		       double src_peak, double avg_pq, uint32_t frame, struct vp_tm_curve *c);
+
+/* One frame through the engine: measure, smooth, the curve in `c`. 0 when the
+ * frame is empty (nothing to measure). The live loop and --replay share it. */
+static int engine_frame(struct engine *e, const struct opts *o,
+			const struct pl_tone_map_function *fn, double out_scale,
+			const struct vp_tm_frame *f, struct vp_tm_curve *c, struct step *r)
+{
+	memset(r, 0, sizeof(*r));
+	if (!measure(f, o->percentile, &r->peak_pq, &r->avg_pq, &r->active))
+		return 0;
+	if (e->s_peak < 0) {
+		e->s_peak = r->peak_pq;
+		e->s_avg = r->avg_pq;
+	} else {
+		double k = 1 - exp(-1 / o->smoothing);
+		e->s_peak += k * (r->peak_pq - e->s_peak);
+		e->s_avg += k * (r->avg_pq - e->s_avg);
+		double mix = smoothstep(o->scene_low * 1e-2, o->scene_high * 1e-2,
+					r->active * fabs(r->avg_pq - e->s_avg));
+		e->s_peak += mix * (r->peak_pq - e->s_peak);
+		e->s_avg += mix * (r->avg_pq - e->s_avg);
+		r->cut = mix >= 1;
+	}
+	r->src_peak = o->fixed_peak > 0 ? o->fixed_peak : pq_to_nits(e->s_peak);
+	if (fn)				/* NULL: measure and smooth only (look-ahead) */
+		make_curve(o, fn, out_scale, r->src_peak, e->s_avg, f->frame, c);
+	return 1;
+}
+
+/* The curve for a source peak (nits) and average (PQ). */
+static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
+		       double src_peak, double avg_pq, uint32_t frame, struct vp_tm_curve *c)
+{
+	struct pl_tone_map_params p = {
+		.function = fn,
+		.constants = { PL_TONE_MAP_CONSTANTS
+			.knee_adaptation = (float)o->knee, .spline_contrast = (float)o->contrast },
+		.input_scaling = PL_HDR_NITS,
+		.output_scaling = PL_HDR_NITS,
+		.input_min = 0,
+		.input_max = fmax(src_peak, o->display_peak),
+		.input_avg = pq_to_nits(avg_pq),
+		.output_min = o->display_black,
+		.output_max = o->display_peak,
+	};
+	pl_tone_map_params_infer(&p);
+
+	/* Brightness: the input scaled by 2^EV before the curve (clipped at its
+	 * peak by the curve itself). */
+	double expo = pow(2, o->brightness_ev);
+	c->version = VP_TM_VERSION;
+	c->frame = frame;
+	c->seq = 0;
+	c->flags = 0;
+	for (int i = 1; i < VP_TM_POINTS; i++) {
+		double y = pl_tone_map_sample((float)fmin(x_nits[i] * expo, 10000), &p);
+		double g = y / o->display_peak / out_scale * 10000 / x_nits[i] * VP_TM_GAIN_ONE;
+		c->gain[i] = (uint32_t)fmin(fmax(lround(g), VP_TM_GAIN_MIN), VP_TM_GAIN_MAX);
+	}
+	c->gain[0] = c->gain[1];
+}
+
+/* ---- look-ahead ---------------------------------------------------------------
+ *
+ * Frames are measured as they are captured and shown `lookahead` (N) frames
+ * later, so the curve for frame k is made knowing frames k-N..k+N. Each frame
+ * entering the window is measured at once (peak, average, scene cut, by the
+ * reactive engine). A frame leaving the window (to be shown) is given
+ *   peak:    in PQ, p_j the frame's measured peak, the largest of
+ *              its own, p_k;
+ *              for a frame j up to N ahead: p_k + (p_j - p_k)(1 - d/(N+1))
+ *              (d = j - k): the curve rises across the window, no step when a
+ *              highlight enters it, to the highlight's level on its first
+ *              frame;
+ *              for a frame up to LA_MAX behind: p_j - s d: after a brighter
+ *              frame it falls at slope s;
+ *            never across a cut;
+ *   average: the mean of the scene's frames within N either side.
+ * s = LA_RAMP_PQ / smoothing: the Smoothing setting is the frames a fall of
+ * LA_RAMP_PQ (about 1000 to 200 nits) takes. With lookahead 0 the reactive
+ * engine runs as before.
+ */
+#define LA_RAMP_PQ 0.17
+
+struct la_frame {
+	struct vp_tm_frame f;
+	struct step st;
+	unsigned int scene;		/* counts cuts */
+};
+
+struct la {
+	struct engine e;
+	struct la_frame w[LA_MAX];	/* queued: captured, not shown yet */
+	unsigned int head, count;
+	struct la_frame past[LA_MAX];	/* the last shown, newest first */
+	unsigned int past_count;
+	unsigned int scene;
+};
+
+static void la_reset(struct la *la)
+{
+	memset(la, 0, sizeof(*la));
+	la->e.s_peak = -1;
+}
+
+/* A captured frame into the window; 0 if empty (not measurable: dropped). */
+static int la_push(struct la *la, const struct opts *o, const struct vp_tm_frame *f)
+{
+	struct la_frame *x = &la->w[(la->head + la->count) % LA_MAX];
+	struct vp_tm_curve unused;
+
+	if (la->count == LA_MAX)
+		return 0;
+	if (!engine_frame(&la->e, o, NULL, 1, f, &unused, &x->st))
+		return 0;
+	if (x->st.cut)
+		la->scene++;
+	x->f = *f;
+	x->scene = la->scene;
+	la->count++;
+	return 1;
+}
+
+/* The oldest frame out of the window when more than `n` are queued (or any,
+ * with flush): its peak (nits) and average (PQ) for the curve. */
+static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush,
+		  struct la_frame *out, double *peak_nits, double *avg_pq)
+{
+	if (!la->count || (!flush && la->count <= n))
+		return 0;
+	*out = la->w[la->head];
+	double slope = LA_RAMP_PQ / o->smoothing, pk = out->st.peak_pq, sum = 0;
+	unsigned int m = 0;
+
+	for (unsigned int d = 0; d <= n && d < la->count; d++) {	/* ahead (and itself) */
+		const struct la_frame *x = &la->w[(la->head + d) % LA_MAX];
+		if (x->scene != out->scene)
+			break;
+		double own = out->st.peak_pq, p = x->st.peak_pq;
+		pk = fmax(pk, own + (p - own) * (1 - d / (n + 1.0)));
+		sum += x->st.avg_pq;
+		m++;
+	}
+	for (unsigned int d = 1; d <= la->past_count; d++) {		/* behind */
+		const struct la_frame *x = &la->past[d - 1];
+		if (x->scene != out->scene)
+			break;
+		pk = fmax(pk, x->st.peak_pq - slope * d);
+		if (d <= n) {
+			sum += x->st.avg_pq;
+			m++;
+		}
+	}
+	*avg_pq = sum / m;
+	*peak_nits = o->fixed_peak > 0 ? o->fixed_peak : pq_to_nits(pk);
+	memmove(&la->past[1], &la->past[0], sizeof(la->past[0]) * (LA_MAX - 1));
+	la->past[0] = *out;
+	if (la->past_count < LA_MAX)
+		la->past_count++;
+	la->head = (la->head + 1) % LA_MAX;
+	la->count--;
+	return 1;
+}
+
+/* The settings, as one JSON object (the head of a recording). */
+static void opts_json(FILE *j, const struct opts *o)
+{
+	fprintf(j, "{\"settings\":{\"curve\":\"%s\",\"display_peak\":%g,\"display_black\":%g,"
+		"\"brightness\":%g,\"contrast\":%g,\"knee\":%g,\"percentile\":%g,\"smoothing\":%g,"
+		"\"scene_low\":%g,\"scene_high\":%g,\"fixed_peak\":%g,\"gamma\":\"%s\",\"lookahead\":%g}}\n",
+		o->curve, o->display_peak, o->display_black, o->brightness_ev, o->contrast, o->knee,
+		o->percentile, o->smoothing, o->scene_low, o->scene_high, o->fixed_peak, o->gamma, o->lookahead);
+}
+
+/* One frame of a recording or a replay: a JSON line. */
+static void frame_json(FILE *j, uint32_t frame, double t, const struct step *r,
+		       const struct engine *e, const struct vp_tm_frame *f)
+{
+	fprintf(j, "{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
+		"\"act\":%.3f,\"cut\":%d", frame, t, pq_to_nits(r->peak_pq), pq_to_nits(r->avg_pq),
+		pq_to_nits(e->s_peak), r->src_peak, r->active, r->cut);
+	if (f) {
+		fprintf(j, ",\"k\":%u,\"s\":%u,\"h\":[", f->kind, f->seq);
+		for (int i = 0; i < VP_TM_BINS; i++)
+			fprintf(j, "%s%u", i ? "," : "", f->hist[i]);
+		fprintf(j, "]");
+	}
+	fprintf(j, "}\n");
+}
+
+/* The text after "key": in a JSON line (spaces skipped), or NULL. */
+static char *json_val(char *line, const char *key)
+{
+	char pat[16];
+	snprintf(pat, sizeof(pat), "\"%s\"", key);
+	char *p = strstr(line, pat);
+	if (!p)
+		return NULL;
+	p += strlen(pat);
+	while (*p == ' ')
+		p++;
+	if (*p++ != ':')
+		return NULL;
+	while (*p == ' ')
+		p++;
+	return p;
+}
+
+/* Look-ahead replay: the frames leaving the window (all, with flush), one
+ * JSON line each: "sp" is the peak the curve is made for. */
+static void replay_out(struct la *la, const struct opts *o, const struct pl_tone_map_function *fn,
+		       double out_scale, unsigned int n, int flush, unsigned *frames)
+{
+	struct la_frame x;
+	double pk, avg;
+
+	while (la_pop(la, o, n, flush, &x, &pk, &avg)) {
+		struct vp_tm_curve c;
+		make_curve(o, fn, out_scale, pk, avg, x.f.frame, &c);
+		printf("{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
+		       "\"act\":%.3f,\"cut\":%d}\n", x.f.frame, x.f.time_ns / 1e9, pq_to_nits(x.st.peak_pq),
+		       pq_to_nits(x.st.avg_pq), pk, pk, x.st.active, x.st.cut);
+		(*frames)++;
+	}
+}
+
+/* --replay: a recording's histograms through the engine with these settings,
+ * one JSON line per frame on stdout (no histogram). */
+static int replay(const char *path, const struct opts *o)
+{
+	FILE *in = strcmp(path, "-") ? fopen(path, "r") : stdin;
+	if (!in) {
+		fprintf(stderr, "vpd: %s: %s\n", path, strerror(errno));
+		return 1;
+	}
+	const struct pl_tone_map_function *fn = pl_find_tone_map_function(o->curve);
+	double out_scale = output_scale(o->display_peak);
+	struct engine e = { .s_peak = -1 };
+	static char line[1 << 16];
+	unsigned frames = 0;
+	static struct la la;
+	unsigned int la_n = (unsigned int)o->lookahead;
+	la_reset(&la);
+
+	opts_json(stdout, o);
+	while (fgets(line, sizeof(line), in)) {
+		char *h = json_val(line, "h"), *fp = json_val(line, "f"), *tp = json_val(line, "t");
+		if (!h || *h != '[' || !fp)
+			continue;
+		struct vp_tm_frame f = { .version = VP_TM_VERSION };
+		f.frame = (uint32_t)strtoul(fp, NULL, 10);
+		double t = tp ? strtod(tp, NULL) : 0;
+		f.time_ns = (uint64_t)(t * 1e9);
+		char *q = h + 1;
+		int i;
+		for (i = 0; i < VP_TM_BINS; i++) {
+			char *end;
+			f.hist[i] = (uint32_t)strtoul(q, &end, 10);
+			if (end == q)
+				break;
+			f.pixels += f.hist[i];
+			q = end;
+			while (*q == ',' || *q == ' ')
+				q++;
+		}
+		if (i < VP_TM_BINS)
+			continue;
+		if (la_n) {
+			if (la_push(&la, o, &f))
+				replay_out(&la, o, fn, out_scale, la_n, 0, &frames);
+			continue;
+		}
+		struct vp_tm_curve c;
+		struct step r;
+		if (engine_frame(&e, o, fn, out_scale, &f, &c, &r)) {
+			frame_json(stdout, f.frame, t, &r, &e, NULL);
+			frames++;
+		}
+	}
+	if (la_n)
+		replay_out(&la, o, fn, out_scale, la_n, 1, &frames);
+	if (in != stdin)
+		fclose(in);
+	fprintf(stderr, "vpd: replayed %u frames\n", frames);
+	return 0;
+}
+
+#define RECORD "/run/symphonyvp/record"		/* "<until epoch s>": record until then */
+#define RECORD_OUT "/run/symphonyvp/record.jsonl"
+#define RECORD_MAX_BYTES (64L << 20)
+
+int main(int argc, char **argv)
+{
+	struct opts o = {
+		.display_peak = 200, .display_black = 0.005, .percentile = 99.995,
+		.smoothing = 20, .scene_low = 1.0, .scene_high = 3.0, .fixed_peak = 0,
+		.log_s = 60, .brightness_ev = 0, .contrast = 0.5, .knee = 0.4, .curve = "spline", .gamma = "2.2",
+	};
+	const char *config = NULL, *status = NULL, *replay_in = NULL;
+	for (int a = 1; a < argc; a++) {
+		const char *k = argv[a], *v = a + 1 < argc ? argv[a + 1] : NULL;
+		if (!v || strncmp(k, "--", 2))
+			goto usage;
+		if (!strcmp(k, "--config"))
+			config = v;
+		else if (!strcmp(k, "--status"))
+			status = v;
+		else if (!strcmp(k, "--replay"))
+			replay_in = v;
+		else {
+			char name[32];
+			snprintf(name, sizeof(name), "%s", k + 2);
+			for (char *c = name; *c; c++)
+				if (*c == '-')
+					*c = '_';
+			if (set_opt(&o, name, v) != 1) {
+				fprintf(stderr, "vpd: bad option %s %s\n", k, v);
+				goto usage;
+			}
+		}
+		a++;
+	}
+	time_t config_mtime = 0;
+	if (config) {
+		config_mtime = mtime_of(config);
+		read_config(&o, config);
+	}
+	make_x_axis();
+	if (replay_in)
+		return replay(replay_in, &o);
+	/* set_opt checked every value; the curve name is known to libplacebo. */
+	const struct pl_tone_map_function *fn = pl_find_tone_map_function(o.curve);
+	signal(SIGTERM, on_signal);
+	signal(SIGINT, on_signal);
+	setvbuf(stdout, NULL, _IOLBF, 0);
+
+	double out_scale = output_scale(o.display_peak);   /* output curve: white at 1/out_scale */
+	if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
+		printf("vpd: cannot set the output curve (%s): %s\n", OE_PARAM, strerror(errno));
+
+	int fd = open(VP_TM_DEVICE, O_RDWR);
+	if (fd < 0) {
+		printf("vpd: open %s: %s\n", VP_TM_DEVICE, strerror(errno));
+		return 1;
+	}
+	describe_opts(&o, out_scale);
+
+	struct engine eng = { .s_peak = -1 };
+	static struct la la;                  /* look-ahead window (captured frames) */
+	double captured_at = -10;             /* monotonic s of the last captured record */
+	la_reset(&la);
+	FILE *rec = NULL;                     /* a recording in progress */
+	double rec_until = 0;
+	uint32_t status_every = 0, s_n = 0, s_applied = 0, s_lost = 0, s_cuts = 0;
+	struct timespec s_t0;
+	clock_gettime(CLOCK_MONOTONIC, &s_t0);
+	uint32_t last = 0, lost = 0, n = 0, applied = 0, cuts = 0;
+	double peak_pq = 0, avg_pq = 0;
+	struct timespec t0;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+
+	while (!stop_requested) {
+		struct vp_tm_frame f;
+		ssize_t r = read(fd, &f, sizeof(f));
+		if (r != sizeof(f)) {
+			if (r < 0 && errno == EINTR)
+				continue;
+			printf("vpd: read: %s\n", r < 0 ? strerror(errno) : "short");
+			break;
+		}
+		if (f.version != VP_TM_VERSION) {
+			printf("vpd: tonemap.ko speaks version %u, this vpd %u\n", f.version, VP_TM_VERSION);
+			break;
+		}
+		struct timespec mt;
+		clock_gettime(CLOCK_MONOTONIC, &mt);
+		double mono = mt.tv_sec + mt.tv_nsec / 1e9;
+		if (f.kind == VP_TM_CAPTURED) {
+			/* Look-ahead: measured when captured; the frames leaving the
+			 * window get their curves, tagged, before they are shown. */
+			captured_at = mono;
+			if (o.lookahead > 0 && la_push(&la, &o, &f)) {
+				struct la_frame x;
+				double pk, avg;
+				while (la_pop(&la, &o, (unsigned int)o.lookahead, 0, &x, &pk, &avg)) {
+					struct vp_tm_curve tc;
+					make_curve(&o, fn, out_scale, pk, avg, x.f.frame, &tc);
+					tc.seq = x.f.seq;
+					tc.flags = VP_TM_CURVE_SEQ;
+					if (write(fd, &tc, sizeof(tc)) != sizeof(tc))
+						printf("vpd: write: %s\n", strerror(errno));
+					if (rec)	/* the peak this frame's curve is made for */
+						fprintf(rec, "{\"k\":2,\"s\":%u,\"sp\":%.1f}\n", x.f.seq, pk);
+				}
+			}
+			if (rec) {
+				struct step cs = { 0 };
+				struct engine ce = { .s_peak = 0 };
+				struct timespec rt;
+				clock_gettime(CLOCK_REALTIME, &rt);
+				measure(&f, o.percentile, &cs.peak_pq, &cs.avg_pq, &cs.active);
+				frame_json(rec, f.frame, rt.tv_sec + rt.tv_nsec / 1e9, &cs, &ce, &f);
+			}
+			continue;
+		}
+		int ahead = o.lookahead > 0 && mono - captured_at < 1.0;
+		if (ahead != la_active) {
+			la_active = ahead;
+			la_reset(&la);
+			printf("vpd: look-ahead %s\n", ahead ? "on: curves made before frames are shown"
+				: o.lookahead > 0 ? "set, but no frames measured at capture: reacting as before"
+				: "off");
+		}
+		if (n && f.frame - last > 1) {
+			lost += f.frame - last - 1;
+			s_lost += f.frame - last - 1;
+		}
+		last = f.frame;
+		n++;
+		s_n++;
+		applied += f.source != 0;	/* 1 the newest curve, 2 its own tagged one */
+		s_applied += f.source != 0;
+
+		struct vp_tm_curve c;
+		struct step st;
+		if (!engine_frame(&eng, &o, fn, out_scale, &f, &c, &st))
+			continue;
+		peak_pq = st.peak_pq;
+		avg_pq = st.avg_pq;
+		if (st.cut) {
+			cuts++;
+			s_cuts++;
+		}
+		double src_peak = st.src_peak, active = st.active, s_peak = eng.s_peak;
+		if (rec) {
+			struct timespec rt;
+			clock_gettime(CLOCK_REALTIME, &rt);
+			double now = rt.tv_sec + rt.tv_nsec / 1e9;
+			frame_json(rec, f.frame, now, &st, &eng, &f);
+			if (now >= rec_until || ftell(rec) > RECORD_MAX_BYTES) {
+				fclose(rec);
+				rec = NULL;
+				unlink(RECORD);
+				printf("vpd: recording ended\n");
+			}
+		}
+		if (!ahead && write(fd, &c, sizeof(c)) != sizeof(c))	/* look-ahead wrote its own */
+			printf("vpd: write: %s\n", strerror(errno));
+
+		struct timespec t;
+		clock_gettime(CLOCK_MONOTONIC, &t);
+		if (status && ++status_every >= 6) {
+			double sdt = (t.tv_sec - s_t0.tv_sec) + (t.tv_nsec - s_t0.tv_nsec) / 1e9;
+			status_every = 0;
+			write_status(status, &o, &f, &c, out_scale, sdt > 0 ? s_n / sdt : 0, peak_pq, avg_pq,
+				     s_peak, src_peak, active, s_lost, s_cuts, s_n ? (double)s_applied / s_n : 0);
+			if (sdt >= 2) {
+				s_n = s_applied = s_lost = s_cuts = 0;
+				s_t0 = t;
+			}
+			/* A recording asked for (vpapi writes RECORD with its end time). */
+			if (!rec) {
+				char buf[64] = "";
+				FILE *rf = fopen(RECORD, "r");
+				if (rf) {
+					if (!fgets(buf, sizeof(buf), rf))
+						buf[0] = 0;
+					fclose(rf);
+					rec_until = strtod(buf, NULL);
+					struct timespec rt;
+					clock_gettime(CLOCK_REALTIME, &rt);
+					if (rec_until <= rt.tv_sec)	/* asked for while no HDR came: over */
+						unlink(RECORD);
+					else if ((rec = fopen(RECORD_OUT ".tmp", "w"))) {
+						opts_json(rec, &o);
+						rename(RECORD_OUT ".tmp", RECORD_OUT);
+						printf("vpd: recording\n");
+					}
+				}
+			} else if (access(RECORD, F_OK) != 0) {	/* stopped early */
+				fclose(rec);
+				rec = NULL;
+				printf("vpd: recording stopped\n");
+			}
+			/* A changed config file applies from the next frame. */
+			time_t m;
+			if (config && (m = mtime_of(config)) != config_mtime) {
+				config_mtime = m;
+				read_config(&o, config);
+				la_reset(&la);		/* new settings: a new window */
+				fn = pl_find_tone_map_function(o.curve);
+				out_scale = output_scale(o.display_peak);
+				if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
+					printf("vpd: cannot set the output curve: %s\n", strerror(errno));
+				describe_opts(&o, out_scale);
+			}
+		}
+		double dt = (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) / 1e9;
+		if (dt >= o.log_s) {
+			printf("vpd: %.1f fps, frame peak %.0f nits, avg %.1f (above black), smoothed peak %.0f, "
+			       "source peak %.0f, scene cuts %u, curve applied %u/%u, lost %u\n",
+			       n / dt, pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak),
+			       src_peak, cuts, applied, n, lost);
+			n = applied = lost = cuts = 0;
+			t0 = t;
+		}
+	}
+	close(fd);
+	set_oe("2.2", 1, o.display_peak, o.display_black);	/* the kernel's own curve again */
+	printf("vpd: stopped (tonemap.ko returns to its fixed curve)\n");
+	return 0;
+usage:
+	fprintf(stderr, "usage: vpd [--config file] [--status file] [--display-peak nits] "
+			"[--display-black nits] [--curve name] [--brightness ev] [--contrast c] [--knee k] "
+			"[--percentile p] [--smoothing frames] [--scene-low pq%%] [--scene-high pq%%] "
+			"[--fixed-peak nits] [--log-s s]\n");
+	return 2;
+}

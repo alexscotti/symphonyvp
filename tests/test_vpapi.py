@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Tests for src/vpapi/vpapi.py: the store, the schema checks and the HTTP API.
+
+  python3 tests/test_vpapi.py
+"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'vpapi'))
+import vpapi  # noqa: E402
+
+
+def engine(run_dir):
+    with open(os.path.join(run_dir, 'engine.conf')) as f:
+        return dict(l.strip().split('=', 1) for l in f if '=' in l and not l.startswith('#'))
+
+
+class StoreTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.settings = os.path.join(self.tmp.name, 'st', 'settings.json')
+        self.run = os.path.join(self.tmp.name, 'run')
+        self.params = os.path.join(self.tmp.name, 'params')   # stands in for /sys/module/aml_media/parameters
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_fresh_box_has_one_profile_and_an_engine_file(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        self.assertEqual(len(s.data['profiles']), 1)
+        e = engine(self.run)
+        self.assertEqual(e['display_peak'], '200')
+        self.assertEqual(e['curve'], 'spline')
+        self.assertEqual(e['fixed_peak'], '0')
+
+    def test_bad_file_falls_back_to_the_previous_good_copy(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        s.change(lambda d: d['profiles'][0].update(display_peak=300))
+        s.change(lambda d: d['profiles'][0].update(display_peak=400))
+        with open(self.settings, 'w') as f:
+            f.write('{broken')
+        s2 = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        self.assertEqual(s2.active()['display_peak'], 300)
+
+    def test_unknown_or_bad_values_are_repaired_on_load(self):
+        os.makedirs(os.path.dirname(self.settings))
+        with open(self.settings, 'w') as f:
+            json.dump({'schema_version': 1, 'processor': {'name': 'Box'},
+                       'profiles': [{'id': 'a', 'name': 'A', 'display_peak': 99999, 'curve': 'nope',
+                                     'contrast': 0.3}], 'active_profile': 'zzz'}, f)
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        p = s.active()
+        self.assertEqual((p['id'], p['display_peak'], p['curve'], p['contrast']), ('a', 200, 'spline', 0.3))
+
+    def test_mode_and_scene_cut_reach_the_engine(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        s.change(lambda d: d['profiles'][0].update(mode='fixed', fixed_source_peak=4000, scene_cut='off',
+                                                   knee='high'))
+        e = engine(self.run)
+        self.assertEqual((e['fixed_peak'], e['scene_low'], e['scene_high'], e['knee']), ('4000', '0', '0', '0.7'))
+
+    def test_output_mode_sets_the_kernel_parameter(self):
+        params = os.path.join(self.tmp.name, 'params')
+        os.makedirs(params)
+        path = os.path.join(params, 'force_sdr_out')
+        with open(path, 'w') as f:
+            f.write('0\n')
+        s = vpapi.Store(self.settings, self.run, kernel_params=params)
+        self.assertEqual(s.active()['output_mode'], 'sdr2020')        # the default
+        with open(path) as f:
+            self.assertEqual(f.read().strip(), '1')
+        s.change(lambda d: d['profiles'][0].update(output_mode='sdr709'))
+        with open(path) as f:
+            self.assertEqual(f.read().strip(), '2')
+        self.assertRaises(ValueError, vpapi.check_value, vpapi.SCHEMA_BY_KEY['output_mode'], 'hdr')
+
+    def test_display_gamma_reaches_the_engine(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        self.assertEqual(engine(self.run)['gamma'], '2.2', 'the default: the kernel\'s own curve')
+        s.change(lambda d: d['profiles'][0].update(display_gamma='bt1886'))
+        self.assertEqual(engine(self.run)['gamma'], 'bt1886')
+        self.assertRaises(ValueError, vpapi.check_value, vpapi.SCHEMA_BY_KEY['display_gamma'], '2.6')
+
+    def test_measure_sets_the_tonemap_window_mode(self):
+        tm = os.path.join(self.tmp.name, 'tonemap')
+        os.makedirs(tm)
+        path = os.path.join(tm, 'window_mode')
+        with open(path, 'w') as f:
+            f.write('0\n')
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
+        with open(path) as f:
+            self.assertEqual(f.read().strip(), '1', 'the default: the picture without bars')
+        s.change(lambda d: d['profiles'][0].update(measure='bars_subs'))
+        with open(path) as f:
+            self.assertEqual(f.read().strip(), '2')
+        s.change(lambda d: d['profiles'][0].update(measure='frame'))
+        with open(path) as f:
+            self.assertEqual(f.read().strip(), '0')
+
+    def test_kernel_without_the_parameter_is_tolerated(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=os.path.join(self.tmp.name, 'none'))
+        s.change(lambda d: d['profiles'][0].update(output_mode='sdr709'))
+        self.assertEqual(s.active()['output_mode'], 'sdr709')
+        self.assertEqual(engine(self.run)['display_peak'], '200')
+
+    def test_store_id_is_stable_and_old_files_get_one(self):
+        s = vpapi.Store(self.settings, self.run)
+        sid = s.data['store_id']
+        s.change(lambda d: d['profiles'][0].update(display_peak=300))
+        self.assertEqual(vpapi.Store(self.settings, self.run).data['store_id'], sid, 'kept across saves and loads')
+        with open(self.settings) as f:
+            d = json.load(f)
+        del d['store_id']
+        with open(self.settings, 'w') as f:
+            json.dump(d, f)
+        s2 = vpapi.Store(self.settings, self.run)
+        new = s2.data['store_id']
+        self.assertRegex(new, r'^[0-9a-f]{32}$')
+        self.assertEqual(vpapi.Store(self.settings, self.run).data['store_id'], new, 'an old file gets one, saved')
+
+    def test_a_new_store_gets_a_new_id(self):
+        a = vpapi.Store(self.settings, self.run).data['store_id']
+        os.remove(self.settings)
+        b = vpapi.Store(self.settings, self.run).data['store_id']
+        self.assertNotEqual(a, b)
+
+    def test_check_value(self):
+        n = vpapi.SCHEMA_BY_KEY['brightness']
+        self.assertEqual(vpapi.check_value(n, 0.3), 0.25)
+        self.assertRaises(ValueError, vpapi.check_value, n, 3)
+        self.assertRaises(ValueError, vpapi.check_value, n, True)
+        c = vpapi.SCHEMA_BY_KEY['peak_percentile']
+        self.assertEqual(vpapi.check_value(c, 100), 100.0)
+        self.assertRaises(ValueError, vpapi.check_value, c, 98)
+
+
+class ApiTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run = os.path.join(self.tmp.name, 'run')
+        web = os.path.join(self.tmp.name, 'web')
+        os.makedirs(web)
+        with open(os.path.join(web, 'index.html'), 'w') as f:
+            f.write('<html>vp</html>')
+        self.srv = vpapi.Server(('127.0.0.1', 0), vpapi.Handler)
+        self.srv.store = vpapi.Store(os.path.join(self.tmp.name, 'settings.json'), self.run,
+                                     kernel_params=os.path.join(self.tmp.name, 'params'))
+        self.srv.live = vpapi.Live(self.run, 'test')
+        self.srv.web_dir = web
+        self.srv.version = 'test'
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.tmp.cleanup()
+
+    def call(self, method, path, body=None):
+        req = urllib.request.Request(f'http://127.0.0.1:{self.port}{path}', method=method,
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                raw = r.read()
+                return r.status, json.loads(raw) if raw.startswith(b'{') else raw
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_schema_and_settings(self):
+        code, s = self.call('GET', '/api/schema')
+        self.assertEqual(code, 200)
+        self.assertIn('display_peak', [e['key'] for e in s['profile']])
+        self.assertEqual(s['groups'], ['DISPLAY', 'OUTPUT', 'PICTURE', 'DYNAMICS', 'MEASUREMENT'])
+        self.assertTrue(all(e['group'] in s['groups'] for e in s['profile']))
+        code, st = self.call('GET', '/api/settings')
+        self.assertEqual(code, 200)
+        self.assertEqual(st['active_profile'], st['profiles'][0]['id'])
+        self.assertFalse(st['can_undo'])
+
+    def test_patch_undo_and_errors(self):
+        pid = self.call('GET', '/api/settings')[1]['profiles'][0]['id']
+        code, st = self.call('PATCH', f'/api/profiles/{pid}', {'display_peak': 120, 'curve': 'bt2390'})
+        self.assertEqual(code, 200)
+        self.assertEqual(engine(self.run)['display_peak'], '120')
+        self.assertTrue(st['can_undo'])
+        self.assertEqual(self.call('PATCH', f'/api/profiles/{pid}', {'display_peak': 5})[0], 400)
+        self.assertEqual(self.call('PATCH', f'/api/profiles/{pid}', {'bogus': 1})[0], 400)
+        self.assertEqual(self.call('PATCH', '/api/profiles/nope', {'display_peak': 120})[0], 404)
+        self.assertEqual(engine(self.run)['display_peak'], '120')      # failed changes change nothing
+        self.call('POST', '/api/undo', {})
+        self.assertEqual(engine(self.run)['display_peak'], '200')
+        self.assertEqual(self.call('POST', '/api/undo', {})[0], 400)
+
+    def test_profiles_lifecycle(self):
+        first = self.call('GET', '/api/settings')[1]['profiles'][0]['id']
+        self.call('PATCH', f'/api/profiles/{first}', {'display_peak': 300})
+        code, st = self.call('POST', '/api/profiles', {'copy_from': first, 'name': 'Night'})
+        self.assertEqual(code, 201)
+        new = st['created']
+        self.assertEqual([p['display_peak'] for p in st['profiles'] if p['id'] == new], [300])
+        self.call('POST', '/api/active', {'id': new})
+        self.call('PATCH', f'/api/profiles/{new}', {'display_peak': 150})
+        self.assertEqual(engine(self.run)['display_peak'], '150')
+        self.call('POST', '/api/profiles/order', {'ids': [new, first]})
+        code, st = self.call('DELETE', f'/api/profiles/{new}')
+        self.assertEqual(code, 200)
+        self.assertEqual(st['active_profile'], first)                  # deleting the active one
+        self.assertEqual(engine(self.run)['display_peak'], '300')
+        self.assertEqual(self.call('DELETE', f'/api/profiles/{first}')[0], 400)   # never the last
+
+    def test_status_without_engine(self):
+        code, s = self.call('GET', '/api/status')
+        self.assertEqual(code, 200)
+        self.assertFalse(s['engine_running'])
+
+    def test_export_import_round_trip(self):
+        pid = self.call('GET', '/api/settings')[1]['profiles'][0]['id']
+        self.call('PATCH', f'/api/profiles/{pid}', {'brightness': 0.5})
+        code, raw = self.call('GET', '/api/export')
+        data = json.loads(raw) if isinstance(raw, bytes) else raw
+        self.call('PATCH', f'/api/profiles/{pid}', {'brightness': -1})
+        code, st = self.call('POST', '/api/import', data)
+        self.assertEqual(code, 200)
+        self.assertEqual(st['profiles'][0]['brightness'], 0.5)
+
+    def test_import_keeps_the_store_id(self):
+        sid = self.call('GET', '/api/settings')[1]['store_id']
+        code, raw = self.call('GET', '/api/export')
+        data = json.loads(raw) if isinstance(raw, bytes) else raw
+        data['store_id'] = 'f' * 32
+        code, st = self.call('POST', '/api/import', data)
+        self.assertEqual((code, st['store_id']), (200, sid))
+
+    def test_static_files_and_traversal(self):
+        code, body = self.call('GET', '/')
+        self.assertEqual((code, body), (200, b'<html>vp</html>'))
+        self.assertEqual(self.call('GET', '/../vpapi.py')[0], 404)
+
+
+
+class MaintenanceTest(unittest.TestCase):
+    def test_factory_reset(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = vpapi.Store(os.path.join(d, 'settings.json'), os.path.join(d, 'run'),
+                             kernel_params=os.path.join(d, 'params'))
+            old = st.data['store_id']
+            st.change(lambda x: x['profiles'][0].update(display_peak=900))
+            st.factory_reset()
+            self.assertEqual(st.active()['display_peak'], vpapi.profile_defaults()['display_peak'])
+            self.assertNotEqual(st.data['store_id'], old, 'a new store')
+            self.assertEqual(st.undo, [])
+
+    def test_support_bundle(self):
+        import io as _io, tarfile as _tar
+        with tempfile.TemporaryDirectory() as d:
+            sp = os.path.join(d, 'settings.json')
+            with open(sp, 'w') as f:
+                f.write('{}')
+            live = vpapi.Live(d, 'test')
+            data = vpapi.support_bundle(live, sp, d)
+            names = _tar.open(fileobj=_io.BytesIO(data)).getnames()
+            for n in ('status.json', 'logs.txt', 'versions.txt', 'settings.json'):
+                self.assertIn('symphonyvp-support/' + n, names)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=1)

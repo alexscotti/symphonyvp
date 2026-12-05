@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Tests for the input EDID: src/vpapi/edid.py (checks, summary, the input's
+file format) and vpapi's InputEdid (keeping the input's EDID what the settings
+say: follow = an exact copy of the display's) and /api/edid.
+
+  python3 tests/test_edid.py
+"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'src', 'vpapi'))
+import edid as E  # noqa: E402
+import vpapi  # noqa: E402
+
+SAMSUNG = open(os.path.join(HERE, 'data', 'edid_samsung_1080p_sdr.bin'), 'rb').read()
+BUILTIN = open(os.path.join(HERE, '..', 'edid', 'symphonyvp.bin'), 'rb').read()
+
+
+def with_blocks(edid, extra):
+    """edid with data blocks added to its first CTA extension."""
+    d = bytearray(edid)
+    blk = d[128:256]
+    dbs, dtds = E.cta_blocks(blk)
+    d[128:256] = E.cta_build((blk[0], blk[1], blk[3]), dbs + extra, dtds)
+    return bytes(d)
+
+
+# A 4K120 HDMI 2.1 Dolby Vision TV, made from the Samsung: VICs 97 (4K60) and
+# 118 (4K120), DV, an HF-VSDB with 1200 MHz / FRL 6, FreeSync, HDR luminance.
+TV21 = with_blocks(SAMSUNG, [
+    E.mk_db(2, [97, 118, 63]),
+    E.mk_db(7, [0x46, 0xD0, 0x00, 0x48, 0x03, 0x76, 0x82, 0x5E, 0x6D, 0x95], 1),
+    E.mk_db(3, [0xD8, 0x5D, 0xC4, 0x01, 0xF0, 0xFA, 0x6B, 0x01, 0x10, 0x3B, 0x00]),
+    E.mk_db(3, [0x1A, 0x00, 0x00, 0x01, 0x01, 0x30, 0x78]),
+    E.mk_db(7, [0x05, 0x01, 0x8A, 0x60, 0x40], 6),
+])
+
+
+class EdidTest(unittest.TestCase):
+    def test_validate(self):
+        self.assertEqual(E.validate(SAMSUNG), SAMSUNG)
+        with self.assertRaises(E.EdidError):
+            E.validate(SAMSUNG[:200])
+        bad = bytearray(SAMSUNG); bad[20] ^= 1
+        with self.assertRaises(E.EdidError):
+            E.validate(bytes(bad))
+
+    def test_summary(self):
+        s = E.summary(SAMSUNG)
+        self.assertEqual(s['name'], 'SAMSUNG')
+        self.assertEqual(s['hdr'], ['SDR'])
+        self.assertIn({'mode': '1920x1080i', 'rates': [60, 60.05]}, s['modes'])
+        t = E.summary(TV21)
+        self.assertEqual(t['hdr'], ['SDR', 'HDR10', 'Dolby Vision'])
+        self.assertEqual((t['frl'], t['max_tmds_mhz']), (6, 1200))
+        self.assertIn(120, next(m['rates'] for m in t['modes'] if m['mode'] == '3840x2160p'))
+        self.assertEqual(E.summary(b'nope')['valid'], False)
+
+    def test_port_file(self):
+        f = E.port_file(SAMSUNG)
+        self.assertEqual(len(f), 1025)
+        self.assertEqual(f[0], 0x11)
+        self.assertEqual(f[1:257], SAMSUNG)
+        self.assertEqual(f[513:769], SAMSUNG)
+
+
+class InputEdidTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.builtin = os.path.join(self.dir, 'builtin.bin')
+        open(self.builtin, 'wb').write(BUILTIN)
+        self.store = vpapi.Store(os.path.join(self.dir, 'settings.json'), os.path.join(self.dir, 'run'),
+                                 kernel_params=os.path.join(self.dir, 'params'))
+        self.display = SAMSUNG
+        self.loads = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make(self):
+        x = vpapi.InputEdid(self.store, self.dir, self.builtin, read_display=lambda: self.display,
+                            loader=self.loads.append)
+        self.store.on_change = x.refresh
+        return x
+
+    def test_follow_is_the_default_and_loads_once(self):
+        x = self.make()
+        self.assertTrue(x.refresh())
+        self.assertEqual(self.loads, [SAMSUNG], 'an exact copy')
+        self.assertFalse(x.refresh(), 'unchanged: the input is not re-announced')
+        self.assertEqual(len(self.loads), 1)
+        self.assertEqual(x.state['source'], 'follow')
+
+    def test_restart_does_not_reannounce(self):
+        self.make().refresh()
+        y = self.make()
+        self.assertFalse(y.refresh(), 'what was loaded before is what boot loads')
+
+    def test_display_change_and_absence(self):
+        x = self.make(); x.refresh()
+        self.display = TV21
+        self.assertTrue(x.refresh())
+        self.assertEqual(self.loads[-1], TV21, 'exact, Dolby Vision and 4K120 included')
+        self.display = None
+        self.assertFalse(x.refresh(), 'display off: keeps following the last one seen')
+        self.assertIn('not connected', x.state['note'])
+
+    def test_modes_and_custom(self):
+        x = self.make(); x.refresh()
+        self.store.change(lambda d: d['processor'].update(edid_mode='builtin'))
+        self.assertEqual(self.loads[-1], BUILTIN)
+        self.store.change(lambda d: d['processor'].update(edid_mode='custom'))
+        self.assertEqual(x.state['source'], 'builtin')
+        self.assertIn('No custom EDID', x.state['note'])
+        x.set_custom(TV21)
+        self.assertEqual(self.loads[-1], TV21, 'custom: exactly as uploaded')
+        x.delete_custom()
+        self.assertEqual(self.loads[-1], BUILTIN)
+        self.store.change(lambda d: d['processor'].update(edid_mode='follow'))
+        self.assertEqual(self.loads[-1], SAMSUNG)
+        self.store.undo_last()
+        self.assertEqual(self.loads[-1], BUILTIN, 'undo restores the EDID too')
+
+    def test_display_edid_too_big(self):
+        big = bytearray(SAMSUNG); big[126] = 4
+        b0 = bytearray(big[:128]); E.fix_checksum(b0); big[:128] = b0
+        self.display = bytes(big) + bytes(128 * 3)
+        x = self.make()
+        self.assertFalse(x.refresh(), 'stays on the built-in EDID boot loaded')
+        self.assertEqual(x.state['source'], 'builtin')
+        self.assertIn('at most 4', x.state['note'])
+
+    def test_add_lldv_on_top_of_follow(self):
+        import edidedit as X
+        x = self.make(); x.refresh()
+        self.store.change(lambda d: d['processor'].update(edid_lldv='on', edid_lldv_nits=3857))
+        got = self.loads[-1]
+        self.assertIn('Dolby Vision', E.summary(got)['hdr'])
+        self.assertEqual(E.summary(got)['modes'], E.summary(SAMSUNG)['modes'], 'the display\'s modes, untouched')
+        dv = X.handle({'json': X.to_json(got), 'op': 'validate'})['dv']
+        self.assertEqual((dv['max_cdm2'], dv['interface']), (3857, 'low_latency'))
+        self.store.change(lambda d: d['processor'].update(edid_lldv_nits=203))
+        self.assertEqual(X.handle({'json': X.to_json(self.loads[-1]), 'op': 'validate'})['dv']['max_cdm2'], 203)
+        self.store.change(lambda d: d['processor'].update(edid_lldv='off'))
+        self.assertEqual(self.loads[-1], SAMSUNG, 'off: the exact copy again')
+        self.display = TV21                            # a TV with its own Dolby Vision block
+        self.store.change(lambda d: d['processor'].update(edid_lldv='on'))
+        dvs = [db for db in X.parse(X.to_json(self.loads[-1]))['extensions'][0]['data_blocks'] if db.get('kind') == 'dolby_vision']
+        self.assertEqual(len(dvs), 1, 'one Dolby Vision block, not two')
+        self.assertEqual(dvs[0]['interface'], 'low_latency')
+        expect = {k: v for k, v in X.DEFAULT_DV.items() if k not in ('target_max_pq_raw',)}
+        self.assertEqual({k: dvs[0].get(k) for k in expect}, expect, 'the TV\'s block is replaced by ours')
+
+    def test_never_seen_a_display(self):
+        self.display = None
+        x = self.make()
+        self.assertFalse(x.refresh(), 'the built-in EDID is what boot loaded')
+        self.assertEqual(x.state['source'], 'builtin')
+
+
+class EdidApiTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        open(os.path.join(d, 'builtin.bin'), 'wb').write(BUILTIN)
+        self.srv = vpapi.Server(('127.0.0.1', 0), vpapi.Handler)
+        self.srv.store = vpapi.Store(os.path.join(d, 'settings.json'), os.path.join(d, 'run'),
+                                     kernel_params=os.path.join(d, 'params'))
+        self.loads = []
+        self.srv.edid = vpapi.InputEdid(self.srv.store, d, os.path.join(d, 'builtin.bin'),
+                                        read_display=lambda: SAMSUNG, loader=self.loads.append)
+        self.srv.store.on_change = self.srv.edid.refresh
+        self.srv.edid.refresh()
+        self.srv.live = vpapi.Live(os.path.join(d, 'run'), 'test')
+        self.srv.web_dir = d
+        self.srv.version = 'test'
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.tmp.cleanup()
+
+    def call(self, method, path, body=None, raw=False):
+        data = body if raw else (json.dumps(body).encode() if body is not None else None)
+        req = urllib.request.Request(f'http://127.0.0.1:{self.port}{path}', method=method, data=data)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                b = r.read()
+                return r.status, json.loads(b) if b.startswith(b'{') else b
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_edid_endpoints(self):
+        code, v = self.call('GET', '/api/edid')
+        self.assertEqual(code, 200)
+        self.assertEqual(v['mode'], 'follow')
+        self.assertEqual(v['display']['name'], 'SAMSUNG')
+        self.assertEqual(v['advertised'], v['display'])
+        code, b = self.call('GET', '/api/edid/advertised.bin')
+        self.assertEqual(b, SAMSUNG)
+        self.assertEqual(self.call('GET', '/api/edid/custom.bin')[0], 404)
+        self.assertEqual(self.call('PUT', '/api/edid/custom', b'nope', raw=True)[0], 400)
+        code, v = self.call('PUT', '/api/edid/custom', TV21, raw=True)
+        self.assertEqual(code, 200)
+        self.assertIn('Dolby Vision', v['custom']['hdr'])
+        self.assertEqual(self.loads[-1], SAMSUNG, 'saved, not used until Custom is chosen')
+        code, s = self.call('PATCH', '/api/processor', {'edid_mode': 'custom'})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.loads[-1], TV21)
+        code, s = self.call('GET', '/api/schema')
+        self.assertEqual([e['key'] for e in s['processor'] if e.get('group') == 'INPUT'], ['edid_mode', 'edid_lldv', 'edid_lldv_nits'])
+        self.assertEqual(self.call('DELETE', '/api/edid/custom')[1]['custom'], None)
+        self.assertEqual(self.loads[-1], BUILTIN)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=1)

@@ -1,0 +1,305 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SymphonyVP</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span id="box-name">SymphonyVP</span></div>
+  <nav>
+    <a href="#dashboard" data-page="dashboard">Dashboard</a>
+    <a href="#tune" data-page="tune">Tune</a>
+    <a href="#profiles" data-page="profiles">Profiles</a>
+    <a href="#display" data-page="display">Display</a>
+    <a href="#recorder" data-page="recorder">Recorder</a>
+    <a href="#system" data-page="system">System</a>
+  </nav>
+  <div id="header-tags" class="tags"></div>
+</header>
+
+<main>
+  <section id="page-dashboard" class="page">
+    <div class="grid-2">
+      <div class="card">
+        <h2>Input</h2>
+        <dl id="input-info" class="kv"></dl>
+      </div>
+      <div class="card">
+        <h2>Output</h2>
+        <dl id="output-info" class="kv"></dl>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row-between">
+        <h2>Now</h2>
+        <div class="row-end">
+          <label class="inline">Processing <select id="dash-processing"><option value="on">On</option><option value="bypass">Bypass</option></select></label>
+          <button class="btn" id="dash-compare" title="Bypass for 30 s, then back by itself">Compare</button>
+          <label class="inline">Profile <select id="dash-profile"></select></label>
+        </div>
+      </div>
+      <div id="no-signal" class="notice" hidden>No input signal. Settings stay editable.</div>
+      <div id="engine-off" class="notice" hidden>The curve engine is not running: the picture uses the fixed curve.</div>
+      <div id="now-tiles" class="tiles"></div>
+      <div class="viz-root" id="viz">
+        <figure>
+          <figcaption>Picture brightness this frame (share of pixels by their brightest channel)</figcaption>
+          <svg id="hist-chart" class="chart" role="img" aria-label="Histogram of pixel brightness"></svg>
+        </figure>
+        <figure>
+          <figcaption>Tone curve: output (% of display white) for each input brightness</figcaption>
+          <svg id="curve-chart" class="chart" role="img" aria-label="Tone curve"></svg>
+        </figure>
+        <details>
+          <summary>Curve as a table</summary>
+          <table id="curve-table" class="table"></table>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <section id="page-tune" class="page" hidden>
+    <div class="card">
+      <div class="row-between">
+        <h2>Tune: <span id="tune-name"></span></h2>
+        <button id="tune-undo" class="btn" disabled>Undo</button>
+      </div>
+      <p class="muted">Changes apply to the picture at once.</p>
+      <div id="tune-form" class="form"></div>
+    </div>
+  </section>
+
+  <section id="page-profiles" class="page" hidden>
+    <div class="card">
+      <div class="row-between">
+        <h2>Profiles</h2>
+        <div>
+          <button id="prof-undo" class="btn" disabled>Undo</button>
+          <button id="prof-new" class="btn primary">New profile</button>
+        </div>
+      </div>
+      <ul id="prof-list" class="list"></ul>
+    </div>
+  </section>
+
+  <section id="page-edid" class="page" hidden>
+    <div class="card">
+      <div class="row-between"><h2>EDID Editor</h2><a class="btn" href="#system">Back to System</a></div>
+      <p class="muted">Start from an EDID, change it, and use it as the input's custom EDID.</p>
+      <div class="row-end ed-load">
+        <span class="muted">Load:</span>
+        <button class="btn" data-load="display">Display</button>
+        <button class="btn" data-load="advertised">Input now</button>
+        <button class="btn" data-load="builtin">Built-in</button>
+        <button class="btn" data-load="custom" id="ed-load-custom">Custom</button>
+        <label class="btn">.bin file<input id="ed-file" type="file" accept=".bin,application/octet-stream" hidden></label>
+      </div>
+      <div id="ed-status" class="notice" hidden></div>
+      <dl id="ed-summary" class="kv"></dl>
+    </div>
+    <div class="card" id="ed-features-card" hidden>
+      <h2>Features</h2>
+      <div id="ed-features" class="ed-checks"></div>
+    </div>
+    <div class="card" id="ed-dv-card" hidden>
+      <h2>Dolby Vision metadata (v2)</h2>
+      <div class="ed-grid">
+        <label>Max luminance (cd/m²)<input type="number" id="dv_max_cdm2" min="0" step="1"></label>
+        <label>Min PQ code<input type="number" id="dv_min_pq" min="0" max="620" step="20"></label>
+        <label>Backlight min luma (cd/m²)<select id="dv_backlt_cdm2"><option>25</option><option>50</option><option>75</option><option>100</option></select></label>
+        <label>DM version<select id="dv_dm_version"><option value="0">2.x</option><option value="1">3.x</option><option value="2">4.x</option><option value="3">5.x</option><option value="4">6.x</option><option value="5">7.x</option><option value="6">8.x</option><option value="7">9.x</option></select></label>
+        <label>Interface<select id="dv_interface"><option>low_latency</option><option>low_latency+ll_hdmi</option><option>standard+low_latency</option><option>standard+ll+ll_hdmi</option></select></label>
+        <label>4:4:4 support<select id="dv_s444"><option>not_supported</option><option>10bit</option><option>12bit</option><option>reserved</option></select></label>
+        <label class="cb"><input type="checkbox" id="dv_yuv422"> YUV 4:2:2 12-bit</label>
+        <label class="cb"><input type="checkbox" id="dv_backlight_control"> Backlight control</label>
+        <label class="cb"><input type="checkbox" id="dv_global_dimming"> Global dimming</label>
+      </div>
+      <div class="ed-grid ed-prim">
+        <label>Rx<input type="number" id="dv_Rx" step="0.0001"></label><label>Ry<input type="number" id="dv_Ry" step="0.0001"></label>
+        <label>Gx<input type="number" id="dv_Gx" step="0.0001"></label><label>Gy<input type="number" id="dv_Gy" step="0.0001"></label>
+        <label>Bx<input type="number" id="dv_Bx" step="0.0001"></label><label>By<input type="number" id="dv_By" step="0.0001"></label>
+      </div>
+      <div class="row-end"><span id="dv-hint" class="muted"></span><button class="btn" id="dv-apply">Apply to the EDID</button></div>
+      <p class="muted small">Values snap to the nearest step the block can store.</p>
+    </div>
+    <div class="card">
+      <h2>EDID as JSON</h2>
+      <p class="muted small">Every field the EDID stores. <code>_derived</code> values are for reading only.</p>
+      <textarea id="ed-json" class="ed-json" spellcheck="false" placeholder="Load an EDID above"></textarea>
+      <div class="row-end">
+        <button class="btn" id="ed-validate">Validate</button>
+        <button class="btn" id="ed-save">Save .bin</button>
+        <button class="btn primary" id="ed-use">Use as custom EDID</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="page-recorder" class="page" hidden>
+    <div class="card">
+      <h2>Record</h2>
+      <p class="help">Records what the box measures on each frame of a stretch of a film (HDR or Dolby Vision playing), with the settings in use.
+        Download it for a bug report, or replay it below with the current settings to see what a change does on the same frames.</p>
+      <div class="form">
+        <label class="field"><span>Length (seconds, up to 300)</span><input id="rec-seconds" type="number" min="1" max="300" step="1" value="60"></label>
+      </div>
+      <div id="rec-state" class="notice"></div>
+      <div class="row-end">
+        <button class="btn" id="rec-stop">Stop</button>
+        <a class="btn" id="rec-download" href="/api/record/file" download>Download</a>
+        <button class="btn primary" id="rec-start">Record</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row-between">
+        <h2>Replay</h2>
+        <div class="row-end">
+          <label class="btn">Replay a file<input id="rec-upload" type="file" accept=".gz,.jsonl" hidden></label>
+          <button class="btn primary" id="rec-replay">Replay the recording</button>
+        </div>
+      </div>
+      <p class="help">The recording's frames through the engine with the active profile's settings now.</p>
+      <dl id="rep-info" class="kv"></dl>
+      <div class="viz-root">
+        <div class="legend" id="rep-legend" hidden>
+          <span><i class="sw" style="background: var(--text-muted)"></i>Frame peak (measured)</span>
+          <span><i class="sw" style="background: var(--series-1)"></i>Smoothed peak, recorded</span>
+          <span><i class="sw" style="background: var(--series-2)"></i>Smoothed peak, current settings</span>
+          <span>Ticks at the top: scene cuts (same colours)</span>
+        </div>
+        <figure>
+          <figcaption>Peak brightness the curve is made for (nits) over the recording (seconds)</figcaption>
+          <svg id="rep-chart" class="chart" style="height: 260px" role="img" aria-label="Recorded and replayed smoothed peak over time"></svg>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="page-display" class="page" hidden>
+    <div class="card">
+      <h2>Test patterns</h2>
+      <p class="help">Drawn over the picture in the box's output signal, for measuring the display with a meter.
+        Display Peak: measure a white window (10 %, level 100) and enter the reading in the profile's Display Peak.
+        Display Black: measure a black field. Back on the remote, or Stop, ends a pattern; it ends by itself after 15 minutes.</p>
+      <div class="form">
+        <label class="field"><span>Pattern</span>
+          <select id="pat-kind"><option value="window">Window</option><option value="field">Full field</option>
+            <option value="ramp">Grey ramp</option><option value="bars">Colour bars (75 %)</option></select></label>
+        <label class="field"><span>Level (% of white)</span><input id="pat-level" type="number" min="0" max="100" step="1" value="100"></label>
+        <label class="field"><span>Window size (% of the screen)</span><input id="pat-size" type="number" min="1" max="100" step="1" value="10"></label>
+      </div>
+      <div id="pat-state" class="notice" hidden></div>
+      <div class="row-end">
+        <button class="btn" id="pat-black">Black field</button>
+        <button class="btn" id="pat-stop">Stop</button>
+        <button class="btn primary" id="pat-show">Show</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>On-screen messages</h2>
+      <p class="help">Text a controller puts over the picture for a while (API <code>POST /api/osd/show</code>
+        with an area, the text and the seconds), such as the volume or the film's format. Each area says where
+        the text goes, how it looks and how long it stays. Changes apply at once; Show tries one out.</p>
+      <div id="osd-none" class="notice" hidden>No areas yet. A controller can define the ones it uses
+        (<code>PUT /api/osd/areas/&lt;name&gt;</code>), or New area defines one here.</div>
+      <div class="form">
+        <label class="field"><span>Area</span><select id="osd-area"></select></label>
+        <div id="osd-fields" class="form"></div>
+        <label class="field"><span>Try it</span><input id="osd-text" type="text" maxlength="400" value="-32.5dB   2.39:1   4K HDR10"></label>
+      </div>
+      <div id="osd-state" class="notice" hidden></div>
+      <div class="row-end">
+        <button class="btn" id="osd-new">New area</button>
+        <button class="btn" id="osd-delete">Delete area</button>
+        <button class="btn" id="osd-clear">Clear all</button>
+        <button class="btn primary" id="osd-show">Show</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="page-system" class="page" hidden>
+    <div class="card">
+      <h2>Box</h2>
+      <dl id="sys-info" class="kv"></dl>
+    </div>
+    <div class="card">
+      <h2>Maintenance</h2>
+      <p class="help">For a bug report, download the support bundle (settings, status, logs, the signal) and attach it.</p>
+      <div class="row-end">
+        <a class="btn" href="/api/logs" download>Download logs</a>
+        <a class="btn" href="/api/support" download>Download support bundle</a>
+        <button class="btn" id="sys-reboot">Restart</button>
+        <button class="btn danger" id="sys-reset">Factory reset</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Software</h2>
+      <table id="upd-slots" class="table edid-table"></table>
+      <div id="upd-result" class="notice" hidden></div>
+      <div id="upd-progress" class="notice" hidden><progress id="upd-bar" max="100" value="0"></progress> <span id="upd-msg"></span></div>
+      <div class="row-end">
+        <button class="btn" id="upd-goback" hidden></button>
+        <label class="btn primary" id="upd-upload-btn">Install update file<input id="upd-upload" type="file" accept=".vpupdate" hidden></label>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Screen</h2>
+      <div id="screen-form" class="form"></div>
+      <dl id="screen-info" class="kv"></dl>
+    </div>
+    <div class="card">
+      <h2>Remote</h2>
+      <p class="help">The on-screen menu: the Cube's remote, Menu key. Pair it here once (Bluetooth); unpaired, its IR works when pointed at the box.</p>
+      <table id="remote-paired" class="table edid-table"></table>
+      <div id="remote-msg" class="notice" hidden></div>
+      <table id="remote-found" class="table edid-table"></table>
+      <div class="row-end"><button class="btn primary" id="remote-scan">Find remote</button></div>
+    </div>
+    <div class="card">
+      <h2>Scaling</h2>
+      <div id="scaling-form" class="form"></div>
+    </div>
+    <div class="card">
+      <h2>3D</h2>
+      <div id="stereo-form" class="form"></div>
+      <dl id="stereo-info" class="kv"></dl>
+    </div>
+    <div class="card">
+      <h2>Input EDID</h2>
+      <div id="edid-form" class="form"></div>
+      <div id="edid-note" class="notice" hidden></div>
+      <table id="edid-table" class="table edid-table"></table>
+      <div class="row-end edid-actions">
+        <a class="btn" href="/api/edid/advertised.bin" download>Download input EDID</a>
+        <a class="btn" id="edid-dl-display" href="/api/edid/display.bin" download>Download display EDID</a>
+        <label class="btn primary" id="edid-upload-btn">Upload EDID file<input id="edid-upload" type="file" accept=".bin,application/octet-stream" hidden></label>
+        <button class="btn danger" id="edid-remove" hidden>Remove custom EDID</button>
+        <a class="btn" href="#edid">Edit EDID</a>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Settings backup</h2>
+      <p class="muted">One file with every profile and setting.</p>
+      <a class="btn" href="/api/export" download>Download settings</a>
+      <label class="btn">Restore from file<input id="sys-import" type="file" accept="application/json" hidden></label>
+    </div>
+  </section>
+  <div id="chart-tip" class="tip" hidden></div>
+</main>
+
+<dialog id="confirm">
+  <form method="dialog">
+    <p id="confirm-text"></p>
+    <div class="row-end">
+      <button value="cancel" class="btn" autofocus>Cancel</button>
+      <button value="ok" class="btn danger" id="confirm-ok">OK</button>
+    </div>
+  </form>
+</dialog>
+<div id="toast" class="toast" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1815 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""vpapi - SymphonyVP's settings store, HTTP API and web UI server.
+
+The box is the store: /storage/symphonyvp/settings.json (schema-versioned,
+written atomically, the previous good copy kept as settings.json.prev). The
+active profile is turned into vpd's engine file (/run/symphonyvp/engine.conf),
+which vpd re-reads on change; vpd's live state (/run/symphonyvp/status.json)
+is served as /api/status and streamed as Server-Sent Events on /api/live.
+
+Every setting the UIs show comes from /api/schema, so any client (the web UI,
+a remote control app, a home-automation driver) draws itself from the box's
+own description. API reference: docs/api.md.
+
+  vpapi.py [--port 80] [--settings FILE] [--run-dir DIR] [--web DIR]
+"""
+import argparse
+import copy
+import gzip
+import io
+import subprocess
+import tarfile
+import json
+import os
+import re
+import socket
+import socketserver
+import sys
+import threading
+import time
+import uuid
+from http import HTTPStatus
+
+import edid as edidlib
+import edidedit
+import remote
+import vpupdate
+from http.server import BaseHTTPRequestHandler
+
+API_VERSION = 1
+SCHEMA_VERSION = 1
+
+# ---- the settings model ------------------------------------------------------
+# Only what the engine does today. Each entry: key, type, label, group,
+# default, and either choices (value, label) or min/max/step (+ stops for
+# remote-style UIs).
+
+CURVES = [('spline', 'Spline'), ('bt2390', 'BT.2390'), ('bt2446a', 'BT.2446a'),
+          ('st2094-40', 'ST 2094-40'), ('reinhard', 'Reinhard'), ('hable', 'Hable'),
+          ('clip', 'Clip')]
+PEAK_STOPS = [20, 30, 40, 48, 60, 70, 80, 90, 100, 120, 150, 200, 250, 300, 400, 500, 600, 800, 1000, 1500, 2000, 4000]
+
+PROFILE_SCHEMA = [
+    {'key': 'display_peak', 'group': 'DISPLAY', 'label': 'Display Peak', 'type': 'number',
+     'unit': 'nits', 'min': 20, 'max': 4000, 'step': 1, 'stops': PEAK_STOPS, 'default': 200,
+     'help': 'How bright the display is with a full white signal. White in the output.'},
+    {'key': 'display_black', 'group': 'DISPLAY', 'label': 'Display Black', 'type': 'choice',
+     'unit': 'nits', 'choices': [[v, str(v)] for v in (0, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1)],
+     'default': 0.005},
+    {'key': 'display_gamma', 'group': 'DISPLAY', 'label': 'Display Gamma', 'type': 'choice',
+     'choices': [['2.2', '2.2'], ['2.4', '2.4'], ['bt1886', 'BT.1886']], 'default': '2.2',
+     'help': 'The gamma the display is set to. 2.2: most TVs in their usual modes. 2.4: '
+             'a display calibrated for a dark room, often a projector. BT.1886: 2.4 adjusted '
+             'for the display\'s black level (uses Display Peak and Display Black).'},
+    {'key': 'curve', 'group': 'PICTURE', 'label': 'Curve', 'type': 'choice',
+     'choices': [list(c) for c in CURVES], 'default': 'spline'},
+    {'key': 'brightness', 'group': 'PICTURE', 'label': 'Brightness', 'type': 'number',
+     'unit': 'EV', 'min': -2, 'max': 2, 'step': 0.25, 'default': 0,
+     'help': 'Exposure before the curve, in stops.'},
+    {'key': 'knee', 'group': 'PICTURE', 'label': 'Scene Adaptation', 'type': 'choice',
+     'choices': [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], 'default': 'medium',
+     'help': "How far the curve's knee follows the scene's average brightness (libplacebo knee adaptation)."},
+    {'key': 'contrast', 'group': 'PICTURE', 'label': 'Contrast', 'type': 'number',
+     'min': 0, 'max': 1, 'step': 0.1, 'default': 0.5,
+     'help': 'Spline curve only: higher keeps midtone contrast, lower keeps highlight detail.'},
+    {'key': 'mode', 'group': 'DYNAMICS', 'label': 'Mode', 'type': 'choice',
+     'choices': [['dynamic', 'Dynamic'], ['fixed', 'Static (fixed source peak)']], 'default': 'dynamic'},
+    {'key': 'fixed_source_peak', 'group': 'DYNAMICS', 'label': 'Fixed Source Peak', 'type': 'choice',
+     'unit': 'nits', 'choices': [[v, str(v)] for v in (1000, 2000, 4000, 10000)], 'default': 1000,
+     'when': {'mode': 'fixed'}},
+    {'key': 'peak_percentile', 'group': 'DYNAMICS', 'label': 'Peak Percentile', 'type': 'choice',
+     'choices': [[v, str(v)] for v in (99.0, 99.5, 99.8, 99.9, 99.995, 100.0)], 'default': 99.995,
+     'when': {'mode': 'dynamic'}},
+    {'key': 'smoothing', 'group': 'DYNAMICS', 'label': 'Smoothing', 'type': 'choice', 'unit': 'frames',
+     'choices': [[v, str(v)] for v in (5, 10, 20, 40, 80)], 'default': 20, 'when': {'mode': 'dynamic'}},
+    {'key': 'scene_cut', 'group': 'DYNAMICS', 'label': 'Scene Cut', 'type': 'choice',
+     'choices': [['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']],
+     'default': 'medium', 'when': {'mode': 'dynamic'},
+     'help': 'How readily a jump in scene brightness resets the smoothing.'},
+    {'key': 'measure', 'group': 'MEASUREMENT', 'label': 'Measure', 'type': 'choice',
+     'choices': [['bars', 'Picture (without black bars)'], ['bars_subs', 'Picture, without the subtitle band'],
+                 ['frame', 'Whole frame']], 'default': 'bars',
+     'help': 'Which part of the frame the brightness is measured in. Black bars are found '
+            'automatically (top, bottom, left, right); subtitles in a bar are never measured. '
+            'Without the subtitle band also leaves out the bottom of the picture, where '
+            'subtitles inside the picture appear.'},
+    {'key': 'output_mode', 'group': 'OUTPUT', 'label': 'Output Mode', 'type': 'choice',
+     'choices': [['sdr709', 'SDR BT.709'], ['sdr2020', 'SDR BT.2020']], 'default': 'sdr2020',
+     'help': 'The output is always SDR, whatever the display accepts. SDR BT.2020 keeps '
+             "HDR video's BT.2020 colours and tells the display BT.2020 (for a display with a "
+             'BT.2020 SDR mode, such as a projector); SDR BT.709 converts the colours to BT.709.'},
+]
+PROCESSOR_SCHEMA = [
+    {'key': 'processing', 'group': 'PROCESSING', 'label': 'Processing', 'type': 'choice',
+     'choices': [['on', 'On'], ['bypass', 'Bypass']], 'default': 'on',
+     'help': 'On: the box tone maps the picture. Bypass: the picture is passed on as it '
+             'arrives (HDR stays HDR on a display that takes it; on an SDR display the '
+             "chip's own conversion). Compare (Dashboard, API: /api/compare) bypasses for "
+             '30 s and comes back by itself.'},
+    {'key': 'lookahead', 'group': 'PROCESSING', 'label': 'Look-ahead', 'type': 'choice',
+     'unit': 'frames', 'choices': [[n, f'{n} frames' if n else 'Off'] for n in (0, 2, 4, 6, 8, 10)],
+     'default': 0,
+     'help': 'Frames held between the input and the output, so the curve for each frame is made '
+             'knowing the frames that follow. Delays the picture by that many frames: delay the '
+             "sound by the same (the AVR's lip sync; the Dashboard shows the time)."},
+    {'key': 'osd_timeout', 'group': 'PROCESSING', 'label': 'Menu Timeout', 'type': 'choice',
+     'unit': 's', 'choices': [[5, '5 s'], [10, '10 s'], [20, '20 s'], [30, '30 s']], 'default': 10,
+     'help': "The on-screen menu (the Cube remote's Menu key) closes itself after this long "
+             'with no key.'},
+    {'key': 'edid_mode', 'group': 'INPUT', 'label': 'Input EDID', 'type': 'choice',
+     'choices': [['follow', 'Follow Display'], ['builtin', 'Built-in'], ['custom', 'Custom']],
+     'default': 'follow',
+     'help': "What the HDMI input tells the source it can show. Follow Display: an exact copy "
+             "of the display's EDID (HDMI OUT), following a change of display. Built-in: "
+             'everything the input takes (up to 4K60, HDR10, HLG). Custom: an uploaded EDID, '
+             'exactly as uploaded.'},
+    {'key': 'screen_mode', 'group': 'SCREEN', 'label': 'Screen', 'type': 'choice',
+     'choices': [['off', 'Off'], ['shift', 'Image Shift'], ['anamorphic', 'Anamorphic Lens'],
+                 ['stretch', 'Stretch'], ['panorama', 'Panorama']], 'default': 'off',
+     'help': "Fits the picture to the screen, from the picture's aspect ratio, which a "
+             'controller sets (API: /api/screen; none set: 16:9). Image Shift: for a screen where '
+             "every picture's lower (or upper) edge sits at one height, e.g. a constant-height "
+             'screen with a top mask. Anamorphic Lens: the black bars cropped and the picture '
+             'stretched taller for an anamorphic lens. Stretch / Panorama: a picture narrower '
+             'than 16:9 (4:3) stretched to the full width, evenly / keeping its middle.'},
+    {'key': 'screen_reference', 'group': 'SCREEN', 'label': 'Reference', 'type': 'choice',
+     'choices': [[r, f'{r:.2f}'] for r in (1.78, 1.85, 1.9, 2.0, 2.2, 2.35, 2.39)], 'default': 1.78,
+     'when': {'screen_mode': 'shift'},
+     'help': 'The aspect ratio whose picture edge every picture lines up with: the picture '
+             'your projector\'s lens position is set for.'},
+    {'key': 'screen_align', 'group': 'SCREEN', 'label': 'Align', 'type': 'choice',
+     'choices': [['bottom', 'Bottom edge'], ['top', 'Top edge']], 'default': 'bottom',
+     'when': {'screen_mode': 'shift'}},
+    {'key': 'screen_lens', 'group': 'SCREEN', 'label': 'Lens Factor', 'type': 'number', 'unit': 'x',
+     'min': 1.1, 'max': 2.0, 'step': 0.01, 'default': 1.33, 'when': {'screen_mode': 'anamorphic'},
+     'help': 'How much the anamorphic lens widens the picture (1.33 for most; 1.25 for some).'},
+    {'key': 'screen_trim', 'group': 'SCREEN', 'label': 'Trim', 'type': 'number', 'unit': '%',
+     'min': -5, 'max': 5, 'step': 0.1, 'default': 0, 'when': {'screen_mode': ['shift', 'anamorphic']},
+     'help': 'Moves the picture a little further (positive: down), as a share of the picture height.'},
+    {'key': 'screen_zoom', 'group': 'SCREEN', 'label': 'Zoom', 'type': 'number', 'unit': '%',
+     'min': 85, 'max': 100, 'step': 0.5, 'default': 100, 'when': {'screen_mode': ['shift', 'anamorphic']},
+     'help': 'Shrinks the picture about its centre, e.g. to fit a wider picture on a narrower screen.'},
+    {'key': 'scaling', 'group': 'SCALING', 'label': 'Scaling Filter', 'type': 'choice',
+     'choices': [['auto', 'Automatic'], ['lanczos', 'Lanczos (sharp)'], ['bicubic', 'Bicubic'],
+                 ['mitchell', 'Mitchell'], ['soft', 'Soft (B-spline)'], ['bilinear', 'Bilinear']],
+     'default': 'auto',
+     'help': 'The filter the video scaler resizes the picture with. Automatic: chosen for each '
+             'resize (sharper for shrinking a 4K picture, softer for enlarging).'},
+    {'key': 'super_resolution', 'group': 'SCALING', 'label': 'Super Resolution', 'type': 'choice',
+     'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off',
+     'help': 'The hardware upscaler that sharpens as it enlarges, for a picture enlarged to '
+             'twice its size (a 1080p input on a 4K output).'},
+    {'key': 'stereo', 'group': '3D', 'label': '3D Input', 'type': 'choice',
+     'choices': [['auto', '3D (frame packing)'], ['2d', '2D (left eye)']], 'default': 'auto',
+     'help': '3D from the source (Blu-ray 3D, frame packing): passed on as 3D when the display '
+             'takes it, else shown in 2D; or always in 2D.'},
+    {'key': 'edid_lldv', 'group': 'INPUT', 'label': 'Add LLDV', 'type': 'choice',
+     'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off',
+     'help': 'Adds Dolby Vision low latency to the EDID above: a player that supports it '
+             'sends its Dolby Vision picture (both layers, 12-bit), mapped to the target '
+             'below, and the processor tone maps it like HDR10.'},
+    {'key': 'edid_lldv_nits', 'group': 'INPUT', 'label': 'LLDV Target', 'type': 'choice',
+     'unit': 'nits', 'choices': [[n, f'{n:,}'] for n in edidedit.LLDV_TARGETS], 'default': 3857,
+     'when': {'edid_lldv': 'on'},
+     'help': 'The peak the player maps the picture to. High: the player hardly tone maps '
+             'and the processor does it; low (your display\'s peak): the player does it.'},
+]
+KNEE = {'low': 0.2, 'medium': 0.4, 'high': 0.7}
+COMPARE_S = 30
+# aml_media's scaler filters: (horz_scaler_filter_8tap, vert_scaler_filter);
+# 255: the kernel's own choice. 8-tap horizontal: 0 bicubic, 1-3 Lanczos
+# a=2/3/4, 4 Mitchell-Netravali, 5 B-spline, 6 bilinear. Vertical: 0
+# bicubic, 3 bilinear, 8 4-point B-spline. Never vertical 5 (bicubic sharp):
+# it turns the picture green (seen 2026-12-04 on a 4K Dolby Vision LLDV
+# input shrunk to 1080p; 0, 3 and 8 were fine there).
+SCALERS = {'auto': (255, 255), 'lanczos': (2, 0), 'bicubic': (0, 0), 'mitchell': (4, 0),
+           'soft': (5, 8), 'bilinear': (6, 3)}
+VIDEO_CLASS = '/sys/class/video'
+# Settings the kernel applies: aml_media parameters (our kernel's patch
+# image/patches/kernel/0001-force-sdr-out-bt2020-container.patch).
+KERNEL_PARAMS = '/sys/module/aml_media/parameters'
+FORCE_SDR_OUT = {'sdr2020': 1, 'sdr709': 2}
+WINDOW_MODE = {'frame': 0, 'bars': 1, 'bars_subs': 2}     # tonemap.ko window_mode
+TONEMAP_PARAMS = '/sys/module/tonemap/parameters'
+SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1.5)}
+PROFILE_NAME_MAX = 40
+UNDO_DEPTH = 20
+
+
+def profile_defaults():
+    return {e['key']: e['default'] for e in PROFILE_SCHEMA}
+
+
+def check_value(entry, value):
+    """The value as stored, or raise ValueError naming the problem."""
+    t = entry['type']
+    if t == 'choice':
+        for v, _ in entry['choices']:
+            if value == v or (isinstance(v, (int, float)) and isinstance(value, (int, float))
+                              and not isinstance(value, bool) and float(value) == float(v)):
+                return v
+        raise ValueError(f"{entry['key']}: {value!r} is not one of {[c[0] for c in entry['choices']]}")
+    if t == 'number':
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{entry['key']}: a number is needed")
+        if not entry['min'] <= value <= entry['max']:
+            raise ValueError(f"{entry['key']}: {value} is outside {entry['min']}..{entry['max']}")
+        step = entry.get('step')
+        if step:
+            value = round(round((value - entry['min']) / step) * step + entry['min'], 6)
+        return int(value) if float(value).is_integer() and isinstance(entry['default'], int) else value
+    if t == 'text':
+        if not isinstance(value, str) or not value.strip() or len(value) > entry['max_length']:
+            raise ValueError(f"{entry['key']}: 1-{entry['max_length']} characters")
+        return value.strip()
+    raise ValueError(f"{entry['key']}: unknown type")
+
+
+SCHEMA_BY_KEY = {e['key']: e for e in PROFILE_SCHEMA}
+PROC_BY_KEY = {e['key']: e for e in PROCESSOR_SCHEMA}
+
+
+# ---- the store -----------------------------------------------------------------
+
+class Store:
+    def __init__(self, path, run_dir, kernel_params=KERNEL_PARAMS, tonemap_params=TONEMAP_PARAMS,
+                 video_class=VIDEO_CLASS):
+        self.path, self.run_dir, self.kernel_params = path, run_dir, kernel_params
+        self.tonemap_params, self.video_class = tonemap_params, video_class
+        self.compare_until = 0.0         # monotonic time Compare ends (0: off)
+        self.compare_timer = None
+        self.lock = threading.RLock()
+        self.undo = []
+        self.on_change = None            # called after every saved change (the input EDID)
+        self.data = self._load()
+        if not os.path.exists(self.path):
+            self.save()                  # a new store keeps its store_id from the start
+        self.write_engine()
+
+    def _fresh(self):
+        pid = 'p1'
+        # store_id names THIS settings store: a new one each time a box starts
+        # with no settings, kept across saves and imports. A client keeping a
+        # backup restores only onto a store it has not seen,
+        # so a box whose owner simply chose the default settings keeps them.
+        return {'schema_version': SCHEMA_VERSION, 'store_id': uuid.uuid4().hex,
+                'processor': {e['key']: e['default'] for e in PROCESSOR_SCHEMA},
+                'profiles': [dict(id=pid, name='Film', **profile_defaults())],
+                'active_profile': pid}
+
+    def _valid(self, d):
+        """The stored data, repaired key by key against the schema."""
+        if not isinstance(d, dict) or d.get('schema_version') != SCHEMA_VERSION:
+            raise ValueError('not a settings file of this version')
+        out = self._fresh()
+        if isinstance(d.get('store_id'), str) and re.fullmatch(r'[0-9a-f]{32}', d['store_id']):
+            out['store_id'] = d['store_id']
+        for k, e in PROC_BY_KEY.items():
+            if k in d.get('processor', {}):
+                try:
+                    out['processor'][k] = check_value(e, d['processor'][k])
+                except ValueError:
+                    pass
+        profiles = []
+        for p in d.get('profiles', []):
+            q = dict(id=str(p.get('id') or uuid.uuid4().hex[:8]),
+                     name=str(p.get('name') or 'Profile')[:PROFILE_NAME_MAX], **profile_defaults())
+            for k, e in SCHEMA_BY_KEY.items():
+                if k in p:
+                    try:
+                        q[k] = check_value(e, p[k])
+                    except ValueError:
+                        pass
+            profiles.append(q)
+        if profiles:
+            out['profiles'] = profiles
+        ids = [p['id'] for p in out['profiles']]
+        out['active_profile'] = d.get('active_profile') if d.get('active_profile') in ids else ids[0]
+        return out
+
+    def _load(self):
+        for path in (self.path, self.path + '.prev'):
+            try:
+                with open(path) as f:
+                    raw = json.load(f)
+                data = self._valid(raw)
+                if raw.get('store_id') != data['store_id']:
+                    # A file from before store_id: give it one and keep it.
+                    self.data = data
+                    self.save()
+                return data
+            except (OSError, ValueError) as e:
+                if os.path.exists(path):
+                    print(f'vpapi: {path}: {e}', flush=True)
+        return self._fresh()
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        if os.path.exists(self.path):
+            os.replace(self.path, self.path + '.prev')
+        tmp = self.path + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump(self.data, f, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.path)
+        self.write_engine()
+        if self.on_change:
+            self.on_change()
+
+    def active(self):
+        return next(p for p in self.data['profiles'] if p['id'] == self.data['active_profile'])
+
+    def write_engine(self):
+        p = self.active()
+        low, high = SCENE[p['scene_cut']]
+        lines = [f"display_peak={p['display_peak']}", f"display_black={p['display_black']}",
+                 f"curve={p['curve']}", f"brightness={p['brightness']}", f"contrast={p['contrast']}",
+                 f"knee={KNEE[p['knee']]}", f"percentile={p['peak_percentile']}",
+                 f"smoothing={p['smoothing']}", f"scene_low={low}", f"scene_high={high}",
+                 f"fixed_peak={p['fixed_source_peak'] if p['mode'] == 'fixed' else 0}",
+                 f"gamma={p['display_gamma']}",
+                 f"lookahead={self.data['processor'].get('lookahead', 0)}"]
+        os.makedirs(self.run_dir, exist_ok=True)
+        path = os.path.join(self.run_dir, 'engine.conf')
+        with open(path + '.tmp', 'w') as f:
+            f.write(f"# written by vpapi from profile {p['name']!r}\n" + '\n'.join(lines) + '\n')
+        os.replace(path + '.tmp', path)
+        self.write_kernel(p)
+
+    def _write_param(self, path, want, what):
+        """Write `want` to a kernel parameter file unless it holds it already;
+        True when written."""
+        if not os.path.exists(path):           # a kernel or module without it
+            return False
+        try:
+            if (read_text(path) or '').strip() == want:
+                return False
+            with open(path, 'w') as f:
+                f.write(want + '\n')
+            return True
+        except OSError as e:                   # a kernel or module without it
+            print(f'vpapi: {what}: {e}', flush=True)
+            return False
+
+    def write_kernel(self, p):
+        """The kernel's part of the settings. A force_sdr_out change counts as a
+        signal change: the next frame is processed and labelled the new way."""
+        proc = self.data['processor']
+        bypass = self.bypassed()
+        # Bypass: the stock HDR handling (force_sdr_out 0) and the chip's own
+        # curve (hdr10_tm_sel 1) instead of ours (2, the tonemap.ko hook).
+        self._write_param(os.path.join(self.kernel_params, 'force_sdr_out'),
+                          '0' if bypass else str(FORCE_SDR_OUT[p['output_mode']]), 'output_mode')
+        self._write_param(os.path.join(self.kernel_params, 'hdr10_tm_sel'),
+                          '1' if bypass else '2', 'processing')
+        self._write_param(os.path.join(self.tonemap_params, 'lookahead'),
+                          str(proc.get('lookahead', 0)), 'lookahead')
+        self._write_param(os.path.join(self.tonemap_params, 'window_mode'),
+                          str(WINDOW_MODE[p['measure']]), 'measure')
+        h, v = SCALERS[proc.get('scaling', 'auto')]
+        changed = self._write_param(os.path.join(self.kernel_params, 'horz_scaler_filter_8tap'),
+                                    str(h), 'scaling')
+        changed |= self._write_param(os.path.join(self.kernel_params, 'vert_scaler_filter'),
+                                     str(v), 'scaling')
+        sr = 'Y' if proc.get('super_resolution') == 'on' else 'N'
+        path = os.path.join(self.kernel_params, 'super_scaler')
+        if (read_text(path) or '').strip() not in ('', sr):
+            changed |= self._write_param(path, '1' if sr == 'Y' else '0', 'super_resolution')
+        if changed:                     # the scaler reloads its filters on a property change
+            self._write_param(os.path.join(self.video_class, 'force_property_change'), '1', 'scaling')
+        try:
+            os.makedirs(self.run_dir, exist_ok=True)
+            path = os.path.join(self.run_dir, 'stereo')
+            if read_text(path) != proc.get('stereo', 'auto') + '\n':
+                with open(path + '.tmp', 'w') as f:
+                    f.write(proc.get('stereo', 'auto') + '\n')
+                os.replace(path + '.tmp', path)
+        except OSError as e:
+            print(f'vpapi: stereo: {e}', flush=True)
+
+    def compare_left(self):
+        return max(0.0, self.compare_until - time.monotonic())
+
+    def bypassed(self):
+        return self.data['processor'].get('processing') == 'bypass' or self.compare_left() > 0
+
+    def compare(self, body):
+        """POST /api/compare {"seconds": n}: bypass for n s (1-120, default 30),
+        then back by itself; 0 ends it now."""
+        n = (body or {}).get('seconds', COMPARE_S) if isinstance(body, dict) else None
+        if isinstance(n, bool) or not isinstance(n, (int, float)) or not 0 <= n <= 120:
+            raise ValueError('seconds: 0 to 120')
+        with self.lock:
+            if self.compare_timer:
+                self.compare_timer.cancel()
+                self.compare_timer = None
+            self.compare_until = time.monotonic() + n if n else 0.0
+            if n:
+                self.compare_timer = threading.Timer(n + 0.05, self._compare_end)
+                self.compare_timer.daemon = True
+                self.compare_timer.start()
+            self.write_kernel(self.active())
+        return self.processing_view()
+
+    def _compare_end(self):
+        with self.lock:
+            self.compare_timer = None
+            self.compare_until = 0.0
+            self.write_kernel(self.active())
+
+    def processing_view(self):
+        return {'processing': 'bypass' if self.bypassed() else 'on',
+                'setting': self.data['processor'].get('processing', 'on'),
+                'compare_s': round(self.compare_left(), 1)}
+
+    def factory_reset(self):
+        """Every profile and processor setting back to its default (a new
+        store: a client's backup of the old one may be restored onto it)."""
+        with self.lock:
+            self.undo = []
+            self.data = self._fresh()
+            self.save()
+
+    def change(self, fn):
+        """Apply fn to a copy; keep it (and an undo step) only if it succeeds."""
+        with self.lock:
+            before = copy.deepcopy(self.data)
+            work = copy.deepcopy(self.data)
+            result = fn(work)
+            self.data = self._valid(work)
+            if self.data != before:
+                self.undo = (self.undo + [before])[-UNDO_DEPTH:]
+                self.save()
+            return result
+
+    def undo_last(self):
+        with self.lock:
+            if not self.undo:
+                raise ValueError('nothing to undo')
+            self.data = self.undo.pop()
+            self.save()
+
+
+# ---- live state ----------------------------------------------------------------
+
+def read_text(path):
+    try:
+        with open(path, errors='replace') as f:    # kernel files are not all UTF-8 (/proc/cmdline)
+            return f.read()
+    except OSError:
+        return None
+
+
+FRAME_PACKED_LINES = (2205, 1470, 1201, 1005)
+
+
+def input_signal():
+    """The HDMI input as the receiver reports it (absent fields: unknown)."""
+    t = read_text('/sys/class/hdmirx/hdmirx0/info') or ''
+    def field(name):
+        m = re.search(r'^' + re.escape(name) + r':\s*(.+)$', t, re.M)
+        return m.group(1).strip() if m else None
+    hact, vact, fr = field('Hactive'), field('Vactive'), field('Frame Rate')
+    cs = field('Color Space')
+    if not hact or hact == '0':
+        return {'present': False}
+    width, height = int(hact), int(vact)
+    if cs and 'YUV420' in cs:
+        width *= 2                       # the receiver counts 4:2:0 at half width
+    eotf = field('HDR EOTF') or ''
+    lldv = 'lowlatency' in (read_text('/sys/class/hdmirx/hdmirx0/hdmi_hdr_status') or '').lower()
+    return {'present': True, 'width': width, 'height': height,
+            'rate': round(int(fr) / 100, 3) if fr and fr.isdigit() else None,
+            'colour_format': cs.split('-', 1)[-1] if cs else None,
+            'depth': int(field('Color Depth')) if (field('Color Depth') or '').isdigit() else None,
+            # LLDV is PQ video with no HDR infoframe (the kernel's vp_lldv labels it so)
+            'eotf': 'PQ' if lldv or '2048' in eotf or '2084' in eotf else ('HLG' if 'HLG' in eotf else 'SDR'),
+            'dolby_vision': (field('Dolby Vision') or '0') != '0',
+            'lldv': lldv,
+            # frame packed 3D: two eyes and the space between them (1080p, 720p, 576p, 480p)
+            'frame_packed': height in FRAME_PACKED_LINES}
+
+
+def output_signal():
+    mode = (read_text('/sys/class/display/mode') or '').strip()
+    cfg = read_text('/sys/class/amhdmitx/amhdmitx0/config') or ''
+    m = re.search(r'Colour depth:\s*(\d+)-bit\s*Colourspace:\s*(\S+)', cfg)
+    stereo = (read_text('/sys/class/amhdmitx/amhdmitx0/stereo_mode') or '').strip()
+    return {'mode': mode or None, 'depth': int(m.group(1)) if m else None,
+            'colour_format': m.group(2) if m else None, 'signal': 'SDR',
+            'frame_packing': stereo == '8'}     # RENDER_STEREO_MODE_HARDWAREBASED: 3D frame packing
+
+
+class Live:
+    edid = None                      # the InputEdid (for the LLDV target)
+    geometry = None                  # the Geometry
+    store = None                     # the Store (processing / compare)
+
+    def __init__(self, run_dir, version):
+        self.status_path = os.path.join(run_dir, 'status.json')
+        self.version = version
+
+    def status(self, full=True):
+        eng = None
+        try:
+            with open(self.status_path) as f:
+                eng = json.load(f)
+        except (OSError, ValueError):
+            pass
+        age = time.time() - eng['time'] if eng else None
+        inp = input_signal()
+        if inp.get('lldv') and self.edid:
+            # the source mapped the picture to the target our EDID advertises
+            dv = self.edid.dv_target()
+            if dv:
+                inp['lldv_target_nits'] = dv
+        out = {'api_version': API_VERSION, 'version': self.version, 'input': inp,
+               'geometry': self.geometry.view() if self.geometry else None,
+               'output': output_signal(), 'engine_running': bool(eng and age is not None and age < 2)}
+        if self.store:
+            out.update(self.store.processing_view())
+            la = self.store.data['processor'].get('lookahead', 0)
+            rate = inp.get('rate') or 0
+            # the picture's extra delay, for the AVR's lip sync
+            out['lookahead'] = {'frames': la, 'ms': round(la * 1000 / rate) if la and rate else 0}
+        pic = (read_text(os.path.join(TONEMAP_PARAMS, 'picture')) or '').split()
+        bars = (read_text(os.path.join(TONEMAP_PARAMS, 'bars')) or '').split()
+        if len(pic) == 4 and all(x.isdigit() for x in pic):
+            hs, he, vs, ve = map(int, pic)
+            out['measured'] = {'left': hs, 'right': he, 'top': vs, 'bottom': ve,
+                               'width': he - hs + 1, 'height': ve - vs + 1}
+            if len(bars) == 4 and all(x.isdigit() for x in bars):
+                out['measured']['bars'] = dict(zip(('top', 'bottom', 'left', 'right'), map(int, bars)))
+        if out['engine_running']:
+            if not full:
+                eng = {k: v for k, v in eng.items() if k not in ('hist', 'lut_in_nits', 'lut_out')}
+            out['engine'] = eng
+        return out
+
+
+# ---- the input EDID -------------------------------------------------------------
+
+class InputEdid:
+    """Keeps the HDMI input's EDID what the settings say (edid.py has the modes).
+
+    Files in the settings directory: edid_custom.bin (an uploaded EDID),
+    edid_display.bin (the last display seen, so Follow Display still follows it
+    when the display is off at boot) and edid_port0.bin (what was last given
+    to the input; symphonyvp-input.service loads it at boot, so a restart does
+    not re-announce the input). The input is re-announced (a hot-plug pulse to
+    the source) only when what it presents changes."""
+
+    def __init__(self, store, settings_dir, builtin_path, read_display=edidlib.read_display,
+                 loader=edidlib.load, poll=2.0):
+        self.store, self.dir, self.builtin_path = store, settings_dir, builtin_path
+        self.read_display, self.loader, self.poll = read_display, loader, poll
+        self.lock = threading.RLock()
+        self.custom_path = os.path.join(settings_dir, 'edid_custom.bin')
+        self.display_path = os.path.join(settings_dir, 'edid_display.bin')
+        self.applied_path = os.path.join(settings_dir, 'edid_port0.bin')
+        self.display_connected = False
+        self.state = {}
+        self.applied = self._applied_at_boot()
+
+    @staticmethod
+    def _read(path):
+        try:
+            with open(path, 'rb') as f:
+                return edidlib.validate(f.read())
+        except (OSError, edidlib.EdidError):
+            return None
+
+    def _write(self, path, data):
+        os.makedirs(self.dir, exist_ok=True)
+        with open(path + '.tmp', 'wb') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(path + '.tmp', path)
+
+    def _applied_at_boot(self):
+        try:
+            with open(self.applied_path, 'rb') as f:
+                raw = f.read()
+            n = edidlib.MAX_BLOCKS * edidlib.BLOCK
+            return edidlib.validate(raw[1:1 + n][:(raw[1 + 126] + 1) * edidlib.BLOCK])
+        except (OSError, IndexError, edidlib.EdidError):
+            return self._read(self.builtin_path)
+
+    def builtin(self):
+        return self._read(self.builtin_path)
+
+    def custom(self):
+        return self._read(self.custom_path)
+
+    def display(self):
+        """The display's EDID: (bytes or None, why not). The connected display's,
+        else the last valid one seen."""
+        raw = self.read_display()
+        self.display_connected = raw is not None
+        if raw is not None:
+            try:
+                d = edidlib.validate(raw)
+            except edidlib.EdidError as e:
+                return None, f"The display's EDID cannot be copied ({e})"
+            if d != self._read(self.display_path):
+                self._write(self.display_path, d)
+            return d, ''
+        d = self._read(self.display_path)
+        return d, '' if d is None else 'The display is not connected: following the last one seen.'
+
+    def target(self):
+        """(edid bytes, source, note) for the settings and the display now:
+        the base EDID (the mode), with LLDV added when asked."""
+        raw, source, note = self.base()
+        proc = self.store.data['processor']
+        if raw and proc.get('edid_lldv') == 'on':
+            try:
+                raw = edidedit.add_lldv(raw, proc['edid_lldv_nits'])
+            except edidedit.EditError as e:
+                note = ' '.join(x for x in (note, f'LLDV not added: {e}.') if x)
+        return raw, source, note
+
+    def base(self):
+        proc = self.store.data['processor']
+        mode = proc['edid_mode']
+        if mode == 'custom':
+            c = self.custom()
+            if c:
+                return c, 'custom', ''
+            return self.builtin(), 'builtin', 'No custom EDID uploaded: using the built-in one.'
+        if mode == 'follow':
+            d, why = self.display()
+            if d is None:
+                return self.builtin(), 'builtin', (why or 'No display has been seen yet') + ': using the built-in EDID.'
+            return d, 'follow', why
+        return self.builtin(), 'builtin', ''
+
+    def refresh(self):
+        with self.lock:
+            want, source, note = self.target()
+            loaded = False
+            if want and want != self.applied:
+                try:
+                    self.loader(want)
+                    self.applied = want
+                    self._write(self.applied_path, edidlib.port_file(want))
+                    loaded = True
+                    print(f'vpapi: input EDID now {source} '
+                          f"({edidlib.summary(want).get('name') or 'unnamed'}); input re-announced", flush=True)
+                except OSError as e:
+                    note = f'The input EDID could not be loaded: {e}'
+                    print(f'vpapi: {note}', flush=True)
+            self.state = {'mode': self.store.data['processor']['edid_mode'], 'source': source,
+                          'note': note, 'display_connected': self.display_connected}
+            return loaded
+
+    def run(self):
+        while True:
+            try:
+                self.refresh()
+            except Exception as e:                 # keep following whatever happens
+                print(f'vpapi: input EDID: {e!r}', flush=True)
+            time.sleep(self.poll)
+
+    def view(self):
+        with self.lock:
+            disp = self._read(self.display_path)
+            cust = self.custom()
+            return dict(self.state, advertised=edidlib.summary(self.applied) if self.applied else None,
+                        display=edidlib.summary(disp) if disp else None,
+                        custom=edidlib.summary(cust) if cust else None,
+                        builtin=edidlib.summary(self.builtin()) if self.builtin() else None)
+
+    def set_custom(self, data):
+        data = edidlib.validate(data)
+        with self.lock:
+            self._write(self.custom_path, data)
+        self.refresh()
+
+    def delete_custom(self):
+        with self.lock:
+            try:
+                os.remove(self.custom_path)
+            except FileNotFoundError:
+                pass
+        self.refresh()
+
+    def dv_target(self):
+        """The Dolby Vision target max (nits) in the EDID the input presents, or None."""
+        try:
+            v = edidedit.handle({'json': edidedit.to_json(self.applied), 'op': 'validate'})
+            return v['dv'] and v['dv'].get('max_cdm2')
+        except Exception:
+            return None
+
+    def file(self, which):
+        return {'advertised': lambda: self.applied, 'display': lambda: self._read(self.display_path),
+                'custom': self.custom, 'builtin': self.builtin}[which]()
+
+
+# ---- geometry -----------------------------------------------------------------
+
+CROP_EDGES = ('top', 'left', 'bottom', 'right')
+CROP_MAX = 0.25
+
+
+def window_for(shift, zoom):
+    """The window (x, y, w, h; fractions of the output) of a picture moved down
+    by `shift` of the output height and shrunk about the centre by `zoom`."""
+    return [(1 - zoom) / 2, (1 - zoom) / 2 + shift, zoom, zoom]
+
+
+def placement(crop=(0, 0, 0, 0), window=(0, 0, 1, 1), stretch=1):
+    """What vpin shows: the input less `crop` (fractions: top left bottom
+    right) in `window` (fractions of the output: x y of the top-left corner,
+    width height), with the video layer's screen_mode `stretch` (1 linear,
+    4 non-linear)."""
+    return {'crop': [round(float(c), 5) for c in crop], 'window': [round(float(v), 5) for v in window],
+            'stretch': stretch}
+
+
+class Geometry:
+    """Where the picture goes on the output. Two sources: the manual values
+    (PUT /api/geometry: `shift`, down by that fraction of the output height,
+    negative up; `zoom`, shrunk about the centre, 0.5-1; `crop`, a share of
+    each edge of the input left out, 0-0.25; kept until changed, across
+    restarts, in geometry.json) and the Screen (its mode), which takes
+    precedence while it is on. The placement in effect is handed to vpin
+    (run_dir/geometry), which sets the video layer."""
+
+    def __init__(self, settings_dir, run_dir):
+        self.path = os.path.join(settings_dir, 'geometry.json')
+        self.run_path = os.path.join(run_dir, 'geometry')
+        self.lock = threading.Lock()
+        self.shift, self.zoom, self.crop = 0.0, 1.0, {e: 0.0 for e in CROP_EDGES}
+        self.auto = None                       # a placement from the Screen, or None
+        try:
+            with open(self.path) as f:
+                d = json.load(f)
+            self.shift, self.zoom, self.crop = self.check(d.get('shift', 0), d.get('zoom', 1),
+                                                          d.get('crop') or {})
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        self.publish()
+
+    @staticmethod
+    def check(shift, zoom, crop):
+        for name, v in (('shift', shift), ('zoom', zoom)):
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError(f'{name}: a number is needed')
+        if not -0.5 <= shift <= 0.5:
+            raise ValueError('shift: -0.5 to 0.5 (a fraction of the picture height)')
+        if not 0.5 <= zoom <= 1:
+            raise ValueError('zoom: 0.5 to 1')
+        if not isinstance(crop, dict) or set(crop) - set(CROP_EDGES):
+            raise ValueError('crop: {"top": t, "left": l, "bottom": b, "right": r}')
+        out = {}
+        for e in CROP_EDGES:
+            v = crop.get(e, 0)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= CROP_MAX:
+                raise ValueError(f'crop {e}: 0 to {CROP_MAX} (a share of the picture)')
+            out[e] = round(float(v), 5)
+        return round(float(shift), 5), round(float(zoom), 4), out
+
+    def manual(self):
+        return placement([self.crop[e] for e in CROP_EDGES], window_for(self.shift, self.zoom))
+
+    def effective(self):
+        return self.auto if self.auto is not None else self.manual()
+
+    def view(self):
+        pl = self.effective()
+        x, y, w, h = pl['window']
+        return {'shift': round(y + h / 2 - 0.5, 5), 'zoom': round(h, 4),
+                'crop': dict(zip(CROP_EDGES, pl['crop'])),
+                'window': dict(zip(('x', 'y', 'width', 'height'), pl['window'])),
+                'stretch': 'non-linear' if pl['stretch'] == 4 else 'linear',
+                'source': 'screen' if self.auto is not None else 'manual',
+                'manual': {'shift': self.shift, 'zoom': self.zoom, 'crop': dict(self.crop)}}
+
+    def set(self, body):
+        if not isinstance(body, dict):
+            raise ValueError('a JSON object is needed')
+        with self.lock:
+            crop = dict(self.crop, **body['crop']) if isinstance(body.get('crop'), dict) else body.get('crop', self.crop)
+            shift, zoom, crop = self.check(body.get('shift', self.shift), body.get('zoom', self.zoom), crop)
+            if (shift, zoom, crop) != (self.shift, self.zoom, self.crop):
+                self.shift, self.zoom, self.crop = shift, zoom, crop
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                with open(self.path + '.tmp', 'w') as f:
+                    json.dump({'shift': shift, 'zoom': zoom, 'crop': crop}, f)
+                os.replace(self.path + '.tmp', self.path)
+            self.publish()
+        return self.view()
+
+    def set_auto(self, value):
+        """The Screen's placement, or None to hand back to the manual values."""
+        with self.lock:
+            if value != self.auto:
+                self.auto = value
+                self.publish()
+
+    def publish(self):
+        pl = self.effective()
+        line = ('crop {} {} {} {} window {} {} {} {} stretch {}\n'
+                .format(*pl['crop'], *pl['window'], pl['stretch']))
+        try:
+            os.makedirs(os.path.dirname(self.run_path), exist_ok=True)
+            if read_text(self.run_path) == line:
+                return
+            with open(self.run_path + '.tmp', 'w') as f:
+                f.write(line)
+            os.replace(self.run_path + '.tmp', self.run_path)
+        except OSError as e:
+            print(f'vpapi: geometry: {e}', flush=True)
+
+
+# ---- the recorder ------------------------------------------------------------------
+
+RECORD_MAX_S = 300
+REPLAY_MAX_BYTES = 64 << 20
+REPLAY_POINTS = 1500
+VPD = '/storage/.vp/bin/vpd'
+
+
+class Recorder:
+    """Per-frame measurements of a stretch of a film, for bug reports and for
+    tuning: vpd records while run_dir/record holds an end time (each frame's
+    peak, average, smoothed peak, scene cut and histogram, after a line of the
+    settings), into run_dir/record.jsonl. A recording replays through vpd's
+    engine with the current settings (vpd --replay), so the result of a
+    change can be seen on the same frames."""
+
+    def __init__(self, run_dir, vpd=VPD):
+        self.flag = os.path.join(run_dir, 'record')
+        self.out = os.path.join(run_dir, 'record.jsonl')
+        self.engine_conf = os.path.join(run_dir, 'engine.conf')
+        self.vpd = vpd
+
+    def view(self):
+        until = 0.0
+        try:
+            until = float(read_text(self.flag) or 0)
+        except ValueError:
+            pass
+        frames, size = 0, 0
+        try:
+            size = os.path.getsize(self.out)
+            with open(self.out, 'rb') as f:
+                frames = max(0, sum(1 for _ in f) - 1)
+        except OSError:
+            pass
+        left = until - time.time() if until else 0
+        return {'recording': left > 0, 'left_s': max(0, round(left)), 'frames': frames, 'bytes': size}
+
+    def start(self, body):
+        n = (body or {}).get('seconds', 60) if isinstance(body, dict) else None
+        if isinstance(n, bool) or not isinstance(n, (int, float)) or not 1 <= n <= RECORD_MAX_S:
+            raise ValueError(f'seconds: 1 to {RECORD_MAX_S}')
+        os.makedirs(os.path.dirname(self.flag), exist_ok=True)
+        with open(self.flag + '.tmp', 'w') as f:
+            f.write(f'{time.time() + n:.3f}\n')
+        os.replace(self.flag + '.tmp', self.flag)
+        return self.view()
+
+    def stop(self):
+        try:
+            os.unlink(self.flag)
+        except FileNotFoundError:
+            pass
+        return self.view()
+
+    def replay(self, data=None):
+        """Recorded vs replayed (current settings), thinned to REPLAY_POINTS."""
+        if data is None:
+            try:
+                with open(self.out, 'rb') as f:
+                    data = f.read()
+            except OSError:
+                raise ValueError('no recording yet')
+        if data[:2] == b'\x1f\x8b':
+            data = gzip.decompress(data)
+        lines = data.decode('utf-8', 'replace').splitlines()
+        if not lines:
+            raise ValueError('an empty recording')
+        # A recording made with the look-ahead holds frames measured when
+        # captured ("k": 1) and when shown ("k": 0): replay the captured ones.
+        targets = {}                  # look-ahead: "k": 2, each frame's curve target
+        if any(re.search(r'"k":\s*1\b', l) for l in lines):
+            for l in lines:
+                if re.search(r'"k":\s*2\b', l):
+                    try:
+                        d = json.loads(l)
+                        targets[d['s']] = d['sp']
+                    except (ValueError, KeyError):
+                        pass
+            lines = [l for l in lines if re.search(r'"k":\s*1\b', l) or '"settings"' in l]
+        try:
+            r = subprocess.run([self.vpd, '--replay', '-', '--config', self.engine_conf],
+                               input='\n'.join(lines).encode(), capture_output=True, timeout=60,
+                               env=dict(os.environ, LD_LIBRARY_PATH='/storage/.vp/lib'))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise ValueError(f'replay: {e}')
+        rec_settings, rec = None, []
+        for l in lines:
+            try:
+                d = json.loads(l)
+            except ValueError:
+                continue
+            if 'settings' in d:
+                rec_settings = d['settings']
+            elif 'f' in d:
+                if d.get('s') in targets:
+                    d['sp'] = targets[d['s']]
+                rec.append(d)
+        now_settings, rep = None, []
+        for l in r.stdout.decode().splitlines():
+            d = json.loads(l)
+            if 'settings' in d:
+                now_settings = d['settings']
+            else:
+                rep.append(d)
+        if not rec:
+            raise ValueError('not a recording (no frames)')
+        step = max(1, len(rec) // REPLAY_POINTS)
+        t0 = rec[0].get('t', 0)
+        pick = lambda xs, k: [x.get(k) for x in xs[::step]]
+        return {'frames': len(rec), 'seconds': round(rec[-1].get('t', 0) - t0, 2),
+                'recorded_settings': rec_settings, 'current_settings': now_settings,
+                't': [round(x.get('t', 0) - t0, 3) for x in rec[::step]],
+                'recorded': {'peak': pick(rec, 'pk'), 'smoothed': pick(rec, 'sp'),
+                             'cuts': [round(x.get('t', 0) - t0, 3) for x in rec if x.get('cut')]},
+                'replayed': {'smoothed': pick(rep, 'sp'),
+                             'cuts': [round(x.get('t', 0) - t0, 3) for x in rep if x.get('cut')]}}
+
+
+# ---- maintenance: logs, support bundle, restart, factory reset ------------------
+
+VP_UNITS = ('symphonyvp-api', 'symphonyvp-input', 'symphonyvp-vpd', 'symphonyvp-tonemap',
+            'symphonyvp-osd', 'symphonyvp-hdcp', 'symphonyvp-slot', 'symphonyvp-update-check')
+
+
+def run_text(cmd, timeout=20):
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        out = r.stdout + (r.stderr if r.returncode else b'')
+        return out.decode('utf-8', 'replace')      # kernel messages are not all UTF-8
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f'({" ".join(cmd)}: {e})\n'
+
+
+def box_logs(lines=3000):
+    cmd = ['journalctl', '-b', '--no-pager', '-n', str(lines)]
+    for u in VP_UNITS:
+        cmd += ['-u', u]
+    return run_text(cmd)
+
+
+def support_bundle(live, settings_path, run_dir):
+    """One .tar.gz for a bug report: settings, status, logs, kernel messages,
+    versions, the signal and the kernel's state as files."""
+    files = {
+        'status.json': json.dumps(live.status(), indent=1),
+        'logs.txt': box_logs(10000),
+        'dmesg.txt': run_text(['dmesg']),
+        'versions.txt': ''.join(f'{p}:\n{read_text(p) or "-"}\n' for p in
+                                ('/storage/.vp/VERSION', '/flash/slot.ini', '/proc/version', '/proc/cmdline')),
+        'hdmirx.txt': read_text('/sys/class/hdmirx/hdmirx0/info') or '',
+        'vfm.txt': read_text('/sys/class/vfm/map') or '',
+        'video_state.txt': read_text('/sys/class/video/video_state') or '',
+        'tonemap.txt': ''.join(f'{n}: {(read_text(os.path.join(TONEMAP_PARAMS, n)) or "").strip()}\n'
+                               for n in sorted(os.listdir(TONEMAP_PARAMS))) if os.path.isdir(TONEMAP_PARAMS) else '',
+        'units.txt': run_text(['systemctl', 'status', '--no-pager', *VP_UNITS]),
+    }
+    for name, path in (('settings.json', settings_path), ('engine.conf', os.path.join(run_dir, 'engine.conf')),
+                       ('input_edid.bin', os.path.join(os.path.dirname(settings_path), 'edid_port0.bin'))):
+        try:
+            with open(path, 'rb') as f:
+                files[name] = f.read()
+        except OSError:
+            pass
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w:gz') as t:
+        for name, data in files.items():
+            data = data.encode() if isinstance(data, str) else data
+            ti = tarfile.TarInfo('symphonyvp-support/' + name)
+            ti.size, ti.mtime = len(data), int(time.time())
+            t.addfile(ti, io.BytesIO(data))
+    return buf.getvalue()
+
+
+# ---- test patterns ---------------------------------------------------------------
+
+PATTERN_KINDS = ('window', 'field', 'ramp', 'bars')
+PATTERN_S = 15 * 60
+
+
+class Pattern:
+    """A test pattern over the picture, for measuring the display (drawn by
+    vposd on the graphics layer, in the output's own signal): `window` (a
+    centred patch of `size` % of the screen at `level` % on black), `field`
+    (the whole screen at `level` %), `ramp` (0-100 % in 21 steps), `bars`
+    (75 % colour bars). Ends after PATTERN_S, or from the remote's Back key."""
+
+    def __init__(self, run_dir):
+        self.path = os.path.join(run_dir, 'pattern.json')
+
+    def view(self):
+        try:
+            with open(self.path) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return {'kind': None}
+        if d.get('until', 0) <= time.time():
+            return {'kind': None}
+        d['left_s'] = round(d['until'] - time.time())
+        return d
+
+    def set(self, body):
+        if not isinstance(body, dict) or body.get('kind') not in PATTERN_KINDS:
+            raise ValueError(f'kind: one of {", ".join(PATTERN_KINDS)}')
+        d = {'kind': body['kind'], 'until': time.time() + PATTERN_S}
+        for k, lo, hi, dflt in (('level', 0, 100, 100), ('size', 1, 100, 10)):
+            v = body.get(k, dflt)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+                raise ValueError(f'{k}: {lo} to {hi}')
+            d[k] = float(v)
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path + '.tmp', 'w') as f:
+            json.dump(d, f)
+        os.replace(self.path + '.tmp', self.path)
+        return self.view()
+
+    def clear(self):
+        try:
+            os.unlink(self.path)
+        except FileNotFoundError:
+            pass
+        return self.view()
+
+
+# ---- on-screen messages -----------------------------------------------------------
+
+OSD_ANCHORS = ('top-left', 'top', 'top-right', 'left', 'center', 'right',
+               'bottom-left', 'bottom', 'bottom-right')
+OSD_NAME = re.compile(r'[a-z0-9_-]{1,32}')
+OSD_COLOR = re.compile(r'#[0-9a-fA-F]{6}')
+OSD_TEXT_MAX = 400
+OSD_AREAS_MAX = 16
+# Every field of an area: (default, low, high) for numbers, the choices for
+# words. Sizes are pixels on a 1080-line output (scaled on others); x, y and
+# width are % of the picture (or of the screen, `within` "screen").
+OSD_FIELDS = {
+    'anchor': ('top-left', OSD_ANCHORS),
+    'within': ('picture', ('picture', 'screen')),
+    'align': ('left', ('left', 'center', 'right')),
+    'x': (1.5, 0, 50), 'y': (2.0, 0, 50),
+    'width': (0, 0, 100),               # 0: as wide as the text
+    'lines': (1, 1, 10),
+    'font_size': (34, 12, 160),
+    'text_color': ('#ffffff', None), 'background': ('#101218', None),
+    'opacity': (70, 0, 100),            # the background's, %
+    'padding': (14, 0, 80), 'radius': (10, 0, 80),
+    'seconds': (5, 0, 3600),            # 0: until cleared
+}
+
+
+def osd_area(name, body, base=None):
+    """An area's definition, checked: every field, from `body`, else `base`, else the default."""
+    if not OSD_NAME.fullmatch(str(name)):
+        raise ValueError('name: 1-32 of a-z 0-9 _ -')
+    if not isinstance(body, dict):
+        raise ValueError('an area is an object')
+    unknown = set(body) - set(OSD_FIELDS) - {'name'}
+    if unknown:
+        raise ValueError(f'unknown field: {", ".join(sorted(unknown))}')
+    out = {'name': name}
+    for k, spec in OSD_FIELDS.items():
+        v = body.get(k, (base or {}).get(k, spec[0]))
+        if len(spec) == 3:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not spec[1] <= v <= spec[2]:
+                raise ValueError(f'{k}: {spec[1]} to {spec[2]}')
+            v = int(v) if k in ('lines',) else float(v)
+        elif spec[1] is None:
+            if not isinstance(v, str) or not OSD_COLOR.fullmatch(v):
+                raise ValueError(f'{k}: a colour, #rrggbb')
+            v = v.lower()
+        elif v not in spec[1]:
+            raise ValueError(f'{k}: one of {", ".join(spec[1])}')
+        out[k] = v
+    return out
+
+
+class Osd:
+    """On-screen messages: text a controller puts in a named AREA of the
+    picture for a while (drawn by vposd on the graphics layer, under the
+    menu). An area (where, how it looks, how long by default) is saved on the
+    box; showing text in it replaces what it showed and restarts its clock.
+    A new box has no area: the controller defines the ones it uses."""
+
+    def __init__(self, settings_dir, run_dir):
+        self.areas_path = os.path.join(settings_dir, 'osd_areas.json')
+        self.path = os.path.join(run_dir, 'osd_messages.json')
+        self.draw_path = os.path.join(run_dir, 'osd_draw.json')   # what vposd draws
+        self.lock = threading.Lock()
+        self.areas = self._load()
+        with self.lock:
+            self._publish()
+
+    def _load(self):
+        try:
+            with open(self.areas_path) as f:
+                raw = json.load(f)
+            return {n: osd_area(n, a) for n, a in raw.items()}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
+    @staticmethod
+    def _write(path, d):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + '.tmp', 'w') as f:
+            json.dump(d, f)
+        os.replace(path + '.tmp', path)
+
+    def _messages(self):
+        try:
+            with open(self.path) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        now = time.time()
+        return {n: m for n, m in d.items() if not m.get('until') or m['until'] > now}
+
+    def view(self):
+        with self.lock:
+            now = time.time()
+            showing = {n: {'text': m['text'],
+                           'left_s': round(m['until'] - now, 1) if m.get('until') else None}
+                       for n, m in self._messages().items() if n in self.areas}
+            return {'areas': list(self.areas.values()), 'showing': showing,
+                    'anchors': list(OSD_ANCHORS)}
+
+    def set_area(self, name, body):
+        with self.lock:
+            if name not in self.areas and len(self.areas) >= OSD_AREAS_MAX:
+                raise ValueError(f'at most {OSD_AREAS_MAX} areas')
+            self.areas[name] = osd_area(name, body, self.areas.get(name))
+            self._write(self.areas_path, self.areas)
+            self._publish()
+        return self.view()
+
+    def delete_area(self, name):
+        with self.lock:
+            if name not in self.areas:
+                raise KeyError(name)
+            del self.areas[name]
+            self._write(self.areas_path, self.areas)
+            self._publish()
+        return self.view()
+
+    def show(self, body):
+        if not isinstance(body, dict):
+            raise ValueError('{"area", "text", "seconds"}')
+        name, text = body.get('area'), body.get('text', '')
+        if not isinstance(text, str) or len(text) > OSD_TEXT_MAX:
+            raise ValueError(f'text: up to {OSD_TEXT_MAX} characters')
+        with self.lock:
+            if name not in self.areas:
+                raise ValueError(f'no area named {name!r}: define it first (PUT /api/osd/areas/<name>)'
+                                 if name else 'area: which area to show the text in')
+            secs = body.get('seconds', self.areas[name]['seconds'])
+            if isinstance(secs, bool) or not isinstance(secs, (int, float)) or not 0 <= secs <= 3600:
+                raise ValueError('seconds: 0 (until cleared) to 3600')
+            msgs = self._messages()
+            if text.strip():
+                msgs[name] = {'text': text.strip(), 'until': time.time() + secs if secs else 0}
+            else:
+                msgs.pop(name, None)
+            self._write(self.path, msgs)
+            self._publish(msgs)
+        return self.view()
+
+    def clear(self):
+        with self.lock:
+            self._write(self.path, {})
+            self._publish({})
+        return self.view()
+
+    def reset(self):
+        """Factory reset: no area, nothing showing."""
+        with self.lock:
+            try:
+                os.unlink(self.areas_path)
+            except FileNotFoundError:
+                pass
+            self.areas = {}
+            self._write(self.path, {})
+            self._publish({})
+
+    def _publish(self, msgs=None):
+        """What vposd draws: each showing area with its message (the lock is held)."""
+        msgs = self._messages() if msgs is None else msgs
+        self._write(self.draw_path, [dict(self.areas[n], text=m['text'], until=m.get('until', 0))
+                                          for n, m in msgs.items() if n in self.areas])
+
+
+# ---- the screen: fitting the picture to it -----------------------------------
+
+FRAME_RATIO = 16 / 9
+
+
+def picture_height(ratio):
+    """A centred picture of `ratio` as a share of the 16:9 frame's height
+    (within 1 % of 16:9: the whole frame)."""
+    r = float(ratio)
+    if r <= 0 or abs(r / FRAME_RATIO - 1) < 0.01:
+        return 1.0
+    return min(1.0, FRAME_RATIO / r)
+
+
+def picture_width(ratio):
+    """A centred picture of `ratio` as a share of the 16:9 frame's width."""
+    r = float(ratio)
+    if r <= 0 or abs(r / FRAME_RATIO - 1) < 0.01:
+        return 1.0
+    return min(1.0, r / FRAME_RATIO)
+
+
+def bar_crop(share):
+    """The crop of each bar beside a centred picture taking `share` of the frame."""
+    return round((1 - share) / 2, 5)
+
+
+def screen_geometry(picture_ratio, reference, align, trim_pct, zoom_pct):
+    """(shift, zoom) that puts the picture's lower (align bottom) or upper edge,
+    after the zoom, on the reference picture's, plus the trim (a share of the
+    picture height)."""
+    z = zoom_pct / 100
+    hp = picture_height(picture_ratio) * z
+    edge = (picture_height(reference) - hp) / 2
+    shift = edge if align == 'bottom' else -edge
+    return shift + trim_pct / 100 * hp, z
+
+
+def screen_placement(mode, ratio, proc):
+    """The placement for the Screen's mode and a picture of `ratio` (None: off)."""
+    if mode == 'shift':
+        shift, zoom = screen_geometry(ratio, proc['screen_reference'], proc['screen_align'],
+                                      proc['screen_trim'], proc['screen_zoom'])
+        return placement(window=window_for(shift, zoom))
+    if mode == 'anamorphic':
+        # The lens widens the output by L: the input less its bars (height hc
+        # of the frame, real ratio 16:9 / hc) goes in a window whose width over
+        # height, in output fractions, is 1 / (L hc), as large as fits.
+        c = bar_crop(picture_height(ratio))
+        hc = 1 - 2 * c
+        k = 1 / (proc['screen_lens'] * hc)
+        w, h = (1.0, 1 / k) if k >= 1 else (k, 1.0)
+        z = proc['screen_zoom'] / 100
+        w, h = w * z, h * z
+        y = (1 - h) / 2 + proc['screen_trim'] / 100 * h
+        return placement((c, 0, c, 0), ((1 - w) / 2, y, w, h))
+    if mode in ('stretch', 'panorama'):
+        c = bar_crop(picture_width(ratio))
+        return placement((0, c, 0, c), stretch=4 if mode == 'panorama' else 1)
+    return None
+
+
+class Screen:
+    """The Screen: while its mode is on, the placement that fits a picture of
+    the aspect ratio a controller set (PUT /api/screen {"picture_ratio": r};
+    null, or none set: the whole 16:9 frame) to the screen."""
+
+    def __init__(self, store, geometry):
+        self.store, self.geometry = store, geometry
+        self.client_ratio = None
+        self.lock = threading.Lock()
+
+    def state(self):
+        proc = self.store.data['processor']
+        with self.lock:
+            ratio = self.client_ratio
+        source = 'controller' if ratio is not None else 'frame'
+        ratio = ratio if ratio is not None else FRAME_RATIO
+        mode = proc.get('screen_mode', 'off')
+        return {'mode': mode, 'picture_ratio': round(ratio, 3), 'source': source,
+                'reference': proc.get('screen_reference'), 'align': proc.get('screen_align'),
+                'lens': proc.get('screen_lens'), 'placement': screen_placement(mode, ratio, proc)}
+
+    def refresh(self):
+        st = self.state()
+        self.geometry.set_auto(st['placement'])
+        return st
+
+    def set_client(self, body):
+        if not isinstance(body, dict) or 'picture_ratio' not in body:
+            raise ValueError('{"picture_ratio": <ratio, 1.0-3.0> or null}')
+        r = body['picture_ratio']
+        if r is not None and (isinstance(r, bool) or not isinstance(r, (int, float)) or not 1.0 <= r <= 3.0):
+            raise ValueError('picture_ratio: 1.0 to 3.0, or null for the whole frame')
+        with self.lock:
+            self.client_ratio = None if r is None else float(r)
+        return self.view()
+
+    def view(self):
+        st = self.refresh()
+        del st['placement']
+        st['geometry'] = self.geometry.view()
+        return st
+
+
+# ---- HTTP ------------------------------------------------------------------------
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = 'vpapi'
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # helpers
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def fail(self, code, msg):
+        self.send_json({'error': msg}, code)
+
+    def body(self):
+        n = int(self.headers.get('Content-Length') or 0)
+        if n > 1 << 20:
+            raise ValueError('request too large')
+        raw = self.rfile.read(n) if n else b''
+        return json.loads(raw) if raw else {}
+
+    @property
+    def store(self):
+        return self.server.store
+
+    def settings_view(self):
+        d = self.store.data
+        return {'processor': d['processor'], 'active_profile': d['active_profile'],
+                'profiles': d['profiles'], 'can_undo': bool(self.store.undo),
+                'store_id': d['store_id']}
+
+    # routes
+    def do_GET(self):
+        path = self.path.split('?', 1)[0]
+        if path == '/api/info':
+            return self.send_json({'api_version': API_VERSION, 'version': self.server.version,
+                                   'model': 'Fire TV Cube (3rd gen)'})
+        if path == '/api/schema':
+            return self.send_json({'api_version': API_VERSION, 'processor': PROCESSOR_SCHEMA,
+                                   'profile': PROFILE_SCHEMA,
+                                   'groups': ['DISPLAY', 'OUTPUT', 'PICTURE', 'DYNAMICS', 'MEASUREMENT'],
+                                   'processor_groups': ['PROCESSING', 'INPUT', 'SCREEN', 'SCALING', '3D']})
+        if path == '/api/settings':
+            return self.send_json(self.settings_view())
+        if path == '/api/edid':
+            return self.send_json(self.server.edid.view())
+        if path == '/api/update':
+            return self.send_json(self.update_view())
+        if path == '/api/geometry':
+            return self.send_json(self.server.geometry.view())
+        if path == '/api/pattern':
+            return self.send_json(self.server.pattern.view())
+        if path == '/api/osd':
+            return self.send_json(self.server.osd.view())
+        if path in ('/api/logs', '/api/support'):
+            if path == '/api/logs':
+                body, ctype = box_logs().encode(), 'text/plain; charset=utf-8'
+                fname = 'symphonyvp-logs-' + time.strftime('%Y%m%d-%H%M%S') + '.txt'
+            else:
+                body, ctype = support_bundle(self.server.live, self.server.settings_path,
+                                             self.server.run_dir), 'application/gzip'
+                fname = 'symphonyvp-support-' + time.strftime('%Y%m%d-%H%M%S') + '.tar.gz'
+            self.send_response(200)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Disposition', f'attachment; filename="{fname}"')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
+        if path == '/api/record':
+            return self.send_json(self.server.recorder.view())
+        if path == '/api/record/file':
+            try:
+                with open(self.server.recorder.out, 'rb') as f:
+                    body = gzip.compress(f.read(), 6)
+            except OSError:
+                return self.fail(404, 'no recording yet')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/gzip')
+            self.send_header('Content-Disposition', 'attachment; filename="symphonyvp-recording-'
+                             + time.strftime('%Y%m%d-%H%M%S') + '.jsonl.gz"')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
+        if path == '/api/remote':
+            return self.send_json(self.server.remotes.view())
+        if path == '/api/screen':
+            return self.send_json(self.server.screen.view())
+        m = re.fullmatch(r'/api/edid/(advertised|display|custom|builtin)\.json', path)
+        if m:
+            data = self.server.edid.file(m.group(1))
+            if not data:
+                return self.fail(404, f'no {m.group(1)} EDID')
+            try:
+                return self.send_json(self.edit_view(data))
+            except edidedit.EditError as e:
+                return self.fail(400, str(e))
+        m = re.fullmatch(r'/api/edid/(advertised|display|custom|builtin)\.bin', path)
+        if m:
+            data = self.server.edid.file(m.group(1))
+            if not data:
+                return self.fail(404, f'no {m.group(1)} EDID')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Disposition', f'attachment; filename="edid-{m.group(1)}.bin"')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            return self.wfile.write(data)
+        if path == '/api/status':
+            return self.send_json(self.server.live.status())
+        if path == '/api/live':
+            return self.live_stream()
+        if path == '/api/export':
+            body = json.dumps(self.store.data, indent=1).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Disposition', 'attachment; filename="symphonyvp-settings.json"')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
+        return self.static(path)
+
+    @staticmethod
+    def edit_view(raw):
+        """What the EDID editor shows for EDID bytes."""
+        return edidedit.handle({'json': edidedit.to_json(raw), 'op': 'validate'})
+
+    def raw_body(self, limit=4096):
+        n = int(self.headers.get('Content-Length') or 0)
+        if n > limit:
+            raise ValueError(f'at most {limit} bytes')
+        return self.rfile.read(n)
+
+    def edid_post(self, path):
+        """The EDID editor: decode a .bin, edit, encode to a .bin."""
+        try:
+            if path == '/api/edid/decode':
+                return self.send_json(self.edit_view(self.raw_body()))
+            if path == '/api/edid/edit':
+                return self.send_json(edidedit.handle(self.body()))
+            if path == '/api/edid/encode':
+                raw = edidedit.encode(edidedit.parse(self.body().get('json')))
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/octet-stream')
+                self.send_header('Content-Disposition', 'attachment; filename="edid.bin"')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                return self.wfile.write(raw)
+        except (edidedit.EditError, ValueError) as e:
+            return self.fail(400, str(e))
+        return self.fail(404, 'no such endpoint')
+
+    def update_view(self):
+        u = self.server.updater
+        return dict(u.box.status(), progress=u.state, version=self.server.version)
+
+    def do_POST(self):
+        path = self.path.split('?', 1)[0]
+        if path == '/api/update':
+            return self.receive_update()
+        if path in ('/api/edid/decode', '/api/edid/edit', '/api/edid/encode'):
+            return self.edid_post(path)
+        if path in ('/api/remote/scan', '/api/remote/pair'):
+            try:
+                rm = self.server.remotes
+                return self.send_json(rm.scan() if path.endswith('scan') else rm.pair(self.body().get('mac')))
+            except (ValueError, AttributeError) as e:
+                return self.fail(400, str(e))
+        if path == '/api/reboot':
+            self.send_json({'rebooting': True}, 202)
+            threading.Timer(1.0, lambda: subprocess.run(['systemctl', 'reboot'])).start()
+            return
+        if path == '/api/osd/show':
+            try:
+                return self.send_json(self.server.osd.show(self.body()))
+            except (ValueError, TypeError, json.JSONDecodeError) as e:
+                return self.fail(400, str(e))
+        if path == '/api/factory-reset':
+            self.server.store.factory_reset()
+            self.server.osd.reset()
+            self.server.geometry.set({'shift': 0, 'zoom': 1, 'crop': {e: 0 for e in CROP_EDGES}})
+            self.server.edid.delete_custom()
+            return self.send_json(self.settings_view())
+        if path == '/api/record':
+            try:
+                return self.send_json(self.server.recorder.start(self.body()))
+            except ValueError as e:
+                return self.fail(400, str(e))
+        if path == '/api/replay':
+            try:
+                data = self.raw_body(REPLAY_MAX_BYTES) or None
+                return self.send_json(self.server.recorder.replay(data))
+            except (ValueError, OSError) as e:
+                return self.fail(400, str(e))
+        if path == '/api/compare':
+            try:
+                return self.send_json(self.server.store.compare(self.body()))
+            except ValueError as e:
+                return self.fail(400, str(e))
+        if path == '/api/update/goback':
+            try:
+                self.server.updater.go_back()
+            except vpupdate.UpdateError as e:
+                return self.fail(409, str(e))
+            return self.send_json(self.update_view(), 202)
+        return self.mutate('POST')
+
+    def receive_update(self):
+        """POST /api/update: the update file as the body. Stored, then checked
+        and installed in the background (GET /api/update has the progress); the
+        box then restarts into it."""
+        u = self.server.updater
+        n = int(self.headers.get('Content-Length') or 0)
+        if n <= 0:
+            return self.fail(400, 'send the update file as the request body')
+        try:
+            path = u.receive(self.rfile, n)
+        except vpupdate.UpdateError as e:
+            self.close_connection = True          # the rest of the body is not read
+            return self.fail(409 if 'in progress' in str(e) else 400, str(e))
+        def run():
+            try:
+                u.install(path)
+            except Exception as e:
+                print(f'vpapi: update failed: {e}', flush=True)
+        threading.Thread(target=run, daemon=True, name='update').start()
+        return self.send_json(self.update_view(), 202)
+
+    def do_PATCH(self):
+        return self.mutate('PATCH')
+
+    def do_DELETE(self):
+        if self.path.split('?', 1)[0] == '/api/osd/show':
+            return self.send_json(self.server.osd.clear())
+        m = re.fullmatch(r'/api/osd/areas/([^/]+)', self.path.split('?', 1)[0])
+        if m:
+            try:
+                return self.send_json(self.server.osd.delete_area(m.group(1)))
+            except KeyError:
+                return self.fail(404, 'no such area')
+        if self.path.split('?', 1)[0] == '/api/pattern':
+            return self.send_json(self.server.pattern.clear())
+        if self.path.split('?', 1)[0] == '/api/record':
+            return self.send_json(self.server.recorder.stop())
+        m = re.fullmatch(r'/api/remote/([0-9A-Fa-f:]{17})', self.path.split('?', 1)[0])
+        if m:
+            return self.send_json(self.server.remotes.forget(m.group(1).upper()))
+        if self.path.split('?', 1)[0] == '/api/edid/custom':
+            self.server.edid.delete_custom()
+            return self.send_json(self.server.edid.view())
+        return self.mutate('DELETE')
+
+    def do_PUT(self):
+        m = re.fullmatch(r'/api/osd/areas/([^/]+)', self.path.split('?', 1)[0])
+        if m:
+            try:
+                return self.send_json(self.server.osd.set_area(m.group(1), self.body()))
+            except (ValueError, TypeError, json.JSONDecodeError) as e:
+                return self.fail(400, str(e))
+        if self.path.split('?', 1)[0] == '/api/pattern':
+            try:
+                return self.send_json(self.server.pattern.set(self.body()))
+            except ValueError as e:
+                return self.fail(400, str(e))
+        if self.path.split('?', 1)[0] == '/api/geometry':
+            try:
+                return self.send_json(self.server.geometry.set(self.body()))
+            except (ValueError, TypeError, json.JSONDecodeError) as e:
+                return self.fail(400, str(e))
+        if self.path.split('?', 1)[0] == '/api/screen':
+            try:
+                return self.send_json(self.server.screen.set_client(self.body()))
+            except (ValueError, TypeError, json.JSONDecodeError) as e:
+                return self.fail(400, str(e))
+        return self.put_edid()
+
+    def put_edid(self):
+        """PUT /api/edid/custom: the EDID itself as the body (1-4 blocks of 128 bytes),
+        or application/json {"json": <the editor's EDID JSON>}."""
+        if self.path.split('?', 1)[0] != '/api/edid/custom':
+            return self.fail(404, 'no such endpoint')
+        n = int(self.headers.get('Content-Length') or 0)
+        if n > 1 << 20:
+            return self.fail(400, 'too large')
+        body = self.rfile.read(n)
+        try:
+            if (self.headers.get('Content-Type') or '').startswith('application/json'):
+                body = edidedit.encode(edidedit.parse(json.loads(body or b'{}').get('json')))
+            self.server.edid.set_custom(body)
+        except (edidlib.EdidError, edidedit.EditError, ValueError) as e:
+            return self.fail(400, str(e))
+        return self.send_json(self.server.edid.view())
+
+    def mutate(self, method):
+        path = self.path.split('?', 1)[0]
+        try:
+            b = self.body()
+            m = re.fullmatch(r'/api/profiles/([\w-]+)', path)
+            if method == 'PATCH' and path == '/api/processor':
+                def f(d):
+                    for k, v in b.items():
+                        if k not in PROC_BY_KEY:
+                            raise ValueError(f'unknown setting {k}')
+                        d['processor'][k] = check_value(PROC_BY_KEY[k], v)
+                self.store.change(f)
+            elif method == 'PATCH' and m:
+                pid = m.group(1)
+                def f(d):
+                    p = next((p for p in d['profiles'] if p['id'] == pid), None)
+                    if not p:
+                        raise LookupError('no such profile')
+                    for k, v in b.items():
+                        if k == 'name':
+                            if not isinstance(v, str) or not v.strip() or len(v) > PROFILE_NAME_MAX:
+                                raise ValueError(f'name: 1-{PROFILE_NAME_MAX} characters')
+                            p['name'] = v.strip()
+                        elif k in SCHEMA_BY_KEY:
+                            p[k] = check_value(SCHEMA_BY_KEY[k], v)
+                        else:
+                            raise ValueError(f'unknown setting {k}')
+                self.store.change(f)
+            elif method == 'POST' and path == '/api/profiles':
+                def f(d):
+                    src = next((p for p in d['profiles'] if p['id'] == b.get('copy_from')), None) \
+                        if b.get('copy_from') else None
+                    q = dict(src) if src else dict(name='Profile', **profile_defaults())
+                    q['id'] = uuid.uuid4().hex[:8]
+                    name = b.get('name') or (src['name'] + ' copy' if src else 'Profile')
+                    q['name'] = str(name)[:PROFILE_NAME_MAX]
+                    d['profiles'].append(q)
+                    return q['id']
+                pid = self.store.change(f)
+                return self.send_json(dict(self.settings_view(), created=pid), 201)
+            elif method == 'DELETE' and m:
+                pid = m.group(1)
+                def f(d):
+                    if not any(p['id'] == pid for p in d['profiles']):
+                        raise LookupError('no such profile')
+                    if len(d['profiles']) == 1:
+                        raise ValueError('the last profile cannot be deleted')
+                    d['profiles'] = [p for p in d['profiles'] if p['id'] != pid]
+                    if d['active_profile'] == pid:
+                        d['active_profile'] = d['profiles'][0]['id']
+                self.store.change(f)
+            elif method == 'POST' and path == '/api/active':
+                def f(d):
+                    if not any(p['id'] == b.get('id') for p in d['profiles']):
+                        raise LookupError('no such profile')
+                    d['active_profile'] = b['id']
+                self.store.change(f)
+            elif method == 'POST' and path == '/api/profiles/order':
+                def f(d):
+                    ids = b.get('ids')
+                    if sorted(ids or []) != sorted(p['id'] for p in d['profiles']):
+                        raise ValueError('ids must list every profile once')
+                    by = {p['id']: p for p in d['profiles']}
+                    d['profiles'] = [by[i] for i in ids]
+                self.store.change(f)
+            elif method == 'POST' and path == '/api/undo':
+                self.store.undo_last()
+            elif method == 'POST' and path == '/api/import':
+                new = self.store._valid(b)
+                def f(d):
+                    keep = d['store_id']          # an import changes the settings, not the store
+                    d.clear()
+                    d.update(new, store_id=keep)
+                self.store.change(f)
+            else:
+                return self.fail(404, 'no such endpoint')
+        except LookupError as e:
+            return self.fail(404, str(e))
+        except (ValueError, TypeError, json.JSONDecodeError) as e:
+            return self.fail(400, str(e))
+        return self.send_json(self.settings_view())
+
+    def live_stream(self):
+        """Server-Sent Events: the status, 4 times a second, until the client goes."""
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.close_connection = True
+        try:
+            while True:
+                data = json.dumps(self.server.live.status())
+                self.wfile.write(f'data: {data}\n\n'.encode())
+                self.wfile.flush()
+                time.sleep(0.25)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+    TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+             '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json',
+             '.png': 'image/png', '.ico': 'image/x-icon'}
+
+    def static(self, path):
+        web = self.server.web_dir
+        rel = 'index.html' if path in ('/', '') else path.lstrip('/')
+        full = os.path.realpath(os.path.join(web, rel))
+        if not full.startswith(os.path.realpath(web) + os.sep) or not os.path.isfile(full):
+            return self.fail(404, 'not found')
+        with open(full, 'rb') as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header('Content-Type', self.TYPES.get(os.path.splitext(full)[1], 'application/octet-stream'))
+        self.send_header('Cache-Control', 'no-cache')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class DualStackServer(Server):
+    """IPv6 and IPv4 on one socket. avahi publishes the box's IPv6 address
+    too and clients try it first: an IPv4-only server made every request by
+    name (symphony-vp-0.local) wait 5 s for that attempt to time out."""
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--port', type=int, default=80)
+    ap.add_argument('--settings', default='/storage/symphonyvp/settings.json')
+    ap.add_argument('--run-dir', default='/run/symphonyvp')
+    ap.add_argument('--web', default=os.path.join(here, 'web'))
+    ap.add_argument('--version-file', default=os.path.join(here, '..', 'VERSION'))
+    ap.add_argument('--builtin-edid', default=os.path.join(here, '..', 'edid_builtin.bin'))
+    ap.add_argument('--no-edid', action='store_true', help='leave the input EDID alone (not on a box)')
+    a = ap.parse_args()
+    version = (read_text(a.version_file) or 'unknown').strip()
+    try:
+        srv = DualStackServer(('::', a.port), Handler)
+    except OSError as e:                     # no IPv6 on this host
+        print(f'vpapi: IPv6 unavailable ({e}); IPv4 only', flush=True)
+        srv = Server(('', a.port), Handler)
+    srv.store = Store(a.settings, a.run_dir)
+    srv.updater = vpupdate.Updater()
+    srv.geometry = Geometry(os.path.dirname(a.settings), a.run_dir)
+    srv.screen = Screen(srv.store, srv.geometry)
+    srv.screen.refresh()
+
+    def keep_kernel():
+        # Restarting tonemap.ko (or the kernel's own resets) puts its
+        # parameters back to defaults: write the settings again whenever they
+        # differ (write_kernel only writes what differs).
+        while True:
+            time.sleep(5)
+            try:
+                with srv.store.lock:
+                    srv.store.write_kernel(srv.store.active())
+            except Exception as e:          # keep going whatever happens
+                print(f'vpapi: kernel settings: {e!r}', flush=True)
+    threading.Thread(target=keep_kernel, daemon=True, name='kernel').start()
+    srv.edid = InputEdid(srv.store, os.path.dirname(a.settings), a.builtin_edid,
+                         **({'loader': lambda e: None, 'read_display': lambda: None} if a.no_edid else {}))
+    srv.store.on_change = lambda: (srv.edid.refresh(), srv.screen.refresh() if hasattr(srv, 'screen') else None)
+    threading.Thread(target=srv.edid.run, daemon=True, name='edid').start()
+    srv.live = Live(a.run_dir, version)
+    srv.live.edid = srv.edid
+    srv.live.geometry = srv.geometry
+    srv.live.store = srv.store
+    srv.remotes = remote.Remotes()
+    srv.pattern = Pattern(a.run_dir)
+    srv.osd = Osd(os.path.dirname(a.settings), a.run_dir)
+    srv.recorder = Recorder(a.run_dir)
+    srv.settings_path, srv.run_dir = a.settings, a.run_dir
+    srv.web_dir = a.web
+    srv.version = version
+    print(f'vpapi: {version}, port {a.port}, settings {a.settings}, profile '
+          f"{srv.store.active()['name']!r}", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

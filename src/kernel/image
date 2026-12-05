@@ -1,0 +1,9 @@
+#!/bin/bash
+# image [--name] - make sure the kernel build container image exists (tagged by
+# its Dockerfile's hash, so a Dockerfile change makes a new one); --name prints its name.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+name="symphonyvp-kbuild:$(shasum -a 256 "$HERE/Dockerfile" | cut -c1-12)"
+[ "${1:-}" = --name ] && { echo "$name"; exit 0; }
+docker image inspect "$name" >/dev/null 2>&1 || docker build -q --platform linux/arm64 -t "$name" -f "$HERE/Dockerfile" "$HERE" >/dev/null
+echo "$name"

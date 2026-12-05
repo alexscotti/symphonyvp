@@ -1,0 +1,84 @@
+From: Alex Scotti <alexscotti@gmail.com>
+Subject: dts: Fire TV Cube 3rd gen - the HDMI input
+
+coreelec_t7_common.dtsi deletes the hdmirx node and disables vdin0/vdin1
+for every T7 box. The Cube (t7_pop1-g) has a real HDMI input, port A, which
+SymphonyVP needs, so its dts brings them back with the
+values its own Fire OS (PS7706) device tree uses: port A pins only,
+rpt_only_mode 1, hpd_low_cec_off 0. Clock and power-domain IDs are the same
+in both kernels (CLKID_HDMIRX_*, FCLK_DIV4/5, PDID_T7_HDMIRX).
+
+Tested 2026-12-02 as a hand-built dtb on CoreELEC NO 22.0 RC1:
+"[RX]-hdmirx: driver probe ok", vdin0/vdin1 probe (video70/71).
+---
+ arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts | 1 file changed
+
+--- a/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-02 14:59:32
++++ b/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-02 14:59:32
+@@ -495,4 +495,66 @@
+ &pcie {
+ 	reset-gpio = <&gpio GPIOH_3 GPIO_ACTIVE_HIGH>;
+ 	status = "disable";
++};
++
++/*
++ * SymphonyVP: the HDMI input. coreelec_t7_common.dtsi deletes
++ * the hdmirx node and disables vdin0/vdin1 for every T7 box; the Cube has a
++ * real input (port A), so it comes back here with the values the Cube's own
++ * Fire OS device tree uses (PS7706): port A only, repeater-only mode, CEC
++ * kept with HPD low. Clock and power IDs are the same in both kernels.
++ */
++/ {
++	hdmirx {
++		compatible = "amlogic, hdmirx_t7";
++		#address-cells = <1>;
++		#size-cells = <1>;
++		status = "okay";
++		pinctrl-names = "hdmirx_pins";
++		pinctrl-0 = <&hdmirx_a_mux>;
++		repeat = <0>;
++		power-domains = <&pwrdm PDID_T7_HDMIRX>;
++		interrupts = <0 57 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clkc CLKID_HDMIRX_CFG>,
++			<&clkc CLKID_HDMIRX_ACR>,
++			<&clkc CLKID_HDMIRX_METER>,
++			<&clkc CLKID_HDMIRX_2M>,
++			<&clkc CLKID_HDMIRX_5M>,
++			<&clkc CLKID_HDMIRX_HDCP>,
++			<&xtal>,
++			<&clkc CLKID_FCLK_DIV4>,
++			<&clkc CLKID_FCLK_DIV5>;
++		clock-names = "hdmirx_cfg_clk",
++			"cts_hdmirx_acr_ref_clk",
++			"cts_hdmirx_meter_clk",
++			"cts_hdmirx_2m_clk",
++			"cts_hdmirx_5m_clk",
++			"cts_hdmirx_hdcp2x_eclk",
++			"xtal",
++			"fclk_div4",
++			"fclk_div5";
++		hdmirx_id = <0>;
++		en_4k_2_2k = <0>;
++		hpd_low_cec_off = <0>;
++		arc_port = <1>;
++		aud_compose_type = <2>;
++		disable_port = <0x0>;
++		rpt_only_mode = <1>;
++		reg = <0x0 0x0 0x0 0x0
++			0x0 0xff63c000 0x0 0x2000
++			0x0 0xffe0d000 0x0 0x2000
++			0x0 0x0 0x0 0x0
++			0x0 0x0 0x0 0x0
++			0x0 0x0 0x0 0x0
++			0x0 0xfe398000 0x0 0x18000
++			0x0 0xfe000000 0x0 0x1fff>;
++	};
+ };
++
++&vdin0 {
++	status = "okay";
++};
++
++&vdin1 {
++	status = "okay";
++};

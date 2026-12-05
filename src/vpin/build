@@ -1,0 +1,8 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# build - vpin as a static aarch64 binary, in an arm64 Debian container.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+docker run --rm --platform linux/arm64 -v "$HERE:/src" -w /src debian:bookworm-slim \
+  bash -c 'apt-get update -qq >/dev/null && apt-get install -y -qq gcc make libc6-dev linux-libc-dev libdrm-dev >/dev/null && make clean >/dev/null && make'
+file "$HERE/vpin" 2>/dev/null || true

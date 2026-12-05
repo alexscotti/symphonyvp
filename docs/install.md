@@ -1,0 +1,118 @@
+# Installing SymphonyVP
+
+This guide takes a Fire TV Cube from the box to a tone-mapped picture on your
+display.
+
+SymphonyVP runs from a USB stick. It does not change Fire OS: take the stick
+out and the Cube starts Fire OS as before.
+
+## 1. What you need
+
+- **A Fire TV Cube, 3rd generation** (2022, model "gazelle"). Other Fire TV
+  devices and earlier Cubes do not work.
+- **A USB stick of 8 GB or more.** Everything on it is erased.
+- **Wired Ethernet** to the same network as the phone or computer you will
+  set it up from. The box does not use Wi-Fi.
+- **A computer** to write the stick (Windows, macOS or Linux).
+- **Your source and display**: a disc or media player, and a TV or projector.
+  Two HDMI cables: source to the Cube, Cube to the display (or to your AV
+  receiver).
+
+## 2. Unlock the Cube's bootloader (once)
+
+A Cube as it comes from Amazon only starts Fire OS. Its bootloader has to be
+unlocked once so it can start from a USB stick. Follow the unlock in
+Pro-me3us's XDA thread,
+[[UNLOCK/MAGISK/TWRP] FireTV 3rd gen Cube (gazelle)](https://xdaforums.com/t/unlock-magisk-twrp-firetv-3nd-gen-cube-gazelle-ps7718.4800530/),
+to the end of its instructions. SymphonyVP needs nothing else from that
+thread.
+
+Before you start, read the thread's first post:
+
+- The unlock works only up to a certain Fire OS version (the thread's title
+  gives it). Check your Cube's version (Settings > My Fire TV > About) and do
+  not let the Cube update itself before you unlock it: the thread says how.
+- The unlock resets the Cube to its factory settings.
+
+After the unlock, the Cube looks for a USB stick every time it is switched
+on, and starts Fire OS when there is none.
+
+## 3. Write the USB stick
+
+1. Download `symphonyvp-cube-<version>-usb.img.gz` and its `.sha256` file
+   from the release page. Optionally check the download against the
+   `.sha256` file.
+2. Write the `.img.gz` file to the stick with **balenaEtcher** (it reads the
+   `.gz` directly; leave validation on). Do not unzip it first, and do not
+   copy the file onto the stick: Etcher writes it as a disk image.
+3. When Etcher finishes, eject the stick.
+
+## 4. Connect and start
+
+1. Plug the stick into the **Cube's own USB port**. Do not use a USB hub and
+   do not plug in a second USB stick or drive: the Cube starts from the first
+   USB device it finds, and with another one in the way it starts Fire OS.
+2. Connect **Ethernet**.
+3. Connect your **source to the Cube's HDMI IN** and the Cube's **HDMI OUT to
+   your display** (or to your AV receiver's input).
+4. Plug in the Cube's power. The Cube's logo appears first. About two minutes
+   later the box is ready and passes your source's picture on.
+
+## 5. Open the web page
+
+On a phone or computer on the same network, open:
+
+    http://symphony-vp-0.local/
+
+If the name does not open (some Windows and Android versions do not look up
+`.local` names), find the box's address in your router's list of connected
+devices and open `http://<that address>/`.
+
+Every setting is on this page, and every change reaches the picture at once.
+The [user guide](user-guide.md) describes each page.
+
+## 6. First setup
+
+Work through these once, in this order.
+
+1. **Input EDID** (System > Input EDID). This decides what your source sends.
+   The default, Follow Display, tells the source exactly what your display
+   accepts. If your display or projector takes HDR, keep it. If it takes only
+   SDR, choose **Built-in**, so the source still sends HDR for the box to tone
+   map.
+2. **Your display** (Tune):
+   - **Display Peak**: how bright your display is with full white, in nits.
+     With a meter, measure it on the Display page (a white window, 10 % of
+     the screen, level 100) and enter the reading. Without one, start from
+     your display's specification (projectors are often 48 to 150 nits, TVs
+     200 and more) and adjust by eye.
+   - **Display Gamma**: what your display is set to (2.2 for most TVs, 2.4
+     or BT.1886 for a display calibrated for a dark room).
+3. **The Cube's remote** (System > Remote > Find remote): hold the remote's
+   Home button for 10 seconds. Once paired, its Menu button opens a small menu
+   over the picture.
+4. **Look-ahead** (System > Processing). Off by default. With it on, the box
+   sees scene changes before it shows them, which keeps bright scenes from
+   pumping, but the picture is delayed: the Dashboard shows by how long. Set
+   your AV receiver's audio delay (lip sync) to the same time.
+5. **Back up your settings** (System > Settings backup > Download settings) once you
+   are happy with them.
+
+Play an HDR film and compare: **Compare** on the Dashboard (or Play/Pause on
+the paired remote) shows the picture without SymphonyVP for 30 seconds.
+
+## If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| Fire OS starts instead of SymphonyVP | The Cube did not find the stick. Plug it straight into the Cube's USB port with nothing else plugged in, and switch the Cube off and on. If it still starts Fire OS, write the stick again. |
+| The Cube's logo keeps coming back, or the screen stays black after it | Switch off, write the stick again with Etcher (validation on), and start again. |
+| The web page does not open | Check the Ethernet cable and that your phone or computer is on the same network. Try the address from your router instead of the name. Wait two full minutes after power-on. |
+| No picture from the source | Make sure the source is on and playing. The Dashboard shows whether the box sees a signal on its input. On System > Input EDID, try Built-in. |
+| The picture is there but looks wrong | Check Display Peak and Display Gamma. Compare shows the picture without SymphonyVP. |
+| The sound is ahead of the picture | Look-ahead delays the picture: set your AV receiver's audio delay to the time the Dashboard shows, or turn Look-ahead off. |
+
+To return the Cube to Fire OS, switch it off and take out the stick. To
+update SymphonyVP later, see "Updates and reverting" in the
+[user guide](user-guide.md): updates are installed from the web page, without
+writing the stick again.

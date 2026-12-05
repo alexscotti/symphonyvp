@@ -1,0 +1,54 @@
+echo "SymphonyVP: device ${device} ${devnr}:${partnr}"
+
+setenv remotewakeup "0xffffffff"
+setenv decode_type "0"
+setenv remotewakeupmask "0xffffffff"
+setenv coreelec "quiet"
+setenv vout "1080p60hz"
+setenv frac_rate_policy "0"
+setenv consoleopt "console=tty0 no_console_suspend"
+
+if fatload ${device} ${devnr}:${partnr} ${loadaddr} resolution.ini; then env import -t ${loadaddr} ${filesize}; fi
+if fatload ${device} ${devnr}:${partnr} ${loadaddr} config.ini; then env import -t ${loadaddr} ${filesize}; fi
+
+get_rebootmode
+setenv vpslot "A"
+if fatload ${device} ${devnr}:${partnr} ${loadaddr} slot.ini; then env import -t ${loadaddr} ${filesize}; fi
+setenv vptrial ""
+setenv vpprevious ""
+setenv vpfellback "0"
+if fatload ${device} ${devnr}:${partnr} ${loadaddr} trial.ini; then env import -t ${loadaddr} ${filesize}; fi
+if test "${vptrial}" = "${vpslot}"; then if test "${reboot_mode}" != "normal"; then if test "${vpprevious}" != ""; then setenv vpslot "${vpprevious}"; setenv vpfellback "1"; fi; fi; fi
+if test "${vpslot}" != "B"; then setenv vpslot "A"; fi
+if test "${vpslot}" = "A"; then setenv vpother "B"; else setenv vpother "A"; fi
+
+if test "${cec_func_config}" != ""; then setenv cec "hdmitx=cec${cec_func_config}"; fi
+if test "${gpiopower}" != ""; then setenv gpiopower "gpiopower=${gpiopower}"; fi
+if test "${kernel_hdmimode}" != ""; then setenv vout "${kernel_hdmimode}"; fi
+if test "${usbpower}" != ""; then setenv usbpower "enable_system_power=${usbpower}"; fi
+if test "${max_freq_cluster}" != ""; then setenv max_freq_cluster "max_freq_cluster=${max_freq_cluster}"; fi
+if test "${keymap}" != ""; then setenv keymap "keymap=${keymap}"; fi
+if test "${fbcon}" != ""; then setenv fbcon "fbcon=${fbcon}"; fi
+
+if test "${mac}" = "" && test "${ethaddr}" != ""; then setenv localmac "mac=${ethaddr}"; fi
+if test "${loadaddr_kernel}" != ""; then setenv loadaddr_kernel "0x02000000"; setenv loadaddr "${loadaddr_kernel}"; fi
+
+setenv vploaded "no"
+if fatload ${device} ${devnr}:${partnr} ${loadaddr} kernel_${vpslot}.img; then setenv vploaded "${vpslot}"; fi
+if test "${vploaded}" = "no"; then if fatload ${device} ${devnr}:${partnr} ${loadaddr} kernel_${vpother}.img; then setenv vploaded "${vpother}"; fi; fi
+if test "${vploaded}" = "no"; then echo "SymphonyVP: no kernel_A.img or kernel_B.img"; fi
+
+setenv rootopt "BOOT_IMAGE=kernel_${vploaded}.img SYSTEM_IMAGE=SYSTEM_${vploaded} boot=LABEL=COREELEC disk=LABEL=STORAGE"
+setenv irsetup "remotewakeup=${remotewakeup} decode_type=${decode_type} remotewakeupmask=${remotewakeupmask}"
+setenv displayopt "vout=${vout},dis frac_rate_policy=${frac_rate_policy} hdmitx=${hdmitx} hdr_policy=1"
+setenv initargs "${rootopt} ${consoleopt} ${fbcon} ${keymap} ${max_freq_cluster} ${localmac} ${cec} ${irsetup} ${usbpower} ${gpiopower}"
+setenv bootargs "${bootargs} ${initargs} ${displayopt} ${coreelec} vp_reboot_mode=${reboot_mode} vp_as=${vp_autoscript} vp_dev=${device}${devnr} vp_fellback=${vpfellback}"
+
+fatload ${device} ${devnr}:${partnr} ${dtb_mem_addr} dtb.img
+if test "${vploaded}" != "no"; then fatload ${device} ${devnr}:${partnr} ${loadaddr} kernel_${vploaded}.img; fi
+
+bootm ${loadaddr}
+bootm start
+bootm loados
+bootm prep
+bootm go

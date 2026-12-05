@@ -1,0 +1,18 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# build - vpd and the libplacebo it links (shared, CPU only: no Vulkan, OpenGL,
+# shader compilers or LCMS), for the Cube (aarch64, Debian bookworm toolchain;
+# runs on CoreELEC's newer glibc). libplacebo is built once per pin in the
+# docker volume symphonyvp-placebo. Output: src/vpd/out/{bin/vpd,lib/libplacebo.so.*}.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$HERE/../.." && pwd)"
+docker image inspect symphonyvp-userbuild >/dev/null 2>&1 || docker build -q --platform linux/arm64 -t symphonyvp-userbuild - >/dev/null <<'DOCKER'
+FROM debian:bookworm-slim
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    gcc g++ make ninja-build pkg-config python3 python3-pip git ca-certificates file \
+    && rm -rf /var/lib/apt/lists/* && pip3 install -q --break-system-packages meson==1.6.1
+DOCKER
+rm -rf "$HERE/out"; mkdir -p "$HERE/out"
+docker run --rm --platform linux/arm64 -v "$REPO:/repo:ro" -v symphonyvp-placebo:/p -v "$HERE/out:/out" \
+  symphonyvp-userbuild bash /repo/src/vpd/inner.sh
+file "$HERE/out/bin/vpd"

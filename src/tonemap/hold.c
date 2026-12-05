@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * hold.c - the look-ahead hold (part of tonemap.ko).
+ *
+ * A vframe receiver (from vdin0) and provider (to amvideo), both named
+ * "vptm": the capture path is vfm "tvpath" = "vdin0 vptm amvideo" (vpin sets
+ * it when this module is loaded). Every captured frame is taken from vdin at
+ * once and queued; the video layer is offered the oldest frame only while
+ * more than `lookahead` frames are queued, so each frame is shown `lookahead`
+ * frames after it was captured, and the frames between are known in advance
+ * (the look-ahead engine's input, plan "Look-ahead"). lookahead 0: frames
+ * pass straight through.
+ *
+ * The held frames stay in vdin's own buffers: vdin needs `lookahead` plus the
+ * ones the video layer and its own writer use (its frame_buff_num, set in the
+ * device tree). With too few it simply has no buffer for a new frame and
+ * drops it (counted in hold_state).
+ *
+ *   /sys/module/tonemap/parameters/lookahead   frames held (0-56)
+ *   /sys/module/tonemap/parameters/hold_state  "held N in X out Y reset Z"
+ */
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/moduleparam.h>
+#include <linux/spinlock.h>
+#include <linux/amlogic/media/vfm/vframe.h>
+#include <linux/amlogic/media/vfm/vframe_provider.h>
+#include <linux/amlogic/media/vfm/vframe_receiver.h>
+
+#include "hold.h"
+
+#define HOLD_NAME "vptm"
+#define HOLD_MAX 64
+
+static uint lookahead;
+module_param(lookahead, uint, 0644);
+MODULE_PARM_DESC(lookahead, "frames held between capture and display (0-56)");
+static char hold_state[64] = "idle";
+module_param_string(hold_state, hold_state, sizeof(hold_state), 0444);
+
+static DEFINE_SPINLOCK(hold_lock);
+static struct vframe_s *q[HOLD_MAX];
+static u32 qseq[HOLD_MAX];		/* each queued frame's capture count */
+static unsigned int q_head, q_count;
+static u32 next_seq, shown_seq;
+static unsigned long n_in, n_out, n_reset;
+static bool prov_up;
+
+static struct vframe_provider_s prov;
+static struct vframe_receiver_s recv;
+
+static unsigned int depth(void)
+{
+	return min_t(unsigned int, READ_ONCE(lookahead), HOLD_MAX - 8);
+}
+
+/* Everything vdin has ready into the queue. Called with hold_lock held. */
+static void pull_locked(void)
+{
+	struct vframe_s *vf;
+
+	while (q_count < HOLD_MAX && (vf = vf_get(HOLD_NAME))) {
+		unsigned int at = (q_head + q_count) % HOLD_MAX;
+
+		if (++next_seq == 0)		/* 0 means "none" */
+			next_seq = 1;
+		/* vdin marks a frame packed input MVC; the video layer then shows
+		 * it the MVC way (half-height pictures, the second eye from a layer
+		 * nobody set up: measured 2026-12-05 with wbcap, the second eye of
+		 * frame packing out came out green with colour stripes). Here it is
+		 * one plain picture, both eyes and the gap: the placement crops an
+		 * eye out of it, or frame packing out shows it 1:1. */
+		vf->type &= ~VIDTYPE_MVC;
+		q[at] = vf;
+		qseq[at] = next_seq;
+		q_count++;
+		n_in++;
+		hold_frame_in(vf, next_seq);
+	}
+}
+
+static void state_locked(void)
+{
+	scnprintf(hold_state, sizeof(hold_state), "held %u in %lu out %lu reset %lu",
+		  q_count, n_in, n_out, n_reset);
+}
+
+static struct vframe_s *hold_peek(void *arg)
+{
+	struct vframe_s *vf = NULL;
+	unsigned long flags;
+
+	spin_lock_irqsave(&hold_lock, flags);
+	pull_locked();
+	if (q_count > depth())
+		vf = q[q_head];
+	spin_unlock_irqrestore(&hold_lock, flags);
+	return vf;
+}
+
+static struct vframe_s *hold_get(void *arg)
+{
+	struct vframe_s *vf = NULL;
+	unsigned long flags;
+
+	spin_lock_irqsave(&hold_lock, flags);
+	pull_locked();
+	if (q_count > depth()) {
+		vf = q[q_head];
+		WRITE_ONCE(shown_seq, qseq[q_head]);
+		q_head = (q_head + 1) % HOLD_MAX;
+		q_count--;
+		n_out++;
+	}
+	state_locked();
+	spin_unlock_irqrestore(&hold_lock, flags);
+	return vf;
+}
+
+bool hold_is_queued(u32 seq)
+{
+	unsigned long flags;
+	unsigned int i;
+	bool found = false;
+
+	spin_lock_irqsave(&hold_lock, flags);
+	for (i = 0; i < q_count && !found; i++)
+		found = qseq[(q_head + i) % HOLD_MAX] == seq;
+	spin_unlock_irqrestore(&hold_lock, flags);
+	return found;
+}
+
+u32 hold_shown_seq(void)
+{
+	return READ_ONCE(shown_seq);
+}
+
+static void hold_put(struct vframe_s *vf, void *arg)
+{
+	vf_put(vf, HOLD_NAME);			/* back to vdin */
+}
+
+static int hold_states(struct vframe_states *states, void *arg)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&hold_lock, flags);
+	states->vf_pool_size = HOLD_MAX;
+	states->buf_avail_num = q_count > depth() ? q_count - depth() : 0;
+	states->buf_free_num = HOLD_MAX - q_count;
+	states->buf_recycle_num = 0;
+	spin_unlock_irqrestore(&hold_lock, flags);
+	return 0;
+}
+
+static int hold_prov_event(int type, void *data, void *arg)
+{
+	return 0;
+}
+
+static const struct vframe_operations_s hold_prov_ops = {
+	.peek = hold_peek,
+	.get = hold_get,
+	.put = hold_put,
+	.event_cb = hold_prov_event,
+	.vf_states = hold_states,
+};
+
+/* Return every queued frame to vdin (a reset: the frames are still vdin's). */
+static void give_back(void)
+{
+	struct vframe_s *back[HOLD_MAX];
+	unsigned int n, i;
+	unsigned long flags;
+
+	spin_lock_irqsave(&hold_lock, flags);
+	for (n = 0; n < q_count; n++)
+		back[n] = q[(q_head + n) % HOLD_MAX];
+	q_head = q_count = 0;
+	shown_seq = 0;
+	n_reset++;
+	state_locked();
+	spin_unlock_irqrestore(&hold_lock, flags);
+	for (i = 0; i < n; i++)
+		vf_put(back[i], HOLD_NAME);
+}
+
+/* Forget the queue (vdin is going away and frees its buffers itself). */
+static void drop_all(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&hold_lock, flags);
+	q_head = q_count = 0;
+	shown_seq = 0;
+	n_reset++;
+	state_locked();
+	spin_unlock_irqrestore(&hold_lock, flags);
+	hold_reset();
+}
+
+static int hold_recv_event(int type, void *data, void *arg)
+{
+	unsigned long flags;
+	bool ready;
+
+	switch (type) {
+	case VFRAME_EVENT_PROVIDER_REG:
+		drop_all();
+		vf_reg_provider(&prov);
+		prov_up = true;
+		break;
+	case VFRAME_EVENT_PROVIDER_UNREG:
+		drop_all();
+		if (prov_up)
+			vf_unreg_provider(&prov);
+		prov_up = false;
+		break;
+	case VFRAME_EVENT_PROVIDER_LIGHT_UNREG:
+		drop_all();
+		if (prov_up)
+			vf_light_unreg_provider(&prov);
+		break;
+	case VFRAME_EVENT_PROVIDER_RESET:
+		give_back();
+		hold_reset();
+		vf_notify_receiver(HOLD_NAME, type, data);
+		break;
+	case VFRAME_EVENT_PROVIDER_VFRAME_READY:
+		spin_lock_irqsave(&hold_lock, flags);
+		pull_locked();
+		ready = q_count > depth();
+		state_locked();
+		spin_unlock_irqrestore(&hold_lock, flags);
+		if (ready)
+			vf_notify_receiver(HOLD_NAME, type, NULL);
+		break;
+	case VFRAME_EVENT_PROVIDER_QUREY_STATE:
+		return vf_notify_receiver(HOLD_NAME, type, data) == RECEIVER_ACTIVE ?
+			RECEIVER_ACTIVE : RECEIVER_INACTIVE;
+	default:
+		return vf_notify_receiver(HOLD_NAME, type, data);
+	}
+	return 0;
+}
+
+static const struct vframe_receiver_op_s hold_recv_ops = {
+	.event_cb = hold_recv_event,
+};
+
+int hold_init(void)
+{
+	vf_provider_init(&prov, HOLD_NAME, &hold_prov_ops, NULL);
+	vf_receiver_init(&recv, HOLD_NAME, &hold_recv_ops, NULL);
+	return vf_reg_receiver(&recv);
+}
+
+void hold_exit(void)
+{
+	vf_unreg_receiver(&recv);
+	if (prov_up)
+		vf_unreg_provider(&prov);
+	prov_up = false;
+}

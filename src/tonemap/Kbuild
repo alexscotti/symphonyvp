@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+obj-m := tonemap.o
+tonemap-y := tonemap_main.o hold.o capture.o wbcap.o
+ccflags-y += -I$(srctree)/common_drivers/include

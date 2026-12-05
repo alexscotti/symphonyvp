@@ -1,0 +1,55 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# build - make the SymphonyVP USB image for the Fire TV Cube 3rd gen.
+#
+#   image/build [--version <v>] [--channel <0-9>] [--storage-mb <n>]
+#               [--extra-flash <dir>] [--symphony-tar <file>] [--authorized-keys <file>]
+#               [--kernel ours|official] [--ssh]
+#
+# --ssh: SSH on (root, CoreELEC's default password unless --authorized-keys);
+# off by default, as a public image ships.
+#
+# --kernel: ours (default) is src/kernel/build's kernel (the release's sources
+# and config + image/patches/kernel); official is the release's kernel.img
+# unchanged, for comparison. Either way SYSTEM is the release's.
+#
+# Runs in its own Docker container and its own build directory
+# ($SYMPHONYVP_BUILD, default ~/symphonyvp-build). Output:
+#   output/symphonyvp-cube-<version>-usb.img.gz (+ .sha256)  the stick
+#   output/symphonyvp-cube-<version>-slot/                     what a slot install writes
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$HERE/.." && pwd)"
+BUILD="${SYMPHONYVP_BUILD:-$HOME/symphonyvp-build}"
+VERSION=""; KERNEL=ours; CHANNEL=0; STORAGE_MB=4096; EXTRA_FLASH=""; SYMPHONY_TAR=""; AUTH_KEYS=""; SSH=no
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version) VERSION="$2"; shift 2 ;;
+    --channel) CHANNEL="$2"; shift 2 ;;
+    --kernel) KERNEL="$2"; shift 2 ;;
+    --storage-mb) STORAGE_MB="$2"; shift 2 ;;
+    --extra-flash) EXTRA_FLASH="$(cd "$2" && pwd)"; shift 2 ;;
+    --symphony-tar) SYMPHONY_TAR="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2 ;;
+    --ssh) SSH=yes; shift ;;
+    --authorized-keys) AUTH_KEYS="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2 ;;
+    *) sed -n '2,20p' "$0"; exit 1 ;;
+  esac
+done
+case "$CHANNEL" in [0-9]) ;; *) echo "build: --channel is one digit" >&2; exit 1 ;; esac
+case "$KERNEL" in ours|official) ;; *) echo "build: --kernel is ours or official" >&2; exit 1 ;; esac
+if [ -z "$VERSION" ]; then
+  [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] || { echo "build: uncommitted changes; commit or pass --version" >&2; exit 1; }
+  VERSION="$(date -u +%Y%m%d)-$(git -C "$REPO" rev-parse --short=10 HEAD)"
+fi
+# The kernel and the processor's binaries are built first (vpin: static
+# aarch64; tonemap.ko: for that kernel; vpd + libplacebo), each in its own container.
+"$REPO/src/kernel/build"
+"$REPO/src/vpin/build" >/dev/null
+"$REPO/src/tonemap/build" >/dev/null
+"$REPO/src/vpd/build" >/dev/null
+mkdir -p "$BUILD"
+docker image inspect symphonyvp-build >/dev/null 2>&1 || docker build -q -t symphonyvp-build "$HERE" >/dev/null
+args=(-v "$REPO:/repo:ro" -v "$BUILD:/out" -e VERSION="$VERSION" -e KERNEL="$KERNEL" -e CHANNEL="$CHANNEL" -e STORAGE_MB="$STORAGE_MB" -e SSH="$SSH")
+[ -n "$EXTRA_FLASH" ] && args+=(-v "$EXTRA_FLASH:/extra-flash:ro" -e EXTRA_FLASH=/extra-flash)
+[ -n "$AUTH_KEYS" ] && args+=(-v "$AUTH_KEYS:/authorized_keys:ro" -e AUTH_KEYS=/authorized_keys)
+[ -n "$SYMPHONY_TAR" ] && args+=(-v "$SYMPHONY_TAR:/symphony.tar:ro" -e SYMPHONY_TAR=/symphony.tar)
+docker run --rm --name symphonyvp-build "${args[@]}" symphonyvp-build bash /repo/image/inner.sh

@@ -1,0 +1,2 @@
+edidjson is vendored: a Python port of edid-decode with an encoder (see LICENSE).
+Change it where it is maintained, not here.

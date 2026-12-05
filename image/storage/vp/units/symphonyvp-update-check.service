@@ -1,0 +1,14 @@
+[Unit]
+Description=SymphonyVP: keep a newly installed version, or go back to the previous one
+# After an update the new slot is on trial (/flash/trial.ini): kept once the web
+# service answers with its version and the input service runs (within 3
+# minutes), else the box goes back to the previous slot. Nothing to do otherwise.
+After=symphonyvp-api.service symphonyvp-input.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /storage/.vp/vpapi/vpupdate.py check
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

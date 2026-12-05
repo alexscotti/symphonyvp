@@ -1,0 +1,47 @@
+SymphonyVP: reload the SDR output curve on request (aml_media vp_oe_seq)
+
+The HDR block copies oe_y_lut_sdr (the SDR output curve) only when the HDR
+mode is set up again, i.e. at a signal change. vpd writes its own curve
+(the display gamma: 2.2, 2.4, BT.1886) and then bumps vp_oe_seq; a change
+counts as an HDR mode change (signal_change_flag SIG_HDR_MODE, as
+force_sdr_out does), so the next frame uses the new curve.
+
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
+@@ -556,6 +556,17 @@
+ uint force_sdr_out;
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
+ static uint cur_force_sdr_out;
++#endif
++/* SymphonyVP: the SDR output curve (oe_y_lut_sdr) is copied into the HDR
++ * block only when the HDR mode is set up again. A client that rewrites the
++ * curve (vpd: display gamma) bumps vp_oe_seq; a change counts as an HDR mode
++ * change, so the next frame uses the new curve.
++ */
++uint vp_oe_seq;
++module_param(vp_oe_seq, uint, 0664);
++MODULE_PARM_DESC(vp_oe_seq, "\n bump after writing oe_y_lut_sdr: reload it at the next frame\n");
++#ifndef CONFIG_AMLOGIC_ZAPPER_CUT
++static uint cur_vp_oe_seq;
+ #endif
+ module_param(force_sdr_out, uint, 0664);
+ MODULE_PARM_DESC(force_sdr_out, "\n hdr->sdr always: 0 off, 1 bt2020 container, 2 bt709\n");
+@@ -8900,6 +8911,10 @@
+ 			       cur_force_sdr_out, force_sdr_out);
+ 			signal_change_flag |= SIG_HDR_MODE;
+ 		}
++		if (vp_oe_seq != cur_vp_oe_seq) {
++			pr_csc(4, "vp_oe_seq: the SDR output curve changed.\n");
++			signal_change_flag |= SIG_HDR_MODE;
++		}
+ 
+ 		// get source type by hdr policy
+ 		if (get_hdr_policy() == 0) {
+@@ -9068,6 +9083,7 @@
+ 		cur_hdr_policy = get_hdr_policy();
+ 		cur_primary_policy = get_primary_policy();
+ 		cur_force_sdr_out = force_sdr_out;
++		cur_vp_oe_seq = vp_oe_seq;
+ 	}
+ 
+ 	if (cpu_after_eq(MESON_CPU_MAJOR_ID_G12A) &&

@@ -1,0 +1,119 @@
+SymphonyVP: Dolby Vision low-latency (LLDV) input as PQ / BT.2020 video
+
+aml_media parameter vp_lldv (/sys/module/aml_media/parameters/), default 1.
+LLDV is plain YCbCr 4:2:2 (or 4:4:4/RGB) PQ video that the source has already
+mapped to the target luminance and primaries in the sink's Dolby Vision EDID
+block; it carries a Dolby Vision VSIF with the low-latency bit and no DRM
+infoframe. Stock vdin treats any input flagged Dolby Vision as a tunnel for
+the Dolby core (vdin_is_dolby_signal_in, "rx will tunneled to 444") and
+marks its frames dv_input; with the Dolby core disabled the picture is
+scrambled (measured 2026-12-04: orange letterbox, wrong colours). With
+vp_lldv=1 an LLDV input is not a Dolby signal to vdin, the receiver is not
+put in its Dolby tunnel mode (vdin_dv_is_need_tunnel: TOP_VID_CNTL bits 17/19
+and a remapped channel bus, the cause of the scrambled picture), its frames
+are not dv_input and are marked VIDTYPE_EXT_BYPASS_DETUNNEL, and with no DRM
+infoframe they are labelled PQ (transfer 16), BT.2020 primaries and matrix,
+limited range: the HDR10 path (hdr10_tm_sel) processes them. Measured with
+the Dune (John Wick 3, LLDV, target 203 nits) by setting vdin's bypass_tunnel
+debug flag, which this does for LLDV: correct picture, engine peak 92-299 nits.
+0: the stock behaviour.
+
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.h
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.h
+@@ -321,6 +321,7 @@
+ 			       unsigned int  on_off);
+ bool vdin_is_dolby_tunnel_444_input(struct vdin_dev_s *devp);
+ bool vdin_is_dolby_signal_in(struct vdin_dev_s *devp);
++bool vdin_vp_lldv(struct vdin_dev_s *devp);
+ void vdin_dolby_de_tunnel_to_12bit(struct vdin_dev_s *devp,
+ 				   unsigned int on_off);
+ void vdin_wr_frame_en(unsigned int ch, unsigned int on_off);
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
+@@ -5287,10 +5287,27 @@
+ 		return false;
+ }
+ 
++/* SymphonyVP: Dolby Vision low-latency (LLDV) input is plain YCbCr 4:2:2
++ * (or 4:4:4/RGB) PQ video the source has already mapped to the target in the
++ * sink's EDID. With vp_lldv (the default) vdin does not treat it as a Dolby
++ * Vision tunnel and labels it PQ / BT.2020 (it carries no DRM infoframe), so
++ * it goes through the HDR10 path (hdr10_tm_sel). 0: the stock behaviour.
++ */
++uint vp_lldv = 1;
++module_param(vp_lldv, uint, 0664);
++MODULE_PARM_DESC(vp_lldv, "\n LLDV input as PQ/BT.2020 video: 1 on, 0 stock\n");
++
++bool vdin_vp_lldv(struct vdin_dev_s *devp)
++{
++	return vp_lldv && !K_FORCE_DV_ON && devp->dv.dv_flag && devp->dv.low_latency;
++}
++
+ bool vdin_is_dolby_signal_in(struct vdin_dev_s *devp)
+ {
+ 	if (K_FORCE_DV_ON)
+ 		return 1;
++	else if (vdin_vp_lldv(devp))
++		return 0;
+ 	else
+ 		return ((devp->dv.dolby_input & (1 << devp->index)) ||
+ 			(devp->dv.dv_flag));
+@@ -6441,6 +6458,18 @@
+ 					(vf->signal_type & (~0xFF00)));
+ 			}
+ 		}
++	} else if (devp->prop.hdr_info.hdr_state == HDR_STATE_NULL &&
++		   vdin_vp_lldv(devp)) {
++		/* SymphonyVP: LLDV, no DRM infoframe: PQ, BT.2020, limited */
++		vf_dp->present_flag = false;
++		vf->signal_type |= (1 << 29);
++		vf->signal_type &= ~(1 << 25);
++		vf->signal_type = ((9 << 16) |
++			(vf->signal_type & (~0xFF0000)));
++		vf->signal_type = ((16 << 8) |
++			(vf->signal_type & (~0xFF00)));
++		vf->signal_type = ((9 << 0) |
++			(vf->signal_type & (~0xFF)));
+ 	} else if (devp->prop.hdr_info.hdr_state == HDR_STATE_NULL) {
+ 		vf_dp->present_flag = false;
+ 		vf->signal_type &= ~(1 << 29);
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c
+@@ -890,7 +890,7 @@
+ 			vf->flag |= VFRAME_FLAG_GAME_MODE;
+ 		if (devp->vdin_pc_mode)
+ 			vf->flag |= VFRAME_FLAG_PC_MODE;
+-		if (devp->dv_is_not_std || devp->debug.bypass_tunnel)
++		if (devp->dv_is_not_std || devp->debug.bypass_tunnel || vdin_vp_lldv(devp))
+ 			vf->type_ext |= VIDTYPE_EXT_BYPASS_DETUNNEL;
+ 		else
+ 			vf->type_ext &= ~VIDTYPE_EXT_BYPASS_DETUNNEL;
+@@ -1361,7 +1361,7 @@
+ 	memset(&devp->parm.histgram[0], 0, sizeof(unsigned short) * 64);
+ 
+ 	devp->curr_field_type = vdin_get_curr_field_type(devp);
+-	devp->curr_dv_flag = devp->dv.dv_flag;
++	devp->curr_dv_flag = devp->dv.dv_flag && !vdin_vp_lldv(devp);
+ 	/* configure regs and enable hw */
+ 	vdin_vpu_clk_mem_pd(devp, 1);
+ 	/*switch_vpu_mem_pd_vmod(devp->addr_offset ? VPU_VIU_VDIN1 :*/
+@@ -3272,7 +3272,7 @@
+ 	last_field_type = devp->curr_field_type;
+ 	last_dv_flag = devp->curr_dv_flag;
+ 	devp->curr_field_type = vdin_get_curr_field_type(devp);
+-	devp->curr_dv_flag = devp->dv.dv_flag;
++	devp->curr_dv_flag = devp->dv.dv_flag && !vdin_vp_lldv(devp);
+ 
+ 	if (devp->vdin_function_sel & VDIN_ADJUST_VLOCK) {
+ 		if (devp->duration) {
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_hdr.c
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_hdr.c
+@@ -257,7 +257,7 @@
+  */
+ bool vdin_dv_is_need_tunnel(struct vdin_dev_s *devp)
+ {
+-	if (devp->dv.dv_flag && /* && (devp->dv.low_latency) */ /* && is_amdv_enable() */
++	if (devp->dv.dv_flag && !vdin_vp_lldv(devp) && /* SymphonyVP: LLDV is not tunnelled */
+ 	    (!(is_amdv_stb_mode() && cpu_after_eq(MESON_CPU_MAJOR_ID_TM2)) ||
+ 	    (is_amdv_stb_mode() && !is_hdmi_ll_as_hdr10())) &&
+ 	    (devp->prop.color_format == TVIN_YUV422 ||

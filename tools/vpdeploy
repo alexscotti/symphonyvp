@@ -1,0 +1,106 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# vpdeploy - network update of a SymphonyVP Cube's A/B slots, over ssh (root).
+#
+#   tools/vpdeploy status  <host>
+#   tools/vpdeploy install <host> <slot-bundle-dir> [--dtb] [--symphony-tar <file>] [--no-reboot] [--vp-only]
+#   tools/vpdeploy goback  <host>            boot the other slot next (and reboot)
+#
+# install writes the bundle (kernel.img, SYSTEM + their .md5, MANIFEST; made by
+# image/build as output/symphonyvp-cube-<version>-slot/) into the slot that is
+# NOT running, checks the copies by md5 on the box, points slot.ini at it and
+# reboots, then confirms the box came up on that slot and version. The running
+# slot is never touched, so `goback` returns to it. --dtb also replaces the
+# shared dtb.img (both slots boot it; only when the device tree changed).
+# A bundle's vp.tar (the processor: vpin, tonemap.ko, vpd + libplacebo, the input EDID, its units) replaces
+# /storage/.vp and its units; --vp-only installs just that (no slot, restarts
+# the processor services instead of rebooting).
+# --symphony-tar replaces /storage/.symphony/current (the Symphony layer).
+set -euo pipefail
+SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10)
+die() { echo "vpdeploy: $*" >&2; exit 1; }
+box() { ssh "${SSH_OPTS[@]}" "root@$HOST" "$@"; }
+put() { scp -q "${SSH_OPTS[@]}" "$1" "root@$HOST:$2"; }
+
+running_slot() {
+  box 'for a in $(cat /proc/cmdline); do case "$a" in SYSTEM_IMAGE=*SYSTEM_A) echo A;; SYSTEM_IMAGE=*SYSTEM_B) echo B;; esac; done' | head -1
+}
+status() {
+  local s; s="$(running_slot)"; [ -n "$s" ] || die "$HOST is not booted from an A/B slot"
+  echo "running slot: $s"
+  box 'cat /flash/slot.ini; for x in A B; do echo "--- slot $x:"; cat /flash/SLOT_$x.manifest 2>/dev/null || echo "(empty)"; done; df -h /flash | tail -1'
+}
+wait_back() {   # <expected slot> <expected version>
+  local i
+  sleep 20
+  for i in $(seq 1 30); do
+    if box true 2>/dev/null; then
+      local s v; s="$(running_slot)"; v="$(box "sed -n 's/^VERSION=//p' /flash/SLOT_$s.manifest" 2>/dev/null)"
+      echo "back up: slot $s, version $v"
+      [ "$s" = "$1" ] || die "booted slot $s, not $1 (the bootloader fell back?)"
+      [ -z "$2" ] || [ "$v" = "$2" ] || die "slot $s reports version $v, expected $2"
+      return 0
+    fi
+    sleep 10
+  done
+  die "$HOST did not come back within 5 minutes"
+}
+
+cmd="${1:-}"; HOST="${2:-}"; shift 2 2>/dev/null || true
+[ -n "$cmd" ] && [ -n "$HOST" ] || { sed -n '2,16p' "$0"; exit 1; }
+case "$cmd" in
+  status) status ;;
+  goback)
+    s="$(running_slot)"; [ -n "$s" ] || die "not booted from a slot"
+    o=$([ "$s" = A ] && echo B || echo A)
+    box "[ -f /flash/kernel_$o.img ] && [ -f /flash/SYSTEM_$o ]" || die "slot $o is empty"
+    box "mount -o remount,rw /flash && printf 'vpslot=$o\n' > /flash/slot.ini && sync && mount -o remount,ro /flash && (sleep 1; reboot) >/dev/null 2>&1 &"
+    wait_back "$o" "" ;;
+  install)
+    B="${1:-}"; shift || true; [ -d "$B" ] || die "no bundle directory '$B'"
+    DTB=no; TAR=""; REBOOT=yes; VPONLY=no
+    while [ $# -gt 0 ]; do case "$1" in --dtb) DTB=yes; shift ;; --symphony-tar) TAR="$2"; shift 2 ;; --no-reboot) REBOOT=no; shift ;; --vp-only) VPONLY=yes; shift ;; *) die "unknown option $1" ;; esac; done
+    install_vp() {
+      [ -f "$B/vp.tar" ] || return 0
+      put "$B/vp.tar" /storage/.vp-new.tar
+      box "rm -rf /storage/.vp-new && mkdir /storage/.vp-new && tar -xf /storage/.vp-new.tar -C /storage/.vp-new && rm -rf /storage/.vp.old && { [ -d /storage/.vp ] && mv /storage/.vp /storage/.vp.old; true; } && mv /storage/.vp-new/.vp /storage/.vp && rm -rf /storage/.vp-new /storage/.vp-new.tar && for u in /storage/.vp/units/*.service; do cp \$u /storage/.config/system.d/ && ln -sf ../\$(basename \$u) /storage/.config/system.d/multi-user.target.wants/\$(basename \$u); done && ln -sf /dev/null /storage/.config/system.d/kodi.service"
+      echo "processor installed: $(box cat /storage/.vp/VERSION) (previous in /storage/.vp.old)"
+    }
+    if [ "$VPONLY" = yes ]; then
+      install_vp
+      box "python3 /storage/.vp/vpapi/vpupdate.py snapshot $(running_slot)"
+      box "systemctl daemon-reload && systemctl stop kodi 2>/dev/null; systemctl restart symphonyvp-tonemap symphonyvp-vpd symphonyvp-input"
+      sleep 3; box "systemctl is-active symphonyvp-input; tail -3 /tmp/vpin.log 2>/dev/null; journalctl -u symphonyvp-input --no-pager | tail -4"
+      exit 0
+    fi
+    for f in kernel.img kernel.img.md5 SYSTEM SYSTEM.md5 MANIFEST; do [ -f "$B/$f" ] || die "$B has no $f"; done
+    ver="$(sed -n 's/^VERSION=//p' "$B/MANIFEST")"
+    s="$(running_slot)"; [ -n "$s" ] || die "$HOST is not booted from an A/B slot"
+    o=$([ "$s" = A ] && echo B || echo A)
+    echo "running slot $s; installing $ver into slot $o"
+    need=$(( $(stat -f%z "$B/SYSTEM") + $(stat -f%z "$B/kernel.img") ))
+    have=$(box "df -k /flash | tail -1 | awk '{print \$4*1024}'")
+    old=$(box "s=0; for f in /flash/kernel_$o.img /flash/SYSTEM_$o; do [ -f \$f ] && s=\$((s+\$(stat -c%s \$f))); done; echo \$s")
+    [ $((have + old)) -gt $((need + 16*1024*1024)) ] || die "/flash has $(( (have+old)/1048576 ))M for slot $o, needs $((need/1048576))M"
+    box "mount -o remount,rw /flash && rm -f /flash/kernel_$o.img /flash/SYSTEM_$o /flash/SLOT_$o.manifest /flash/LAYERS_$o.tar /flash/trial.ini /flash/*.vpnew"
+    put "$B/kernel.img" "/flash/kernel_$o.img.vpnew"; put "$B/SYSTEM" "/flash/SYSTEM_$o.vpnew"
+    km="$(cut -d' ' -f1 "$B/kernel.img.md5")"; sm="$(cut -d' ' -f1 "$B/SYSTEM.md5")"
+    box "[ \"\$(md5sum < /flash/kernel_$o.img.vpnew | cut -d' ' -f1)\" = $km ] && [ \"\$(md5sum < /flash/SYSTEM_$o.vpnew | cut -d' ' -f1)\" = $sm ]" \
+      || { box "rm -f /flash/*.vpnew; mount -o remount,ro /flash"; die "md5 mismatch on the box; slot $o left empty, slot $s still boots"; }
+    box "mv /flash/kernel_$o.img.vpnew /flash/kernel_$o.img && mv /flash/SYSTEM_$o.vpnew /flash/SYSTEM_$o"
+    put "$B/MANIFEST" "/flash/SLOT_$o.manifest"
+    [ -f "$B/oemsplash-1080.png" ] && put "$B/oemsplash-1080.png" /flash/oemsplash-1080.png
+    if [ "$DTB" = yes ]; then put "$B/dtb.img" /flash/dtb.img.vpnew; box "cp /flash/dtb.img /flash/dtb.img.prev 2>/dev/null; mv /flash/dtb.img.vpnew /flash/dtb.img"; echo "dtb.img replaced (previous kept as dtb.img.prev)"; fi
+    if [ -n "$TAR" ]; then
+      put "$TAR" /storage/.symphony-new.tar
+      box "rm -rf /storage/.symphony-new && mkdir /storage/.symphony-new && tar -xf /storage/.symphony-new.tar -C /storage/.symphony-new && rm -rf /storage/.symphony.old && mv /storage/.symphony /storage/.symphony.old 2>/dev/null; mv /storage/.symphony-new/.symphony /storage/.symphony && rm -rf /storage/.symphony-new /storage/.symphony-new.tar && /storage/.symphony/current/bin/install-units /storage && systemctl daemon-reload"
+      echo "Symphony layer replaced (previous in /storage/.symphony.old)"
+    fi
+    install_vp
+    box "printf 'vpslot=$o\n' > /flash/slot.ini && sync && mount -o remount,ro /flash"
+    # each slot keeps its own copy of /storage's software (web updates, go back)
+    box "[ -f /storage/.vp/vpapi/vpupdate.py ] && python3 /storage/.vp/vpapi/vpupdate.py snapshot $o"
+    echo "slot.ini -> $o"
+    if [ "$REBOOT" = yes ]; then box "(sleep 1; reboot) >/dev/null 2>&1 &"; wait_back "$o" "$ver"; else echo "not rebooted"; fi ;;
+  *) die "unknown command $cmd" ;;
+esac

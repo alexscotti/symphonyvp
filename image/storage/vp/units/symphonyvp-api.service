@@ -1,0 +1,10 @@
+[Unit]
+Description=SymphonyVP settings, API and web UI (vpapi, port 80)
+After=network.target
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /storage/.vp/vpapi/vpapi.py --port 80 --settings /storage/symphonyvp/settings.json --run-dir /run/symphonyvp
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

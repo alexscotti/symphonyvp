@@ -1,0 +1,22 @@
+SymphonyVP: the HDMI 2.1 core is told the frame packed picture height
+
+config_hdmi21_tx wrote HDMITX_TOP_HV_ACTIVE from the 2D timing (1080
+lines) while the encoder sends 2205 for 1080p frame packing (enc_cfg_hw.c
+doubles it). Measured 2026-12-05 on the Cube (T7), Dune Real Vision 1080p24
+frame packed to a Samsung: the TV showed 3D with one eye green and striped.
+
+diff -ru a/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c b/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c
+--- a/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c	2026-12-05 12:40:12
++++ b/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c	2026-12-05 12:40:12
+@@ -3617,6 +3617,11 @@
+ 	output_color_format = para->cs;
+ 	active_pixels = para->timing.h_active;
+ 	active_lines = para->timing.v_active;
++	/* SymphonyVP: frame packing sends both eyes and the gap between them as
++	 * one active picture (the encoder's timing doubles it, enc_cfg_hw.c);
++	 * the core told 1080 lines sent the second eye green and striped. */
++	if (hdev->tx_comm.flag_3dfp)
++		active_lines = active_lines * 2 + para->timing.v_blank;
+ 	dp_color_depth = (output_color_format == HDMI_COLORSPACE_YUV422) ?
+ 				COLORDEPTH_24B : color_depth;
+ 

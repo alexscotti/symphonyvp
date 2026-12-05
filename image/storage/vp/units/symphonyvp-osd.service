@@ -1,0 +1,12 @@
+[Unit]
+Description=SymphonyVP on-screen menu (the Cube's remote)
+After=symphonyvp-api.service symphonyvp-input.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /storage/.vp/vpapi/vposd.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

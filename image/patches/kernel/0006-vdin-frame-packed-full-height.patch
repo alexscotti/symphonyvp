@@ -1,0 +1,25 @@
+SymphonyVP: vdin0 keeps a frame packed 1080 line input whole
+
+vdin0 scales any HDMI input taller than vdin0_max_w_h (2160 lines) down
+to it. A 1080p frame packed input is 1920x2205: measured 2026-12-05 (Dune
+Real Vision, 1080p24 frame packed) it was scaled to 2160 lines, so neither
+eye was where frame packing puts it (the 45-line gap showed as a purple bar
+under the left eye) and the second eye came out with wrong colours. The
+limit is kept for inputs wider than 1920.
+
+diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c	2026-12-05 12:11:42
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c	2026-12-05 12:11:42
+@@ -1101,7 +1101,11 @@
+ 	if (IS_HDMI_SRC(devp->parm.port) && vdin0_max_w_h) {
+ 		if (devp->fmt_info_p->h_active > (vdin0_max_w_h >> 16))
+ 			devp->prop.scaling4w = vdin0_max_w_h >> 16;
+-		if (devp->fmt_info_p->v_active > (vdin0_max_w_h & 0xffff))
++		/* SymphonyVP: not a frame packed 1080 line input (1920x2205):
++		 * scaled to 2160 lines, its eyes lost their place and the second
++		 * came out with wrong colours. Its lines are no wider than 1920. */
++		if (devp->fmt_info_p->v_active > (vdin0_max_w_h & 0xffff) &&
++		    devp->fmt_info_p->h_active > 1920)
+ 			devp->prop.scaling4h = vdin0_max_w_h & 0xffff;
+ 	}
+ 

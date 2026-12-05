@@ -1,0 +1,15 @@
+[Unit]
+Description=SymphonyVP tone curve module (tonemap.ko in the HDR2 algorithm hook)
+# The kernel uses the hook while aml_media's hdr10_tm_sel is 2 (our curve,
+# from vpd). This sets 2. The kernel's own dynamic curve instead:
+# echo 1 > /sys/module/aml_media/parameters/hdr10_tm_sel
+After=systemd-modules-load.service
+Before=symphonyvp-input.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'grep -q "^tonemap " /proc/modules || insmod /storage/.vp/modules/tonemap.ko'
+ExecStart=/bin/sh -c 'echo 2 > /sys/module/aml_media/parameters/hdr10_tm_sel'
+ExecStop=/bin/sh -c 'echo 1 > /sys/module/aml_media/parameters/hdr10_tm_sel; rmmod tonemap'
+[Install]
+WantedBy=multi-user.target

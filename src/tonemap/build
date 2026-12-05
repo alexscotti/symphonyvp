@@ -1,0 +1,13 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# build - tonemap.ko for the SymphonyVP kernel.
+#
+# Builds against the kernel tree src/kernel/build made (docker volume
+# symphonyvp-kernel) and its Module.symvers, which that build has checked
+# equals the release kernel's (src/kernel/official/Module.symvers, read from a
+# running Cube), so the module loads on either kernel. Run src/kernel/build first.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$HERE/../.." && pwd)"
+docker run --rm --platform linux/arm64 -v "$REPO:/repo:ro" -v symphonyvp-kernel:/k -v "$HERE:/out" \
+  "$("$REPO/src/kernel/image")" bash /repo/src/tonemap/inner.sh
+file "$HERE/tonemap.ko"

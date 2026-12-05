@@ -1,0 +1,138 @@
+# SymphonyVP
+
+An open HDR video processor for the Fire TV Cube 3rd gen (Amlogic T7 /
+POP1-G): HDMI in, tone mapped, HDMI out. HDCP 1.4 and 2.2 on the input and
+the output (the Cube's own keys), so copy-protected sources such as Blu-ray
+and 4K Blu-ray players and streaming devices work through it.
+
+This repository holds the processor and its image.
+
+- [Installing](docs/install.md)
+- [User guide](docs/user-guide.md)
+- [API](docs/api.md)
+
+## The image (`image/`)
+
+    image/build [--version <v>] [--channel <0-9>] [--storage-mb <n>]
+                [--extra-flash <dir>] [--symphony-tar <file>] [--authorized-keys <file>]
+
+One command, its own Docker container (`symphonyvp-build`) and its own build
+directory (`~/symphonyvp-build`, or `$SYMPHONYVP_BUILD`). It does not
+use or touch any other CoreELEC build.
+
+- **SYSTEM:** the official CoreELEC release in `image/pins.env` (22.0 RC1),
+  unchanged, verified by sha256.
+- **Kernel:** ours, built by `src/kernel/build` from that release's own
+  sources and config (see below), in the release's `kernel.img` in place of
+  its kernel (same initramfs and header; `image/bootimg.py`).
+  `--kernel official` puts the release's `kernel.img` in instead.
+- **Device tree:** built from that release's own source pins (common_drivers,
+  linux-amlogic) with `image/patches/common_drivers/*.patch` applied: the
+  Cube's HDMI input (port A) and capture nodes. The build first checks that the
+  unpatched source reproduces the official Cube dtb exactly.
+- **Boot partition:** FAT32 with 8KB clusters (the Cube's bootloader cannot
+  read a 1.5GB FAT16 with 32KB clusters), A/B slots: `kernel_A.img` +
+  `SYSTEM_A`, `slot.ini`, our `cfgload` (falls back to the other slot when the
+  chosen one has no kernel). SSH only with `--ssh` (off in a public build).
+- **Storage partition:** sized at image time (no first-boot resize), seeded
+  with the hostname `symphony-vp-<channel>`, the channel, ssh keys, and an
+  optional extension tarball (`--symphony-tar`, unpacked into `/storage`,
+  its `units/*.service` enabled).
+
+Output in `<build>/output/`: `symphonyvp-cube-<version>-usb.img.gz` (write it
+to a USB stick with Etcher, validation on) and `symphonyvp-cube-<version>-slot/`
+(a slot bundle for network updates).
+
+Booting the stick needs the Cube's unlocked bootloader (XDA: Pro-me3us,
+[[UNLOCK/MAGISK/TWRP] FireTV 3rd gen Cube (gazelle)](https://xdaforums.com/t/unlock-magisk-twrp-firetv-3nd-gen-cube-gazelle-ps7718.4800530/)); it boots USB on every
+power-on, or `reboot rescueparty` from Fire OS.
+
+## Network updates (`tools/vpdeploy`)
+
+    tools/vpdeploy status  <host>
+    tools/vpdeploy install <host> <slot-bundle-dir> [--dtb] [--symphony-tar <file>]
+    tools/vpdeploy goback  <host>
+
+`install` writes the slot that is not running, checks it by md5 on the box,
+switches `slot.ini` and reboots, then confirms the box came back on that slot
+and version. The running slot is never touched.
+
+## The tone curve (`src/tonemap/`, `src/vpd/`)
+
+`tonemap.ko` fills the kernel's HDR->SDR algorithm hook
+(`tmo_fw_param_get()->pre_hdr10_tmo_alg`, NULL in open CoreELEC). Every frame
+the kernel hands it the 128-bin max(R,G,B) histogram and it fills the
+149-point output gain LUT the HDR2 block applies. It passes both through
+`/dev/symphonyvp_tm` (`src/tonemap/tonemap_uapi.h`, which also documents the
+LUT and histogram formats): read one frame's histogram, write the next
+curve. With no curve written for 2 s it uses its fixed curve
+(`/sys/module/tonemap/parameters/lut`). Stats: `frames`, `pixels`,
+`peak_bin`, `curves`, `source` (0 fixed, 1 daemon).
+
+`vpd` is the curve daemon: per frame it takes a percentile peak from the
+histogram, smooths it (exponential, reset on scene changes, like
+libplacebo's peak detection) and writes libplacebo's tone curve (`--curve`,
+default spline) for `--display-peak` nits as white. The gain LUT tops out at
+64x on a 10000-nit scale, so with the kernel's SDR output curve white cannot
+sit below ~157 nits; below that vpd installs the kernel's doubled output
+curve (`oe_y_lut_sdr_ox2`, loaded at the next signal change, so capture
+starts after vpd) and white can go down to ~79 nits.
+
+The kernel applies the hook while
+`/sys/module/aml_media/parameters/hdr10_tm_sel` is 2 (its default once a
+hook is present). `symphonyvp-tonemap` loads the module and sets 2 (ours);
+`symphonyvp-vpd` runs vpd. `echo 1 > .../hdr10_tm_sel` switches to the
+kernel's own dynamic curve.
+
+`src/tonemap/build` builds the module against the kernel tree
+`src/kernel/build` made and its Module.symvers.
+
+## The kernel (`src/kernel/`)
+
+`src/kernel/build` builds the kernel the way CoreELEC's recipe for the
+release does (`projects/Amlogic-ce/packages/linux/package.mk` at the tag):
+linux-amlogic + common_drivers at the pins, the device's patch
+(`linux-04-xpadneo.patch`), the release's config with
+`@DISTRONAME@=CoreELEC`, CoreELEC's Makefile edits, `gpio_data.h` from bl30
+at its pin, an empty `.scmversion` (the release is plain `5.15.196`, so the
+release's modules in SYSTEM load), `Image.lzo`; then our
+`image/patches/kernel/*.patch` (applied in order, reverted and reapplied when
+they change). The tree is kept in the docker volume `symphonyvp-kernel` and
+built incrementally (about 10 minutes the first time). Output in
+`<build>/kernel/`.
+
+The build checks the result against the release kernel, read from a running
+Cube (`src/kernel/official/`): the config must equal its `/proc/config.gz`
+except for the lines describing the toolchain, every exported symbol and
+modversions checksum must equal its `Module.symvers` (`tools/ksymvers
+<host>`), the release string must be `5.15.196` and the Image must carry the
+release modules' vermagic. Regenerate those files for a new release.
+
+Our patches: `0001-force-sdr-out-bt2020-container.patch` adds
+`/sys/module/aml_media/parameters/force_sdr_out` (0 stock, 1 HDR video
+tone mapped to SDR in a BT.2020 container: BT.2020 primaries kept, BT.2020
+output matrix, AVI colorimetry BT.2020, no DRM infoframe, whatever the
+display accepts; 2 the same forced SDR as BT.709). The patch's header
+describes it; vpapi's `output_mode` setting writes it.
+
+The one difference is the compiler: CoreELEC builds with Android's clang
+17.0.2, we with Debian bookworm's clang 16.0.6 (`src/kernel/Dockerfile`).
+`src/vpd/build` builds libplacebo at the pin in `image/pins.env` (shared,
+CPU only, docker volume `symphonyvp-placebo`) and vpd against it.
+
+## Licence
+
+SymphonyVP is free software under the GNU General Public License, version 2
+or (at your option) any later version: see [LICENSE](LICENSE). You may use,
+change and share it, including commercially; if you distribute it, changed or
+not, you must make its source available under the same licence.
+
+- `src/vpapi/edidjson/` is a Python port of edid-decode and keeps edid-decode's
+  MIT licence ([its LICENSE](src/vpapi/edidjson/LICENSE)).
+- `src/vpin/include/amlogic/` are Linux kernel interface headers
+  (GPL-2.0 WITH Linux-syscall-note).
+- `image/patches/` change the Linux kernel and its Amlogic drivers, and are
+  under the kernel's GPL-2.0.
+- The image also contains CoreELEC (GPL-2.0 and other free licences) and
+  libplacebo (LGPL-2.1-or-later), each under its own licence; their sources
+  are those of the pinned releases in `image/pins.env`.

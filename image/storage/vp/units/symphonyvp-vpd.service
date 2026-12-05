@@ -1,0 +1,17 @@
+[Unit]
+Description=SymphonyVP curve daemon (vpd: per-frame peak, libplacebo curve -> tonemap.ko)
+# Runs whenever tonemap.ko is loaded. Its curve reaches the picture while
+# aml_media's hdr10_tm_sel is 2 (symphonyvp-tonemap boots it at 2). If vpd
+# stops, tonemap.ko falls back to its fixed curve. Its settings come from
+# /run/symphonyvp/engine.conf (written by vpapi from the active profile; re-read
+# on change); its live state goes to /run/symphonyvp/status.json.
+After=symphonyvp-tonemap.service
+Requires=symphonyvp-tonemap.service
+[Service]
+Type=simple
+ExecStartPre=/bin/mkdir -p /run/symphonyvp
+ExecStart=/storage/.vp/bin/vpd --config /run/symphonyvp/engine.conf --status /run/symphonyvp/status.json --log-s 60
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

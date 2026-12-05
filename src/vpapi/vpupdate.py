@@ -1,0 +1,585 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""vpupdate - install SymphonyVP updates into the Cube's A/B slots.
+
+An update file (symphonyvp-cube-<version>.vpupdate, made by image/build) is an
+uncompressed tar of:
+
+  MANIFEST      PRODUCT=symphonyvp-cube, VERSION=..., the kernel/SYSTEM md5s
+  SHA256SUMS    "<sha256>  <name>" for every other member
+  kernel.img, SYSTEM          the slot (the boot partition, /flash)
+  vp.tar                      the processor (/storage/.vp)
+  symphony.tar  (optional)    an extension layer (/storage/.symphony): services
+                              an integrator adds (image/build --symphony-tar)
+  oemsplash-1080.png (optional) the start-up picture, put on /flash (shared)
+  dtb.img       (optional)    must equal the installed one (a device tree change
+                              is a tools/vpdeploy --dtb job: both slots boot it)
+
+A slot is kernel_<S>.img + SYSTEM_<S> + SLOT_<S>.manifest + LAYERS_<S>.tar on
+/flash. LAYERS holds the .vp and .symphony that go with that kernel (tonemap.ko
+is built for it), so going back to a slot puts its own layers back in /storage.
+
+Installing writes the slot that is not running (the running one is never
+touched), puts the update's layers in /storage, points slot.ini at the new slot,
+marks it on trial (/flash/trial.ini) and reboots. On the next boot `check`
+(symphonyvp-update-check.service) waits for the box to be healthy on the new
+version (vpapi answering with it, the input service running): then the slot is
+kept; else slot.ini goes back to the previous slot, its layers are restored and
+the box reboots into it. A kernel that does not boot at all never reaches
+`check`: then put the boot stick in a computer and set slot.ini to the other
+slot (vpslot=A or vpslot=B).
+
+  vpupdate.py sync     at boot, first: /storage's layers match the running slot
+  vpupdate.py check    at boot, last: keep a slot on trial, or go back
+  vpupdate.py status
+  vpupdate.py snapshot <A|B>   /storage's software becomes that slot's LAYERS
+                               (tools/vpdeploy, which writes /storage itself)
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.request
+
+PRODUCT = 'symphonyvp-cube'
+MEMBERS = {'MANIFEST', 'SHA256SUMS', 'kernel.img', 'SYSTEM', 'vp.tar', 'symphony.tar', 'dtb.img',
+           'oemsplash-1080.png'}
+REQUIRED = {'MANIFEST', 'SHA256SUMS', 'kernel.img', 'SYSTEM', 'vp.tar'}
+LAYERS = ('.vp', '.symphony')
+CHUNK = 1 << 20
+
+
+class UpdateError(Exception):
+    pass
+
+
+def parse_kv(text):
+    out = {}
+    for line in text.splitlines():
+        if '=' in line and not line.lstrip().startswith('#'):
+            k, v = line.split('=', 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+class Box:
+    """The paths and actions of a box; tests give temporary ones."""
+
+    def __init__(self, flash='/flash', storage='/storage', cmdline='/proc/cmdline',
+                 remount=True, reboot=None, api='http://127.0.0.1/api/info'):
+        self.flash, self.storage, self.cmdline, self.api = flash, storage, cmdline, api
+        self.remount = remount
+        self.reboot = reboot or (lambda: subprocess.run(['systemctl', 'reboot'], check=False))
+        self.stage = os.path.join(storage, '.update')
+        self.result_path = os.path.join(storage, 'symphonyvp', 'update.json')
+
+    # -- facts -------------------------------------------------------------------
+    def running_slot(self):
+        try:
+            with open(self.cmdline, 'rb') as f:          # the Cube's holds non-UTF-8 bytes
+                for a in f.read().decode('ascii', 'replace').split():
+                    if a.startswith('SYSTEM_IMAGE=') and a[-2:] in ('_A', '_B'):
+                        return a[-1]
+        except OSError:
+            pass
+        return None
+
+    def other(self, slot):
+        return 'B' if slot == 'A' else 'A'
+
+    def f(self, name):
+        return os.path.join(self.flash, name)
+
+    def manifest(self, slot):
+        try:
+            with open(self.f(f'SLOT_{slot}.manifest')) as fh:
+                return parse_kv(fh.read())
+        except OSError:
+            return None
+
+    def next_slot(self):
+        try:
+            with open(self.f('slot.ini')) as fh:
+                v = parse_kv(fh.read()).get('vpslot')
+            return v if v in ('A', 'B') else 'A'
+        except OSError:
+            return 'A'
+
+    def trial(self):
+        """{trial, previous, version} of a slot on trial, or None. The file's
+        keys carry a vp prefix: the bootloader imports them into its environment."""
+        try:
+            with open(self.f('trial.ini')) as fh:
+                kv = parse_kv(fh.read())
+        except OSError:
+            return None
+        return {'trial': kv.get('vptrial'), 'previous': kv.get('vpprevious'), 'version': kv.get('vpversion')}
+
+    def boot_arg(self, name):
+        try:
+            with open(self.cmdline, 'rb') as f:
+                for a in f.read().decode('ascii', 'replace').split():
+                    if a.startswith(name + '='):
+                        return a.split('=', 1)[1]
+        except OSError:
+            pass
+        return None
+
+    def layers_version(self):
+        try:
+            with open(os.path.join(self.storage, '.layers-version')) as fh:
+                return fh.read().strip()
+        except OSError:
+            return None
+
+    def last_result(self):
+        try:
+            with open(self.result_path) as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return None
+
+    def status(self):
+        run = self.running_slot()
+        slots = {}
+        for s in ('A', 'B'):
+            m = self.manifest(s)
+            slots[s] = {'version': m.get('VERSION') if m else None,
+                        'kernel': m.get('KERNEL') if m else None,
+                        'layers': os.path.exists(self.f(f'LAYERS_{s}.tar')),
+                        'running': s == run, 'next': s == self.next_slot()}
+        return {'running_slot': run, 'next_slot': self.next_slot(), 'slots': slots,
+                'trial': self.trial(), 'last_result': self.last_result()}
+
+    # -- writing -------------------------------------------------------------------
+    def flash_rw(self, rw):
+        if self.remount:
+            subprocess.run(['mount', '-o', 'remount,' + ('rw' if rw else 'ro'), self.flash], check=True)
+
+    def write_text(self, path, text):
+        with open(path + '.tmp', 'w') as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(path + '.tmp', path)
+
+    def set_next(self, slot):
+        self.write_text(self.f('slot.ini'), f'vpslot={slot}\n')
+
+    def record(self, **kw):
+        os.makedirs(os.path.dirname(self.result_path), exist_ok=True)
+        self.write_text(self.result_path, json.dumps(dict(kw, time=int(time.time()))))
+
+    def snapshot_layers(self, dest):
+        """A tar of /storage's layers now (for a slot installed before LAYERS existed)."""
+        with tarfile.open(dest + '.tmp', 'w') as t:
+            for name in LAYERS:
+                p = os.path.join(self.storage, name)
+                if os.path.isdir(p):
+                    t.add(p, arcname=name)
+        with open(dest + '.tmp', 'rb+') as fh:
+            os.fsync(fh.fileno())
+        os.replace(dest + '.tmp', dest)
+
+    def apply_layers(self, tar_path, version):
+        """Put a slot's layers in /storage (whole directories swapped) and
+        install their units. Running processes keep the files they have open."""
+        new = os.path.join(self.storage, '.layers-new')
+        shutil.rmtree(new, ignore_errors=True)
+        os.makedirs(new)
+        with tarfile.open(tar_path) as t:
+            for m in t.getmembers():
+                top = m.name.split('/', 1)[0]
+                if top not in LAYERS or m.name.startswith('/') or '..' in m.name.split('/'):
+                    raise UpdateError(f'unexpected entry {m.name} in the layers')
+            t.extractall(new)
+        for name in LAYERS:
+            src = os.path.join(new, name)
+            if not os.path.isdir(src):
+                continue
+            dst, old = os.path.join(self.storage, name), os.path.join(self.storage, name + '.old')
+            shutil.rmtree(old, ignore_errors=True)
+            if os.path.exists(dst):
+                os.rename(dst, old)
+            os.rename(src, dst)
+        shutil.rmtree(new, ignore_errors=True)
+        self.install_units()
+        self.write_text(os.path.join(self.storage, '.layers-version'), version + '\n')
+
+    def install_units(self):
+        sysd = os.path.join(self.storage, '.config', 'system.d')
+        wants = os.path.join(sysd, 'multi-user.target.wants')
+        os.makedirs(wants, exist_ok=True)
+        units = os.path.join(self.storage, '.vp', 'units')
+        for u in sorted(os.listdir(units)) if os.path.isdir(units) else []:
+            if u.endswith('.service'):
+                shutil.copy(os.path.join(units, u), os.path.join(sysd, u))
+                link = os.path.join(wants, u)
+                if not os.path.lexists(link):
+                    os.symlink('../' + u, link)
+        kodi = os.path.join(sysd, 'kodi.service')
+        if not os.path.lexists(kodi):
+            os.symlink('/dev/null', kodi)
+        iu = os.path.join(self.storage, '.symphony', 'current', 'bin', 'install-units')
+        if os.path.exists(iu):
+            subprocess.run(['bash', iu, self.storage], check=False, stdout=subprocess.DEVNULL)
+
+
+# ---- the update file --------------------------------------------------------------
+
+def read_update(path):
+    """Check an update file; answer (manifest, {member: TarInfo}). Every member's
+    sha256 is checked against SHA256SUMS."""
+    try:
+        t = tarfile.open(path)
+    except (tarfile.TarError, OSError):
+        raise UpdateError('not an update file (choose the .vpupdate file of a SymphonyVP version)')
+    with t:
+        members = {}
+        for m in t.getmembers():
+            if m.name not in MEMBERS or not m.isfile():
+                raise UpdateError(f'not an update file (it has {m.name!r})')
+            members[m.name] = m
+        missing = REQUIRED - set(members)
+        if missing:
+            raise UpdateError(f"not a complete update file (no {', '.join(sorted(missing))})")
+        man = parse_kv(t.extractfile(members['MANIFEST']).read().decode('utf-8', 'replace'))
+        if man.get('PRODUCT') != PRODUCT:
+            raise UpdateError(f"this update is for {man.get('PRODUCT') or 'an unknown product'}, not a {PRODUCT}")
+        if not man.get('VERSION'):
+            raise UpdateError('the update has no version')
+        sums = {}
+        for line in t.extractfile(members['SHA256SUMS']).read().decode().splitlines():
+            if line.strip():
+                h, name = line.split(None, 1)
+                sums[name.lstrip('*').strip()] = h.lower()
+        for name, m in members.items():
+            if name in ('SHA256SUMS',):
+                continue
+            if name not in sums:
+                raise UpdateError(f'{name} has no checksum in the update')
+            h = hashlib.sha256()
+            src = t.extractfile(m)
+            while True:
+                b = src.read(CHUNK)
+                if not b:
+                    break
+                h.update(b)
+            if h.hexdigest() != sums[name]:
+                raise UpdateError(f'{name} is damaged (checksum mismatch): download the update again')
+        return man, members
+
+
+class Updater:
+    """One update at a time; vpapi serves its progress."""
+
+    def __init__(self, box=None):
+        self.box = box or Box()
+        self.lock = threading.Lock()
+        self.state = {'phase': 'idle', 'message': '', 'version': None, 'received': 0, 'total': 0}
+
+    def set(self, **kw):
+        self.state = dict(self.state, **kw)
+
+    def busy(self):
+        return self.state['phase'] not in ('idle', 'failed', 'done')
+
+    def receive(self, stream, length):
+        """Store an upload (length bytes from stream) in /storage/.update."""
+        if not self.lock.acquire(blocking=False):
+            raise UpdateError('an update is already in progress')
+        try:
+            os.makedirs(self.box.stage, exist_ok=True)
+            free = shutil.disk_usage(self.box.stage).free
+            if length + (64 << 20) > free:
+                raise UpdateError(f'not enough space on the box for the update ({free >> 20} MB free)')
+            path = os.path.join(self.box.stage, 'upload.vpupdate')
+            self.set(phase='receiving', message='Receiving the update', received=0, total=length, version=None)
+            got = 0
+            with open(path, 'wb') as fh:
+                while got < length:
+                    b = stream.read(min(CHUNK, length - got))
+                    if not b:
+                        raise UpdateError('the upload stopped before the end')
+                    fh.write(b)
+                    got += len(b)
+                    self.state['received'] = got
+            return path
+        except BaseException as e:
+            self.set(phase='failed', message=str(e))
+            self.lock.release()
+            raise
+
+    def install(self, path, reboot=True):
+        """Check and install an update received by receive() (which took the
+        lock); runs in its own thread from vpapi."""
+        b = self.box
+        try:
+            self.set(phase='checking', message='Checking the update')
+            man, members = read_update(path)
+            ver = man['VERSION']
+            self.set(version=ver)
+            run = b.running_slot()
+            if run is None:
+                raise UpdateError('the box is not running from an A/B slot')
+            o = b.other(run)
+            if 'dtb.img' in members:
+                with tarfile.open(path) as t, open(b.f('dtb.img'), 'rb') as cur:
+                    if t.extractfile(members['dtb.img']).read() != cur.read():
+                        raise UpdateError('this update changes the device tree: install it with tools/vpdeploy --dtb')
+            self.set(phase='writing', message=f'Writing version {ver} to slot {o}')
+            b.flash_rw(True)
+            try:
+                if not os.path.exists(b.f(f'LAYERS_{run}.tar')):
+                    # the running slot predates per-slot layers: keep what runs now with it
+                    b.snapshot_layers(b.f(f'LAYERS_{run}.tar'))
+                for n in (f'kernel_{o}.img', f'SYSTEM_{o}', f'SLOT_{o}.manifest', f'LAYERS_{o}.tar'):
+                    if os.path.exists(b.f(n)):
+                        os.remove(b.f(n))
+                with tarfile.open(path) as t:
+                    for name, dest in (('kernel.img', f'kernel_{o}.img'), ('SYSTEM', f'SYSTEM_{o}')):
+                        self.copy_verified(t, members[name], b.f(dest))
+                    layers = self.layers_tar(t, members, b.f(f'LAYERS_{o}.tar'))
+                with tarfile.open(path) as t:
+                    b.write_text(b.f(f'SLOT_{o}.manifest'), t.extractfile(members['MANIFEST']).read().decode())
+                    if 'oemsplash-1080.png' in members:      # the start-up picture (both slots show it)
+                        self.copy_verified(t, members['oemsplash-1080.png'], b.f('oemsplash-1080.png'))
+                b.write_text(b.f('trial.ini'), f'vptrial={o}\nvpprevious={run}\nvpversion={ver}\n')
+                b.set_next(o)
+                os.sync()
+            finally:
+                b.flash_rw(False)
+            self.set(phase='writing', message='Installing the processor software')
+            b.apply_layers(layers, ver)
+            b.record(result='installed', version=ver, slot=o, message=f'Version {ver} installed in slot {o}; on trial until it starts')
+            shutil.rmtree(b.stage, ignore_errors=True)
+            self.set(phase='rebooting', message=f'Restarting into version {ver}')
+            if reboot:
+                threading.Timer(2.0, b.reboot).start()
+        except Exception as e:
+            self.set(phase='failed', message=str(e))
+            shutil.rmtree(b.stage, ignore_errors=True)
+            raise
+        finally:
+            self.lock.release()
+
+    def copy_verified(self, t, member, dest):
+        src = t.extractfile(member)
+        tmp = dest + '.vpnew'
+        h = hashlib.sha256()
+        with open(tmp, 'wb') as out:
+            while True:
+                chunk = src.read(CHUNK)
+                if not chunk:
+                    break
+                out.write(chunk)
+                h.update(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        # read back what the stick now holds
+        r = hashlib.sha256()
+        with open(tmp, 'rb') as fh:
+            while True:
+                chunk = fh.read(CHUNK)
+                if not chunk:
+                    break
+                r.update(chunk)
+        if r.hexdigest() != h.hexdigest():
+            os.remove(tmp)
+            raise UpdateError(f'{os.path.basename(dest)} did not read back as written: the boot stick may be failing')
+        os.replace(tmp, dest)
+
+    def layers_tar(self, t, members, dest):
+        """LAYERS_<slot>.tar: the update's .vp, and its .symphony or else the
+        one installed now."""
+        work = os.path.join(self.box.stage, 'layers')
+        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(work)
+        for name, layer in (('vp.tar', '.vp'), ('symphony.tar', '.symphony')):
+            if name in members:
+                inner = tarfile.open(fileobj=t.extractfile(members[name]))
+                for m in inner.getmembers():
+                    if m.name.split('/', 1)[0] != layer:
+                        raise UpdateError(f'{name} holds {m.name}, not {layer}')
+                    if m.name.startswith('/') or '..' in m.name.split('/'):
+                        raise UpdateError(f'{name}: unsafe path {m.name}')
+                inner.extractall(work)
+        if not os.path.isdir(os.path.join(work, '.symphony')):
+            cur = os.path.join(self.box.storage, '.symphony')
+            if os.path.isdir(cur):
+                shutil.copytree(cur, os.path.join(work, '.symphony'), symlinks=True)
+        with tarfile.open(dest + '.tmp', 'w') as out:
+            for layer in LAYERS:
+                p = os.path.join(work, layer)
+                if os.path.isdir(p):
+                    out.add(p, arcname=layer)
+        with open(dest + '.tmp', 'rb+') as fh:
+            os.fsync(fh.fileno())
+        os.replace(dest + '.tmp', dest)
+        shutil.rmtree(work, ignore_errors=True)
+        return dest
+
+    def go_back(self, reboot=True):
+        """Start the other slot's version (kept, not on trial) and restart."""
+        b = self.box
+        if not self.lock.acquire(blocking=False):
+            raise UpdateError('an update is in progress')
+        try:
+            run = b.running_slot()
+            if run is None:
+                raise UpdateError('the box is not running from an A/B slot')
+            o = b.other(run)
+            m = b.manifest(o)
+            if not m or not os.path.exists(b.f(f'kernel_{o}.img')):
+                raise UpdateError(f'slot {o} holds no version')
+            if not os.path.exists(b.f(f'LAYERS_{o}.tar')):
+                raise UpdateError(f'slot {o} predates per-slot software; go back with tools/vpdeploy goback')
+            b.flash_rw(True)
+            try:
+                if not os.path.exists(b.f(f'LAYERS_{run}.tar')):
+                    b.snapshot_layers(b.f(f'LAYERS_{run}.tar'))
+                if os.path.exists(b.f('trial.ini')):
+                    os.remove(b.f('trial.ini'))
+                b.set_next(o)
+                os.sync()
+            finally:
+                b.flash_rw(False)
+            b.apply_layers(b.f(f'LAYERS_{o}.tar'), m.get('VERSION', ''))
+            b.record(result='went_back', version=m.get('VERSION'), slot=o, message=f"Went back to version {m.get('VERSION')} (slot {o})")
+            self.set(phase='rebooting', message=f"Restarting into version {m.get('VERSION')}", version=m.get('VERSION'))
+            if reboot:
+                threading.Timer(2.0, b.reboot).start()
+        finally:
+            self.lock.release()
+
+
+# ---- boot ----------------------------------------------------------------------------
+
+def settle_failed_trial(box):
+    """A slot on trial that is not the one running did not come up: the
+    bootloader started the previous slot (a panic, a power cut) or could not
+    load it. Point slot.ini at the running slot and close the trial, before
+    anything restarts the box (a normal restart would start the trial again)."""
+    tr = box.trial()
+    run = box.running_slot()
+    if not tr or not run or tr.get('trial') == run:
+        return None
+    ver = tr.get('version') or ''
+    why = {'kernel_panic': 'its kernel stopped with a panic',
+           'cold_boot': 'the box was switched off and on before it had started',
+           'watchdog_reboot': 'the watchdog restarted the box'}.get(box.boot_arg('vp_reboot_mode') or '', 'it did not start')
+    box.flash_rw(True)
+    try:
+        box.set_next(run)
+        os.remove(box.f('trial.ini'))
+        os.sync()
+    finally:
+        box.flash_rw(False)
+    box.record(result='failed', version=ver, slot=tr.get('trial'),
+               message=f'Version {ver} did not come up ({why}); the box went back to slot {run}')
+    return f'{ver} did not boot ({why}); running {run}'
+
+
+def sync(box):
+    """At boot, before the processor: /storage's layers are the running slot's.
+    They differ only when the box came up in a slot nobody prepared for (a
+    fallback, a hand-edited slot.ini): then they are put back and the box
+    restarts once (units are already loaded for this boot)."""
+    settled = settle_failed_trial(box)
+    run = box.running_slot()
+    m = box.manifest(run) if run else None
+    lay = box.f(f'LAYERS_{run}.tar') if run else None
+    if settled:
+        print('vpupdate:', settled, flush=True)
+    if not m or not lay or not os.path.exists(lay):
+        return 'nothing to do (no per-slot layers for this slot)'
+    want = m.get('VERSION', '')
+    if box.layers_version() == want:
+        return f'layers match {want}'
+    box.apply_layers(lay, want)
+    if not settled:                     # a failed trial's message says more
+        box.record(result='layers_restored', version=want, slot=run,
+                   message=f'Slot {run} started with another version\'s software; {want}\'s was put back')
+    box.reboot()
+    return f'layers of {want} restored; restarting'
+
+
+def healthy(box, version, timeout=180, step=5):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            with urllib.request.urlopen(box.api, timeout=5) as r:
+                info = json.load(r)
+            inp = subprocess.run(['systemctl', 'is-active', 'symphonyvp-input'], capture_output=True, text=True)
+            if info.get('version') == version and inp.stdout.strip() == 'active':
+                return True, ''
+            why = f"running {info.get('version')}, input service {inp.stdout.strip()}"
+        except Exception as e:
+            why = f'the web service does not answer ({e})'
+        time.sleep(step)
+    return False, why
+
+
+def check(box, health=healthy):
+    """At boot, last: keep a slot on trial if the box is healthy on it, else
+    go back to the previous slot."""
+    tr = box.trial()
+    if not tr:
+        return 'no update on trial'
+    settled = settle_failed_trial(box)
+    if settled:
+        return settled
+    run, slot, prev, ver = box.running_slot(), tr.get('trial'), tr.get('previous'), tr.get('version', '')
+    ok, why = health(box, ver)
+    box.flash_rw(True)
+    try:
+        os.remove(box.f('trial.ini'))
+        if not ok:
+            box.set_next(prev)
+        os.sync()
+    finally:
+        box.flash_rw(False)
+    if ok:
+        box.record(result='ok', version=ver, slot=slot, message=f'Version {ver} started and is kept')
+        return f'{ver} kept'
+    pm = box.manifest(prev) or {}
+    if os.path.exists(box.f(f'LAYERS_{prev}.tar')):
+        box.apply_layers(box.f(f'LAYERS_{prev}.tar'), pm.get('VERSION', ''))
+    box.record(result='failed', version=ver, slot=slot,
+               message=f"Version {ver} did not come up ({why}); back to {pm.get('VERSION')}")
+    box.reboot()
+    return f'{ver} failed ({why}); going back to slot {prev}'
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else 'status'
+    box = Box()
+    if cmd == 'sync':
+        print('vpupdate:', sync(box), flush=True)
+    elif cmd == 'check':
+        print('vpupdate:', check(box), flush=True)
+    elif cmd == 'snapshot' and len(sys.argv) > 2 and sys.argv[2] in ('A', 'B'):
+        slot = sys.argv[2]
+        m = box.manifest(slot) or {}
+        box.flash_rw(True)
+        try:
+            box.snapshot_layers(box.f(f'LAYERS_{slot}.tar'))
+        finally:
+            box.flash_rw(False)
+        box.write_text(os.path.join(box.storage, '.layers-version'), m.get('VERSION', '') + '\n')
+        print(f"vpupdate: /storage's software saved as slot {slot}'s ({m.get('VERSION')})")
+    elif cmd == 'status':
+        print(json.dumps(box.status(), indent=1))
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

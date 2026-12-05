@@ -1,0 +1,239 @@
+# SymphonyVP API (version 1)
+
+HTTP on port 80 of the box, JSON in and out. The web UI uses exactly this
+API: nothing it does is private. No password (a LAN product; optional
+password is planned).
+
+Errors answer `{"error": "<why>"}` with 400 (bad value: the change is not
+made), 404 (no such profile or endpoint).
+
+## Finding the box
+
+The box is `http://symphony-vp-0.local/` (its mDNS name), and it advertises
+the DNS-SD service `_symphonyvp._tcp` on port 80 with the TXT records
+`api=1` (this API's version) and `model=Fire TV Cube (3rd gen)`. A
+controller can browse for that service instead of using the name.
+
+## Reading
+
+| | |
+|---|---|
+| `GET /api/info` | `api_version`, `version` (firmware), `model` |
+| `GET /api/schema` | every setting a UI may show: `processor` and `profile` lists, `groups` (order). Each entry: `key`, `label`, `group`, `type` (`number`, `choice`, `text`), `default`, and `min`/`max`/`step` (+ `stops` for button UIs) or `choices` (`[value, label]`), optional `unit`, `help`, `when` (`{key: value}`: shown only then) |
+| `GET /api/settings` | `processor`, `profiles` (each: `id`, `name` + every profile key), `active_profile`, `can_undo` |
+| `GET /api/status` | `api_version`, `version`, `processing`, `setting` and `compare_s` (see PROCESSING below), `lookahead` (`frames`, `ms`), `geometry` (as `GET /api/geometry`), `input` (`present`, `width`, `height`, `rate`, `colour_format`, `depth`, `eotf` PQ/HLG/SDR, `dolby_vision`, `lldv` (Dolby Vision low latency: PQ video the source mapped to the target in the EDID's Dolby Vision block, `lldv_target_nits`)), `output` (`mode`, `colour_format`, `depth`, `signal`), `engine_running`, and while it runs `engine`: `frame`, `fps`, `lost`, `scene_cuts`, `curve_applied` (share of frames that got the engine's curve), `frame_peak_nits`, `frame_avg_nits` (above black), `smoothed_peak_nits`, `source_peak_nits`, `picture_share` (non-black share), `curve`, `display_peak`, `display_black`, `display_gamma` (the gamma the display is set to: `2.2`, the
+default, `2.4` or `bt1886`, which uses `display_peak` and `display_black`;
+the output curve follows it from the next frame), `output_curve` (`normal`/`scaled`), `output_scale`, `display_gamma`, `hist` (128 bins of max(R,G,B), PQ-uniform: bin i = PQ [i/128, (i+1)/128)), `lut_in_nits` and `lut_out` (the curve's 149 points: input nits, output as a share of display white) |
+| | `measured`: the part of the frame the brightness is measured in (`left`, `right`, `top`, `bottom` in frame pixels, `width`, `height`) and the black `bars` found (`top`, `bottom`, `left`, `right`), when the processor reports them |
+| `GET /api/live` | Server-Sent Events: the status, four times a second, while connected |
+| `GET /api/export` | the whole settings file (a download) |
+| `GET /api/edid` | the input EDID: `mode` (the `edid_mode` setting), `source` (`follow`, `builtin` or `custom`: what is in use, which differs from `mode` when it falls back), `note` (why, if it does), `display_connected`, and a summary of each EDID: `advertised` (what the input presents now), `display` (the display's, the last one seen), `custom` (the uploaded one), `builtin`. A summary: `valid`, `manufacturer`, `name`, `blocks`, `modes` (`[{mode: "3840x2160p", rates: [24, 25, ...]}]`), `hdr` (`SDR`, `HDR10`, `HLG`, `Dolby Vision`, `HDR10+`), `bt2020`, `ycbcr`, `max_tmds_mhz`, `frl` |
+| `GET /api/update` | the software: `version` (running), `running_slot`, `next_slot`, `slots` (`A`/`B`: `version`, `kernel`, `layers` (it can be gone back to), `running`, `next`), `trial` (a newly installed slot not yet confirmed), `last_result` (`result`: `installed`, `ok`, `failed`, `went_back`, `layers_restored`; `version`, `message`, `time`), `progress` (`phase`: `idle`, `receiving`, `checking`, `writing`, `rebooting`, `failed`; `message`, `received`/`total` bytes) |
+| `GET /api/geometry` | the picture's placement in effect: `crop` (`top`/`left`/`bottom`/`right`: shares of the input left out), `window` (`x`, `y`, `width`, `height`: where the rest goes, as shares of the output; it may reach past the screen), `stretch` (`linear` or `non-linear`), `shift` and `zoom` (the window's centre offset and height), `source` (`manual` or `screen`), and `manual` (the manual values) |
+| `GET /api/screen` | the Screen: `mode`, `picture_ratio` and its `source` (`controller`, or `frame`: none set, the whole 16:9 frame), `reference`, `align`, `lens`, and `geometry` (as `GET /api/geometry`) |
+| `GET /api/edid/{advertised,display,custom,builtin}.json` | that EDID for the editor: `json` (edidjson's JSON, byte-exact both ways; `_derived` values are read-only), `features` (`hdr10`, `hlg`, `bt2020`, `hdr10plus`, `dolbyvision`, `threed`, and `cta`/`hdmi`: the blocks that carry them), `dv` (the Dolby Vision v2 block in people's units, or null), `bytes`, `summary` |
+| `GET /api/edid/{advertised,display,custom,builtin}.bin` | that EDID, as raw bytes (404 when there is none) |
+
+## Changing (every change applies to the picture at once and is saved)
+
+| | |
+|---|---|
+| `PATCH /api/profiles/{id}` | `{key: value, ...}`, any profile keys and `name`; all or nothing |
+| `POST /api/profiles` | `{"copy_from": id?, "name": text?}`: a new profile (a copy, or defaults); answers 201 with `created` |
+| `DELETE /api/profiles/{id}` | not the last one; deleting the active profile activates the first remaining |
+| `POST /api/profiles/order` | `{"ids": [...]}`: every profile once |
+| `POST /api/active` | `{"id": id}` |
+| `PATCH /api/processor` | `{key: value}` of the processor settings (`edid_mode`) |
+| `POST /api/undo` | undo the last change (up to 20; not kept across restarts) |
+| `POST /api/import` | a file from `/api/export`: replaces everything (values outside the schema are repaired to defaults) |
+| `PUT /api/edid/custom` | the body is an EDID (raw bytes, 1 to 4 blocks of 128 with valid checksums), or `application/json` `{"json": ...}` from the editor; stored, and used when `edid_mode` is `custom`. Answers the new `/api/edid` |
+| `POST /api/update` | the body is a `.vpupdate` file (raw bytes). Answers 202 once received; it is then checked and installed in the background (`GET /api/update`), and the box restarts into it on trial. 400 when it cannot be received (no space), 409 when an update is already in progress |
+| `POST /api/update/goback` | start the other slot's version (202; the box restarts). 409 when the other slot is empty or predates per-slot software |
+| `POST /api/edid/decode` | body: an EDID file (raw bytes); answers as `GET /api/edid/*.json` |
+| `POST /api/edid/edit` | `{"json": ..., "op": "validate" \| "features" \| "dv", "set": {...}}`: `features` sets any of the feature flags (`{"hdr10": true}`), `dv` sets Dolby Vision v2 values (`max_cdm2`, `min_pq`, `backlt_cdm2`, `dm_version`, `interface`, `s444`, `yuv422`, `backlight_control`, `global_dimming`, `Rx`..`By`; snapped to what the block stores). Answers as `GET /api/edid/*.json`; 400 with the reason when the JSON does not make an EDID the input takes (at most 4 blocks) |
+| `POST /api/edid/encode` | `{"json": ...}`: the EDID file (a download) |
+| `PUT /api/geometry` | `{"shift": f, "zoom": z, "crop": {"top": t, "left": l, "bottom": b, "right": r}}` (any of them; crop edges not given are kept): the manual placement, for every source: moved down by that share of the output height (negative: up), shrunk about the centre (0.5-1), each edge of the input cropped (0-0.25); kept until changed, across restarts. While the Screen's mode is on, its placement applies instead (`source` in the answer). 400 outside those ranges |
+| `PUT /api/screen` | `{"picture_ratio": r}` (1.0-3.0): the aspect ratio of the picture now, for the Screen, from a controller that knows it (e.g. from a film database); `null`: none (the whole frame). Kept until changed (not across restarts) |
+| `POST /api/compare` | `{"seconds": n}` (0-120, default 30): bypass for n seconds, then back by itself (the processing setting is unchanged); `0` ends it at once. Answers `{"processing": "on"\|"bypass", "setting": ..., "compare_s": seconds left}` |
+| `GET /api/remote` | Bluetooth remotes: `paired` (`mac`, `name`, `connected`), `found` (this scan's HID devices not yet paired: `mac`, `name`, `amazon`), `scanning_s`, `message` |
+| `POST /api/remote/scan` | look for remotes for 60 s; an Amazon remote found is paired, trusted and connected by itself |
+| `POST /api/remote/pair` | `{"mac": "AA:BB:..."}`: pair a device the scan found |
+| `DELETE /api/remote/<mac>` | forget a paired remote |
+| `GET /api/pattern` | the test pattern showing: `kind` (null: none), `level`, `size`, `left_s` |
+| `PUT /api/pattern` | `{"kind": "window"\|"field"\|"ramp"\|"bars", "level": 0-100, "size": 1-100}`: a test pattern over the picture, in the box's output signal (window: a centred patch of `size` % of the screen at `level` % on black; field: the whole screen at `level` %; ramp: 0-100 % in 21 steps; bars: 75 % colour bars). Ends after 15 min, or from the remote's Back key |
+| `DELETE /api/pattern` | end the test pattern |
+| `GET /api/osd` | on-screen messages: `areas`, `showing`, `anchors` (see [On-screen messages](#on-screen-messages)) |
+| `POST /api/osd/show` | `{"area", "text", "seconds"}`: show text in an area (see [On-screen messages](#on-screen-messages)) |
+| `DELETE /api/osd/show` | clear every area |
+| `PUT /api/osd/areas/<name>` | define an area or change one (see [On-screen messages](#on-screen-messages)) |
+| `DELETE /api/osd/areas/<name>` | remove an area (and what it shows); 404 when there is none |
+| `GET /api/record` | the recorder: `recording`, `left_s`, `frames`, `bytes` |
+| `POST /api/record` | `{"seconds": 1-300}` (default 60): record each frame's measurements (peak, average, smoothed peak, scene cut, histogram) while HDR or LLDV plays, after a line of the settings in use |
+| `DELETE /api/record` | stop recording |
+| `GET /api/record/file` | the last recording, gzipped JSON lines (a download) |
+| `POST /api/replay` | body: a recording (JSON lines, or gzipped), or empty for the last one: its frames through the engine with the active profile's settings now. Answers `frames`, `seconds`, `recorded_settings`, `current_settings`, `t`, `recorded` (`peak`, `smoothed`, `cuts`) and `replayed` (`smoothed`, `cuts`), thinned to about 1500 points |
+| `GET /api/logs` | the box's services' log for this start (text, a download) |
+| `GET /api/support` | a support bundle (.tar.gz): settings, status, logs, kernel messages, versions, the input signal, the input EDID |
+| `POST /api/reboot` | restart the box (202) |
+| `POST /api/factory-reset` | every profile and processor setting to its default (a new store), the picture position, the uploaded EDID and the on-screen message areas removed; the network and the remote's pairing are kept. Answers the new `/api/settings` |
+| `DELETE /api/edid/custom` | remove the uploaded EDID. Answers the new `/api/edid` |
+
+Every change answers with the new `/api/settings`.
+
+## Settings today
+
+Profile: `display_peak` (20-4000 nits; below ~157 the output curve is
+scaled so white still reaches the display peak; applied from the next frame), `display_black`,
+`curve` (libplacebo's spline, BT.2390, BT.2446a, ST 2094-40, Reinhard,
+Hable, clip), `brightness` (EV before the curve), `knee` (scene adaptation:
+low/medium/high), `contrast` (spline), `mode` (dynamic / fixed source
+peak), `fixed_source_peak`, `peak_percentile`, `smoothing` (frames),
+`scene_cut` (off/low/medium/high), `measure` (group MEASUREMENT: `bars`,
+the default, the picture without black bars, found automatically; `bars_subs`,
+also without the bottom 15 % of the picture; `frame`, the whole frame),
+`output_mode` (group OUTPUT: `sdr2020`,
+the default, or `sdr709`; the output is SDR whatever the display accepts,
+`sdr2020` keeping HDR video's BT.2020 colours and labelling the output
+BT.2020; applied from the next frame). Processor settings, in groups `INPUT`,
+`SCREEN`, `SCALING` and `3D`, after `PROCESSING` (`processor_groups` in the
+schema).
+
+PROCESSING: `processing`, `on` (the default: the box tone maps) or `bypass`
+(the picture passed on as it arrives: the kernel's stock HDR handling, so HDR
+stays HDR on a display that takes it, and on an SDR display the chip's own
+conversion). `GET /api/status` reports `processing` (in effect: `bypass`
+during a Compare too), `setting` and `compare_s`. Also in PROCESSING: `lookahead`
+(0, the default, 2, 4, 6, 8 or 10 frames): each frame is shown that many
+frames after it arrives, measured when it arrives, and given a curve made
+knowing the frames that follow (it rises before a highlight is shown, holds
+through it, and changes on the exact frame of a scene cut); `GET /api/status`
+reports `lookahead` (`frames`, `ms`: the picture's extra delay, for the
+AVR's lip sync) and `engine.lookahead_active`. `osd_timeout` (5, 10, 20 or 30
+s): the on-screen menu closes after this long with no key.
+
+SCREEN fits the picture to the screen from its aspect ratio. `screen_mode`:
+`off` (the default), `shift` (for a screen where every picture's lower or
+upper edge sits at one height, a constant-height screen with a top mask or a
+projector lens set for one picture: `screen_reference`, the aspect ratio
+whose edge everything lines up with, 1.78 to 2.39, and `screen_align`,
+`bottom` or `top`), `anamorphic` (an anamorphic lens: the black bars cropped
+and the picture stretched taller by `screen_lens`, 1.1 to 2.0, 1.33 by
+default; a 16:9 picture is shown narrower, so it fills the height of the
+wider screen), `stretch` and `panorama` (a picture narrower than 16:9, e.g.
+4:3, stretched to the full width: evenly, or keeping its middle and
+stretching the sides). `screen_trim` (-5 to 5 % of the picture height,
+positive: down) and `screen_zoom` (85 to 100 %) apply to `shift` and
+`anamorphic`. The picture's aspect ratio comes from a controller (`PUT
+/api/screen`); none set, it is the whole 16:9 frame. A controller that changes the projector's lens (say, to
+another lens memory) sets `screen_reference` with `PATCH /api/processor`.
+
+SCALING: `scaling`, the video scaler's filter: `auto` (the default: chosen
+for each resize), `lanczos`, `bicubic`, `mitchell`, `soft` (B-spline) or
+`bilinear`; `super_resolution` (`off`/`on`): the hardware upscaler that
+sharpens as it enlarges, used for a picture enlarged twice (a 1080p input on
+a 4K output).
+
+3D: `stereo`, for a frame packed 3D input (Blu-ray 3D): `auto` (the
+default) passes it on as frame packing when the display lists that mode in
+3D, else shows the left eye in 2D; `2d` always shows the left eye. While the
+output is frame packed, of the placement only the vertical shift applies
+(`PUT /api/geometry` `shift`, in eye lines): the whole packed frame moves, so
+both eyes move alike, and the lines the gap between the eyes moves into are
+drawn black. The on-screen menu and on-screen messages appear in both eyes
+(an area's position is within one eye). `GET /api/status` reports
+`input.frame_packed` and `output.frame_packing`.
+
+INPUT, the input EDID, `edid_mode`:
+
+- `edid_mode`: `follow` (default) an exact copy of the display's EDID as read
+  from HDMI OUT, nothing added or removed, following a change of display (the
+  last display seen is kept, so it still applies while the display is off).
+  `builtin`: SymphonyVP's own EDID (`edid/make_edid.py`), everything the input
+  takes. `custom`: the uploaded EDID, exactly as uploaded. With no display
+  seen yet, a display EDID of more than 4 blocks, or no upload, the built-in
+  one is used (`source` and `note` in `/api/edid` say so).
+
+- `edid_lldv` (`off`, the default, or `on`) adds Dolby Vision low latency to
+  that EDID, whichever mode: a Dolby Vision v2 block with the low-latency
+  interface only, at `edid_lldv_nits` (the values the block can store: 203,
+  320, 499, 774, 1037, 1604, 2147, 2875, 3857 (default), 6013, 9434). Any
+  Dolby Vision block the EDID already has is replaced by this one. The
+  player sends PQ video mapped to that target (both layers, 12-bit); the
+  kernel (`vp_lldv`) takes it as PQ / BT.2020 and the curve tone maps it.
+  `/api/status` reports `input.lldv` and `input.lldv_target_nits`.
+
+When what the input presents changes, the box re-announces it (a hot-plug
+pulse), and the source reads the new EDID; otherwise it never does, not even
+when vpapi restarts.
+
+The schema is the authority: settings appear there when the engine does them.
+
+## On-screen messages
+
+Text a controller puts over the picture for a while: the volume, the film's
+format, a notice. The text goes in an AREA, which says where it goes, how it
+looks and how long it stays by default. Areas are saved on the box and kept
+across restarts and updates; a new box (or a factory reset) has none, so a
+controller defines the areas it uses, typically each time it starts. The web
+page (Display > On-screen messages) edits the same areas.
+
+### Showing text: `POST /api/osd/show`
+
+| Field | Value |
+|---|---|
+| `area` | the name of an area already defined (required; 400 when there is none of that name) |
+| `text` | up to 400 characters. `\n` starts a new line. A line that fits is drawn exactly as sent (spacing kept); a longer one wraps at spaces; text past the area's `lines` ends in "...". Empty: clears the area |
+| `seconds` | how long it stays, 0 to 3600; 0: until cleared. Omitted: the area's own `seconds` |
+
+New text in an area replaces what it showed and restarts its clock. Each area
+shows one text at a time; several areas can show at once. Messages are drawn
+under the on-screen menu. Answers as `GET /api/osd`.
+
+### Defining an area: `PUT /api/osd/areas/<name>`
+
+`<name>`: 1 to 32 of `a-z`, `0-9`, `_`, `-`. At most 16 areas. The body
+gives any of the fields below: on an existing area only those change; a new
+area takes the default for the rest. A field outside its range, or a field
+not in the table, is refused with 400 and nothing changes. Answers as
+`GET /api/osd`.
+
+| Field | Values | Default | Meaning |
+|---|---|---|---|
+| `anchor` | `top-left`, `top`, `top-right`, `left`, `center`, `right`, `bottom-left`, `bottom`, `bottom-right` | `top-left` | which corner or edge of the area (`within`) the box is placed against |
+| `within` | `picture`, `screen` | `picture` | `picture`: inside the picture, out of its black bars where the box has measured them (HDR input), and following the picture's shift and zoom. `screen`: the whole output |
+| `x`, `y` | 0 to 50 (% ) | 1.5, 2 | distance from the anchored edges, as a share of the area's width and height; ignored along an axis the anchor centres on |
+| `width` | 0 to 100 (%) | 0 | the box's width as a share of the area's width; 0: as wide as the text |
+| `lines` | 1 to 10 | 1 | the most lines shown |
+| `align` | `left`, `center`, `right` | `left` | the text's alignment inside the box |
+| `font_size` | 12 to 160 (px) | 34 | the text's size on a 1080-line output; scaled on others |
+| `text_color` | `#rrggbb` | `#ffffff` | the text's colour |
+| `background` | `#rrggbb` | `#101218` | the box's colour |
+| `opacity` | 0 to 100 (%) | 70 | the box's opacity; 0: no box, the text alone |
+| `padding` | 0 to 80 (px) | 14 | space between the text and the box's edge (at 1080 lines) |
+| `radius` | 0 to 80 (px) | 10 | the box's corner radius (at 1080 lines) |
+| `seconds` | 0 to 3600 | 5 | how long text stays when `POST /api/osd/show` gives no `seconds`; 0: until cleared |
+
+### Reading: `GET /api/osd`
+
+`areas`: every area's full definition (`name` and every field above);
+`showing`: `{area: {"text": ..., "left_s": seconds left, or null until
+cleared}}`; `anchors`: the anchor names.
+
+### Examples
+
+    # define an area for the volume, bottom right, larger, 3 s
+    curl -X PUT http://symphony-vp-0.local/api/osd/areas/volume \
+         -H 'Content-Type: application/json' \
+         -d '{"anchor": "bottom-right", "x": 3, "y": 4, "font_size": 56, "seconds": 3}'
+
+    # show the volume (the area's 3 s)
+    curl -X POST http://symphony-vp-0.local/api/osd/show \
+         -H 'Content-Type: application/json' -d '{"area": "volume", "text": "-32.5 dB"}'
+
+    # a two-line notice until cleared, then clear it
+    curl -X PUT http://symphony-vp-0.local/api/osd/areas/notice \
+         -H 'Content-Type: application/json' -d '{"anchor": "center", "lines": 2, "align": "center"}'
+    curl -X POST http://symphony-vp-0.local/api/osd/show \
+         -H 'Content-Type: application/json' -d '{"area": "notice", "text": "Intermission\nBack in 10 minutes", "seconds": 0}'
+    curl -X POST http://symphony-vp-0.local/api/osd/show \
+         -H 'Content-Type: application/json' -d '{"area": "notice", "text": ""}'

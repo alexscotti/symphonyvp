@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Tests for on-screen messages: vpapi's Osd (/api/osd: areas, show, clear)
+and vposd's layout of a message in its area. The drawing itself (Pillow on
+the graphics layer) is checked on the box.
+
+  python3 tests/test_osd.py
+"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'src', 'vpapi'))
+import vpapi  # noqa: E402
+
+try:
+    import vposd  # noqa: E402  (needs Pillow)
+except ImportError:
+    vposd = None
+
+
+class OsdTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.settings = os.path.join(self.tmp.name, 'settings')
+        self.run = os.path.join(self.tmp.name, 'run')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def draw(self):
+        with open(os.path.join(self.run, 'osd_draw.json')) as f:
+            return json.load(f)
+
+    def osd(self):
+        """A box with the two areas a controller might define."""
+        o = vpapi.Osd(self.settings, self.run)
+        o.set_area('info', {})
+        o.set_area('volume', {'anchor': 'bottom-right', 'seconds': 3})
+        return o
+
+    def test_a_new_box_has_no_area(self):
+        o = vpapi.Osd(self.settings, self.run)
+        self.assertEqual(o.view()['areas'], [])
+        self.assertEqual(self.draw(), [])
+        with self.assertRaisesRegex(ValueError, "no area named 'info': define it first"):
+            o.show({'area': 'info', 'text': 'x'})
+        with self.assertRaisesRegex(ValueError, 'which area'):
+            o.show({'text': 'x'})
+        info = o.set_area('info', {})['areas'][0]
+        self.assertEqual((info['anchor'], info['seconds'], info['within'], info['font_size']),
+                         ('top-left', 5.0, 'picture', 34.0), 'the defaults of a new area')
+
+    def test_show_replace_clear(self):
+        o = self.osd()
+        v = o.show({'area': 'info', 'text': '-32.5dB   2.39:1   4K HDR10'})
+        self.assertEqual(v['showing']['info']['text'], '-32.5dB   2.39:1   4K HDR10')
+        self.assertAlmostEqual(v['showing']['info']['left_s'], 5, delta=0.5)
+        o.show({'area': 'info', 'text': 'newer', 'seconds': 30})
+        v = o.show({'area': 'volume', 'text': '-30', 'seconds': 0})
+        self.assertEqual(v['showing']['info']['text'], 'newer', 'replaced')
+        self.assertAlmostEqual(v['showing']['info']['left_s'], 30, delta=0.5, msg='clock restarted')
+        self.assertIsNone(v['showing']['volume']['left_s'], 'until cleared')
+        d = {m['name']: m for m in self.draw()}
+        self.assertEqual((d['volume']['text'], d['volume']['until'], d['volume']['anchor']),
+                         ('-30', 0, 'bottom-right'))
+        self.assertNotIn('volume', o.show({'area': 'volume', 'text': ''})['showing'], 'empty text clears')
+        self.assertEqual(o.clear()['showing'], {})
+        self.assertEqual(self.draw(), [])
+
+    def test_ends_by_itself(self):
+        o = self.osd()
+        o.show({'area': 'info', 'text': 'brief', 'seconds': 0.2})
+        time.sleep(0.3)
+        self.assertEqual(o.view()['showing'], {})
+
+    def test_refused(self):
+        o = self.osd()
+        for bad in ({'area': 'nope', 'text': 'x'}, {'area': 'info', 'text': 5}, {'area': 'info', 'text': 'x' * 401},
+                    {'area': 'info', 'text': 'x', 'seconds': -1}, {'area': 'info', 'text': 'x', 'seconds': True}, 'text'):
+            with self.assertRaises(ValueError):
+                o.show(bad)
+        for name, bad in (('Bad Name', {}), ('a', {'anchor': 'middle'}), ('a', {'font_size': 4}),
+                          ('a', {'text_color': 'red'}), ('a', {'colour': '#ffffff'}), ('a', {'opacity': 101})):
+            with self.assertRaises(ValueError):
+                o.set_area(name, bad)
+        self.assertEqual(len(o.view()['areas']), 2, 'nothing added')
+
+    def test_define_change_delete_and_keep(self):
+        o = vpapi.Osd(self.settings, self.run)
+        o.set_area('title', {'anchor': 'top', 'font_size': 48, 'background': '#000000', 'opacity': 0,
+                             'lines': 2, 'width': 60, 'align': 'center', 'seconds': 8})
+        o.set_area('title', {'text_color': '#FFCC00'})          # fields given change, the rest kept
+        a = {x['name']: x for x in vpapi.Osd(self.settings, self.run).view()['areas']}['title']
+        self.assertEqual((a['font_size'], a['text_color'], a['lines'], a['seconds']), (48.0, '#ffcc00', 2, 8.0))
+        o.show({'area': 'title', 'text': 'Lawrence of Arabia'})
+        self.assertAlmostEqual(o.view()['showing']['title']['left_s'], 8, delta=0.5, msg="the area's own time")
+        o.delete_area('title')
+        self.assertNotIn('title', [x['name'] for x in o.view()['areas']])
+        self.assertEqual(self.draw(), [], 'its message goes with it')
+        with self.assertRaises(KeyError):
+            o.delete_area('title')
+
+    def test_factory_reset(self):
+        o = self.osd()
+        o.show({'area': 'info', 'text': 'x', 'seconds': 0})
+        o.reset()
+        o2 = vpapi.Osd(self.settings, self.run)
+        self.assertEqual((o2.view()['areas'], o2.view()['showing']), ([], {}))
+        self.assertEqual(self.draw(), [])
+
+    def test_api(self):
+        srv = vpapi.Server(('127.0.0.1', 0), vpapi.Handler)
+        srv.osd = vpapi.Osd(self.settings, self.run)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        port = srv.server_address[1]
+
+        def call(method, path, body=None):
+            req = urllib.request.Request(f'http://127.0.0.1:{port}{path}', method=method,
+                                         data=json.dumps(body).encode() if body is not None else None)
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+        try:
+            self.assertEqual(call('PUT', '/api/osd/areas/corner', {'anchor': 'top-right'})[0], 200)
+            code, v = call('POST', '/api/osd/show', {'area': 'corner', 'text': 'hello'})
+            self.assertEqual((code, v['showing']['corner']['text']), (200, 'hello'))
+            self.assertEqual(call('POST', '/api/osd/show', {'area': 'nowhere', 'text': 'x'})[0], 400)
+            self.assertEqual(call('PUT', '/api/osd/areas/corner', {'anchor': 'up'})[0], 400)
+            self.assertEqual(call('DELETE', '/api/osd/show')[1]['showing'], {})
+            self.assertEqual(call('DELETE', '/api/osd/areas/corner')[0], 200)
+            self.assertEqual(call('DELETE', '/api/osd/areas/corner')[0], 404)
+            self.assertEqual(call('GET', '/api/osd')[1]['areas'], [])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+@unittest.skipIf(vposd is None, 'Pillow not installed')
+class LayoutTest(unittest.TestCase):
+    """message_box, with a font where every character is 10 px wide."""
+    measure = staticmethod(lambda t, font: 10 * len(t))
+
+    def area(self, **kw):
+        a = vpapi.osd_area('t', kw)
+        return a
+
+    def test_top_left_inside_the_picture(self):
+        m = dict(self.area(padding=10, x=1, y=2), text='abcde')
+        x0, y0, x1, y1, lines = vposd.message_box(m, (0, 140, 1920, 940), 1, self.measure, None)
+        self.assertEqual((x0, y0), (19.2, 140 + 16))
+        self.assertEqual(x1 - x0, 50 + 20, 'as wide as the text')
+        self.assertEqual(lines[0][0], x0 + 10)
+
+    def test_bottom_right_and_centre(self):
+        m = dict(self.area(anchor='bottom-right', x=0, y=0, padding=0, font_size=40), text='ab')
+        x0, y0, x1, y1, _ = vposd.message_box(m, (0, 0, 1000, 500), 1, self.measure, None)
+        self.assertEqual((x1, y1), (1000, 500))
+        m = dict(self.area(anchor='center', padding=0, width=50, align='right'), text='ab')
+        x0, y0, x1, y1, lines = vposd.message_box(m, (0, 0, 1000, 500), 1, self.measure, None)
+        self.assertEqual((x0, x1), (250, 750), 'fixed width, centred')
+        self.assertEqual(lines[0][0], 750 - 20, 'text right-aligned in it')
+
+    def test_wrap_and_cut(self):
+        m = dict(self.area(width=10, padding=0, lines=2), text='one two three four five six')
+        _, _, _, _, lines = vposd.message_box(m, (0, 0, 1000, 500), 1, self.measure, None)
+        self.assertEqual([t for _, _, t in lines], ['one two', 'three f...'])
+        m = dict(self.area(lines=3), text='a\nb')
+        self.assertEqual([t for _, _, t in vposd.message_box(m, (0, 0, 1000, 500), 1, self.measure, None)[4]],
+                         ['a', 'b'], 'a line break of its own')
+        m = dict(self.area(), text='-32.5dB   2.39:1')
+        self.assertEqual(vposd.message_box(m, (0, 0, 1000, 500), 1, self.measure, None)[4][0][2],
+                         '-32.5dB   2.39:1', 'spacing kept')
+
+    def test_scales_with_the_output(self):
+        m = dict(self.area(padding=10, font_size=40), text='x')
+        a = vposd.message_box(m, (0, 0, 1920, 1080), 1, self.measure, None)
+        b = vposd.message_box(m, (0, 0, 3840, 2160), 2, self.measure, None)
+        self.assertEqual(b[3] - b[1], 2 * (a[3] - a[1]))
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=1)

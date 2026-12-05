@@ -1,0 +1,121 @@
+SymphonyVP: the VD1 HDR histogram window can be set by a client
+
+The VD1 HDR2 histogram (the one hdr10_tm_sel=2's hook receives) has a window,
+VD1_HDR2_HIST_H/V_START_END (start << 16 | end), but get_hist resets it to the
+whole frame whenever it differs (and skips that frame's read). Two exports,
+added (named vp_*; src/kernel/inner.sh allows only such additions):
+
+  vp_hdr_hist_window_set(on, hs, he, vs, ve)  ask for a window (frame
+      coordinates, clamped to the frame); on=0: the whole frame (stock)
+  vp_hdr_hist_window_get(win[4])  the window the latest histogram was counted
+      with; false when get_hist did not read one (window being changed)
+
+get_hist keeps the requested window instead of the whole frame; after any
+change it programs it and skips that read, as stock does. tonemap.ko uses it
+to measure only the picture of a letterboxed film (bars found by probing).
+Measured 2026-12-04 before this patch: a window written to these registers
+(directly or through the vsync queue) was reset every frame and never counted.
+
+--- a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.h
++++ b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.h
+@@ -147,6 +147,8 @@
+ extern unsigned int hdr10_clip_disable;
+ extern unsigned int hdr10_clip_luma;
+ extern unsigned int hdr10_clip_margin;
++void vp_hdr_hist_window_set(int on, u32 hs, u32 he, u32 vs, u32 ve);
++bool vp_hdr_hist_window_get(u32 *win);
+ void get_hist(enum vd_path_e vd_path,
+ 	      enum hdr_hist_sel hist_sel);
+ #define NUM_HDR_HIST 16
+--- a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c
++++ b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c
+@@ -2728,10 +2728,43 @@
+ 		WRITE_VPP_REG_BITS(hist_ctrl_port, 0, 4, 1);
+ 		hdr_max_rgb = 0;
+ 	}
++}
++
++/* SymphonyVP: the VD1 HDR histogram window, set by a client (tonemap.ko) to
++ * measure the picture without letterbox bars. Stock get_hist resets the
++ * window to the whole frame whenever it differs; with a request it keeps the
++ * requested one instead. After any change the window is programmed and that
++ * frame's read is skipped (as stock), so a histogram is "fresh" only when it
++ * was counted with the window it reports.
++ */
++static u32 vp_req_hs, vp_req_he, vp_req_vs, vp_req_ve;
++static bool vp_req_on;
++static u32 vp_cur_win[4];
++static bool vp_cur_fresh;
++
++void vp_hdr_hist_window_set(int on, u32 hs, u32 he, u32 vs, u32 ve)
++{
++	WRITE_ONCE(vp_req_hs, hs);
++	WRITE_ONCE(vp_req_he, he);
++	WRITE_ONCE(vp_req_vs, vs);
++	WRITE_ONCE(vp_req_ve, ve);
++	WRITE_ONCE(vp_req_on, !!on);
+ }
++EXPORT_SYMBOL(vp_hdr_hist_window_set);
+ 
++/* The window the latest VD1 histogram was counted with (hs he vs ve);
++ * false when the latest get_hist did not read one (window being changed).
++ */
++bool vp_hdr_hist_window_get(u32 *win)
++{
++	memcpy(win, vp_cur_win, sizeof(vp_cur_win));
++	return READ_ONCE(vp_cur_fresh);
++}
++EXPORT_SYMBOL(vp_hdr_hist_window_get);
++
+ void get_hist(enum vd_path_e vd_path, enum hdr_hist_sel hist_sel)
+ {
++	u32 vp_h = 0, vp_v = 0;
+ 	unsigned int hist_ctrl_port = 0;
+ 	unsigned int hist_height, hist_width, i;
+ 	u32 num_pixel, total_pixel;
+@@ -2808,17 +2841,43 @@
+ 		return;
+ 	}
+ 
+-	if ((hist_height != READ_VPP_REG(hist_ctrl_port + 2) + 1) ||
+-	    (hist_width != READ_VPP_REG(hist_ctrl_port + 1) + 1) ||
++	/* SymphonyVP: the window to count (start << 16 | end), inside the frame */
++	vp_h = hist_width - 1;
++	vp_v = hist_height - 1;
++	if (module_sel == VD1_HDR && READ_ONCE(vp_req_on)) {
++		u32 hs = min(READ_ONCE(vp_req_hs), hist_width - 1);
++		u32 he = min(READ_ONCE(vp_req_he), hist_width - 1);
++		u32 vs = min(READ_ONCE(vp_req_vs), hist_height - 1);
++		u32 ve = min(READ_ONCE(vp_req_ve), hist_height - 1);
++
++		if (hs <= he && vs <= ve) {
++			vp_h = hs << 16 | he;
++			vp_v = vs << 16 | ve;
++		}
++	}
++	if ((READ_VPP_REG(hist_ctrl_port + 2) != vp_v) ||
++	    (READ_VPP_REG(hist_ctrl_port + 1) != vp_h) ||
+ 	    /*(READ_VPP_REG_BITS(hist_ctrl_port, 4, 1) == 0) ||*/
+ 	    (READ_VPP_REG_BITS(hist_ctrl_port, 0, 3) != hist_sel)) {
+ 		set_hist(module_sel, 1, hist_sel, hist_width, hist_height);
++		if (module_sel == VD1_HDR) {
++			WRITE_VPP_REG(hist_ctrl_port + 1, vp_h);
++			WRITE_VPP_REG(hist_ctrl_port + 2, vp_v);
++			WRITE_ONCE(vp_cur_fresh, false);
++		}
+ 
+ 		if (hdr2_debug == 66)
+ 			pr_info("set_hist return\n");
+ 
+ 		return;
+ 	}
++	if (module_sel == VD1_HDR) {
++		vp_cur_win[0] = vp_h >> 16;
++		vp_cur_win[1] = vp_h & 0xffff;
++		vp_cur_win[2] = vp_v >> 16;
++		vp_cur_win[3] = vp_v & 0xffff;
++		WRITE_ONCE(vp_cur_fresh, true);
++	}
+ 
+ 	for (i = 0; i < NUM_HDR_HIST - 1; i++)
+ 		memcpy(hdr_hist[i], hdr_hist[i + 1], 128 * sizeof(u32));

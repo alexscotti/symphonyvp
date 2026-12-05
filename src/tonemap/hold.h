@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* hold.c (the look-ahead hold) and its hooks into tonemap.c. */
+#ifndef VP_HOLD_H
+#define VP_HOLD_H
+
+#include <linux/types.h>
+
+struct vframe_s;
+
+int hold_init(void);
+void hold_exit(void);
+
+/* tonemap_main.c: a frame entered the hold (captured; interrupt context);
+ * seq counts captured frames from 1. */
+void hold_frame_in(struct vframe_s *vf, u32 seq);
+/* hold.c: the captured frame the video layer took last (being shown); 0 none. */
+u32 hold_shown_seq(void);
+/* tonemap_main.c: the hold was emptied (a new signal). */
+void hold_reset(void);
+/* hold.c: is captured frame `seq` still in the hold (not given back)? */
+bool hold_is_queued(u32 seq);
+
+struct vp_tm_frame;
+/* capture.c: measure a captured frame (interrupt context: queues the work). */
+void capture_frame(struct vframe_s *vf, u32 seq);
+int capture_init(void);
+void capture_exit(void);
+/* tonemap_main.c: a VP_TM_CAPTURED record for the daemon; the bars the
+ * display-side search found (frame pixels: top left bottom right, frame W H). */
+void tm_queue_captured(const struct vp_tm_frame *r);
+void tm_bars(u32 *t, u32 *l, u32 *b, u32 *r, u32 *fw, u32 *fh);
+
+#endif

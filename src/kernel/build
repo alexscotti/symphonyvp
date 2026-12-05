@@ -1,0 +1,18 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# build - the SymphonyVP kernel: the pinned CoreELEC release's kernel, built
+# from that release's own sources and config, plus image/patches/kernel/*.patch.
+#
+#   src/kernel/build
+#
+# The tree lives in the docker volume symphonyvp-kernel (a kernel tree cannot
+# live on a case-insensitive Mac volume) and is built incrementally. Output in
+# <build>/kernel/ ($SYMPHONYVP_BUILD, default ~/symphonyvp-build):
+# Image.lzo, Module.symvers, System.map, config, release. src/tonemap/build
+# builds against the same tree. See src/kernel/README.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$HERE/../.." && pwd)"
+OUT="${SYMPHONYVP_BUILD:-$HOME/symphonyvp-build}/kernel"; mkdir -p "$OUT"
+"$HERE/image" >/dev/null
+docker run --rm --platform linux/arm64 -v "$REPO:/repo:ro" -v symphonyvp-kernel:/k -v "$OUT:/out" \
+  "$("$HERE/image" --name)" bash /repo/src/kernel/inner.sh

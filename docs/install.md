@@ -88,7 +88,8 @@ Work through these once, in this order.
      200 and more) and adjust by eye.
    - **Display Gamma**: what your display is set to (2.2 for most TVs, 2.4
      or BT.1886 for a display calibrated for a dark room).
-3. **The Cube's remote**: pair it, or use it by infrared (next section).
+3. **The Cube's remote**: it works by infrared at once; pair it for
+   Bluetooth (next section).
 4. **Look-ahead** (System > Processing). Off by default. With it on, the box
    sees scene changes before it shows them, which keeps bright scenes from
    pumping, but the picture is delayed: the Dashboard shows by how long. Set
@@ -109,21 +110,25 @@ The Cube's remote reaches the box in two ways:
 - **Bluetooth**, once paired: from anywhere in the room. Its pairing with
   Fire OS does not carry over, so pair it with SymphonyVP once:
 
-1. On the web page, open **System > Remote** and press **Find remote**. The
-   box looks for remotes for 60 seconds.
-2. Within that minute, hold the remote's **Home** button for 10 seconds,
-   close to the Cube.
-3. The box pairs an Amazon remote by itself: it appears under Remote as
-   paired. If it is listed under the remotes found instead, press **Pair**
-   beside it.
+1. Point the remote at the Cube and press **Menu**. A small menu opens over
+   the picture.
+2. Go down to **Pair remote** and press **OK**. The box looks for the remote
+   for 60 seconds and shows on screen what to do.
+3. Hold the remote's **Home** button for 10 seconds, close to the Cube. The
+   screen shows "Remote paired." Press **Back** to close it.
 
-Pairing is kept across restarts and updates. To test it, press **Menu**: a
-small menu opens over the picture (Up/Down pick a setting, Left/Right change
-it, Back closes). **Play/Pause** starts a 30-second Compare. **Forget** on
-the Remote page removes a paired remote.
+You can also start the search from the web page: **System > Remote > Find
+remote**, then hold Home for 10 seconds. A remote that is not an Amazon one
+is listed there under the remotes found: press **Pair** beside it.
 
-If the remote does not pair, press Find remote again and hold Home for the
-full 10 seconds.
+Pairing is kept across restarts and updates. Pair remote leaves the menu
+once a remote is paired; **Forget** on the Remote page removes one.
+
+In the menu, Up/Down pick a setting, Left/Right change it and Back closes it.
+**Play/Pause** starts a 30-second Compare.
+
+If the remote does not pair, choose Pair remote (or Find remote) again and
+hold Home for the full 10 seconds.
 
 ## If something goes wrong
 
@@ -131,6 +136,7 @@ full 10 seconds.
 |---|---|
 | Fire OS starts instead of SymphonyVP | The Cube did not find the stick. Plug it straight into the Cube's USB port with nothing else plugged in, and switch the Cube off and on. If it still starts Fire OS, write the stick again. |
 | The Cube's logo keeps coming back, or the screen stays black after it | Switch off, write the stick again with Etcher (validation on), and start again. |
+| The remote does nothing, by infrared or Bluetooth | It still counts itself paired with a box that no longer has it. Reset it: hold Left, Menu and Back together for 12 seconds. It then works by infrared, and you can pair it again. |
 | The web page does not open | Check the Ethernet cable and that your phone or computer is on the same network. Try the address from your router instead of the name. Wait two full minutes after power-on. |
 | No picture from the source | Make sure the source is on and playing. The Dashboard shows whether the box sees a signal on its input. On System > Input EDID, try Built-in. |
 | The picture is there but looks wrong | Check Display Peak and Display Gamma. Compare shows the picture without SymphonyVP. |

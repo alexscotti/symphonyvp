@@ -1493,7 +1493,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ('/api/remote/scan', '/api/remote/pair'):
             try:
                 rm = self.server.remotes
-                return self.send_json(rm.scan() if path.endswith('scan') else rm.pair(self.body().get('mac')))
+                body = self.body()
+                return self.send_json(rm.scan(bool(body.get('replace'))) if path.endswith('scan')
+                                      else rm.pair(body.get('mac')))
             except (ValueError, AttributeError) as e:
                 return self.fail(400, str(e))
         if path == '/api/reboot':

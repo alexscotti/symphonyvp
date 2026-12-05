@@ -95,7 +95,9 @@ class Keys:
 
     def __init__(self):
         self.fds = {}            # path -> fd
+        self.names = {}          # path -> device name
         self.scanned = 0.0
+        self.menu_by_ir = False  # the last Menu press came by infrared
 
     def scan(self):
         now = time.monotonic()
@@ -106,6 +108,7 @@ class Keys:
             if path not in self.fds:
                 try:
                     self.fds[path] = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                    self.names[path] = name
                     print(f'vposd: keys from {path} ({name})', flush=True)
                 except OSError:
                     pass
@@ -131,6 +134,8 @@ class Keys:
                 _, _, typ, code, value = EVENT.unpack_from(data, i)
                 if typ == EV_KEY and value in (1, 2):
                     keys.append((code, value == 2))
+                    if code in KEY_MENU and value == 1:
+                        self.menu_by_ir = self.names.get(path, '').startswith('ir_')
         return keys
 
 
@@ -178,10 +183,68 @@ class Menu:
         self.settings = None
         self.status = {}
         self.message = ''
+        self.remote = None               # GET /api/remote, read when the menu opens
+        self.pairing = False             # Pair remote started from this menu
+        self.by_ir = False               # opened from a remote sending infrared (not on Bluetooth)
 
-    def refresh(self):
+    def refresh(self, remote=False):
         self.schema = self.schema or self.api.call('GET', '/api/schema')
         self.settings = self.api.call('GET', '/api/settings')
+        if remote:
+            self.read_remote()
+
+    def read_remote(self):
+        try:
+            self.remote = self.api.call('GET', '/api/remote')
+        except (OSError, ValueError) as e:
+            print(f'vposd: /api/remote: {e!r}', flush=True)
+            self.remote = None
+
+    def pair_label(self):
+        """The Pair remote row's value: what the search is doing."""
+        r = self.remote or {}
+        msg = r.get('message') or ''
+        if self.pairing and any(p.get('connected') for p in r.get('paired') or []):
+            return 'paired'
+        if r.get('scanning_s'):
+            return 'pairing...' if msg.startswith('Pairing') else f"hold Home 10 s ({r['scanning_s']})"
+        if not self.pairing:
+            return 'start'
+        if r.get('paired'):
+            return 'paired'
+        return 'failed: OK to retry' if 'failed' in msg else 'none found: OK to retry'
+
+    def pair_lines(self):
+        """The pairing page's instructions, from what the search is doing."""
+        r = self.remote or {}
+        msg = r.get('message') or ''
+        again = ['OK: search again, then hold Home', 'for 10 seconds.  Back: close.']
+        if r.get('scanning_s'):
+            if msg.startswith('Pairing'):
+                return ['Remote found.', 'Pairing: keep the remote close.']
+            return ["Hold the remote's Home button", 'for 10 seconds, close to the Cube.', '',
+                    f"Searching: {r['scanning_s']} s left"]
+        if any(p.get('connected') for p in r.get('paired') or []) and 'failed' not in msg:
+            return ['Remote paired.', 'It now works from anywhere in the room:',
+                    'no need to point it at the box.', '', 'Back: close.']
+        if 'failed' in msg:
+            return ['Pairing failed.', ''] + again
+        return ['No remote found.', ''] + again
+
+    def start_pairing(self):
+        self.pairing = True
+        self.page, self.sel, self.top = 'pair', 0, 0
+        if (self.remote or {}).get('scanning_s'):
+            return                       # a search is running: show it
+        self.remote = dict(self.remote or {}, **self.api.call('POST', '/api/remote/scan', {'replace': True}))
+
+    def show_pair(self):
+        """Pair remote is offered when the menu was opened by infrared (the remote in
+        hand is not on Bluetooth, whatever the box remembers: a remote reset on its own
+        side still shows here as paired, and BlueZ may connect it for a moment), or
+        while no remote is paired at all."""
+        r = self.remote or {}
+        return self.pairing or self.by_ir or not r.get('paired')
 
     def profile(self):
         return next(p for p in self.settings['profiles'] if p['id'] == self.settings['active_profile'])
@@ -191,6 +254,8 @@ class Menu:
         prof = self.profile()
         by_key = {e['key']: e for e in self.schema['profile']}
         proc_by_key = {e['key']: e for e in self.schema['processor']}
+        if self.page == 'pair':
+            return []
         if self.page == 'more':
             return [(e['label'], label_of(e, prof.get(e['key'])), 'profile', e)
                     for e in self.schema['profile'] if e['type'] in ('choice', 'number')]
@@ -202,6 +267,8 @@ class Menu:
             rows.append((pe['label'], label_of(pe, self.settings['processor'].get('processing')), 'processor', pe))
         left = self.status.get('compare_s') or 0
         rows.append(('Compare', f'bypass {int(left + 0.99)} s' if left > 0 else 'start', 'compare', None))
+        if self.show_pair():
+            rows.append(('Pair remote', self.pair_label(), 'pair', None))
         rows.append(('More settings', '', 'more', None))
         return rows
 
@@ -220,6 +287,8 @@ class Menu:
             self.settings = self.api.call('POST', '/api/active', {'id': ids[(i + (1 if up else -1)) % len(ids)]})
         elif kind == 'compare':
             self.compare()
+        elif kind == 'pair' and up:
+            self.start_pairing()
         elif kind == 'more':
             self.page, self.sel, self.top = 'more', 0, 0
 
@@ -229,6 +298,8 @@ class Menu:
 
     def move(self, down):
         n = len(self.rows())
+        if not n:
+            return
         self.sel = (self.sel + (1 if down else -1)) % n
         if self.sel < self.top:
             self.top = self.sel
@@ -236,7 +307,9 @@ class Menu:
             self.top = self.sel - VISIBLE_ROWS + 1
 
     def back(self):
-        if self.page != 'main':
+        if self.page == 'pair':
+            self.open = False
+        elif self.page != 'main':
             self.page, self.sel, self.top = 'main', 0, 0
         else:
             self.open = False
@@ -409,7 +482,8 @@ class Painter:
                     int((status.get('compare_s') or 0) + 0.99),
                     pattern and {k: pattern[k] for k in ('kind', 'level', 'size') if k in pattern},
                     show_menu and (menu.page, menu.sel, menu.top, menu.message, menu.rows(),
-                                   menu.profile()['name'])))
+                                   menu.profile()['name'],
+                                   menu.pair_lines() if menu.page == 'pair' else None)))
         if sig == getattr(self, 'sig', None):
             return
         self.sig = sig
@@ -457,7 +531,24 @@ class Painter:
         for tx, ty, t in lines:
             d.text((tx, ty), t, font=f, fill=rgba(m['text_color']))
 
+    def draw_pairing(self, d, menu, u, px0, py1, px1):
+        """The pairing page: what to press on the remote, and how the search goes."""
+        lines = menu.pair_lines()
+        f, fs = self.font(int(30 * u)), self.font(int(22 * u))
+        line_h, pad, title_h = int(42 * u), int(22 * u), int(44 * u)
+        width = int(min(760 * u, px1 - px0 - 40 * u))
+        height = title_h + len(lines) * line_h + pad
+        x = int((px0 + px1 - width) / 2)
+        y = int(py1 - 40 * u - height)
+        d.rounded_rectangle([x, y, x + width, y + height], radius=int(14 * u), fill=(16, 18, 24, 215))
+        d.text((x + pad, y + int(10 * u)), 'SymphonyVP: pair the remote', font=fs, fill=(170, 176, 190, 255))
+        for i, t in enumerate(lines):
+            d.text((x + pad, y + title_h + i * line_h), t, font=f, fill=(255, 255, 255, 255))
+
     def draw_menu(self, d, menu, u, px0, py1, px1):
+        if menu.page == 'pair':
+            self.draw_pairing(d, menu, u, px0, py1, px1)
+            return
         rows = menu.rows()
         f, fs = self.font(int(30 * u)), self.font(int(22 * u))
         row_h, pad = int(46 * u), int(18 * u)
@@ -505,6 +596,7 @@ def main():
     menu, painter = Menu(api), Painter(a.run_dir)
     last_key = 0.0
     status_at = 0.0
+    pair_at = 0.0
     print('vposd: started', flush=True)
     while True:
         try:
@@ -518,19 +610,27 @@ def main():
                 if code in KEY_MENU and not repeat:
                     menu.open = not menu.open
                     if menu.open:
-                        menu.refresh()
+                        menu.refresh(remote=True)
                         menu.page, menu.sel, menu.top = 'main', 0, 0
+                        menu.pairing = False
+                        menu.by_ir = keys.menu_by_ir
+                        print(f'vposd: menu rows {[r[0] for r in menu.rows()]}', flush=True)
                 elif code in KEY_PLAYPAUSE and not repeat:
                     menu.refresh()
                     menu.compare()
                 elif not menu.open:
                     continue
+                elif menu.page == 'pair':
+                    if code in KEY_OK and not repeat:
+                        menu.start_pairing()
+                    elif code in KEY_BACK and not repeat:
+                        menu.back()
                 elif code == KEY_UP:
                     menu.move(False)
                 elif code == KEY_DOWN:
                     menu.move(True)
                 elif code in (KEY_LEFT, KEY_RIGHT):
-                    if menu.rows()[menu.sel][2] not in ('compare', 'more'):
+                    if menu.rows()[menu.sel][2] not in ('compare', 'more', 'pair'):
                         menu.change(code == KEY_RIGHT)
                 elif code in KEY_OK and not repeat:
                     menu.change(True)
@@ -541,8 +641,13 @@ def main():
                     os.unlink(os.path.join(a.run_dir, 'pattern.json'))     # Back ends a test pattern
                 except FileNotFoundError:
                     pass
+            if menu.pairing and (menu.remote or {}).get('scanning_s'):
+                last_key = now                  # open through the search, and a while after
             if menu.open and now - last_key > timeout_s(menu):
                 menu.open = False
+            if menu.open and menu.pairing and now - pair_at >= 1:
+                pair_at = now                   # the search's countdown, even while Home is held
+                menu.read_remote()
             if pressed or now - status_at > 1:
                 status_at = now
                 try:
@@ -550,7 +655,7 @@ def main():
                 except OSError:
                     pass
                 if menu.open and not pressed:
-                    menu.refresh()              # another client may have changed a setting
+                    menu.refresh(remote=menu.remote is None)   # another client may have changed a setting
             painter.draw(menu, menu.status, menu.open and menu.settings is not None)
         except (OSError, ValueError, KeyError, StopIteration) as e:
             menu.message = 'not answering'

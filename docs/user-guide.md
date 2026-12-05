@@ -180,9 +180,10 @@ web page, and closes by itself after the Menu Timeout (System > Processing,
 
 The remote works by infrared, with no setup, when pointed at the Cube: Menu,
 the direction keys, OK, Back and Play/Pause.
-Pair it once to use it over Bluetooth from anywhere in the room: **System > Remote > Find remote**,
-then hold the remote's Home button for 10 seconds; it pairs by itself (step
-by step in [Installing](install.md)).
+Pair it once to use it over Bluetooth from anywhere in the room: while no
+remote is paired the menu has **Pair remote**; press OK, then hold the
+remote's Home button for 10 seconds (or **System > Remote > Find remote** on
+the web page; step by step in [Installing](install.md)).
 
 ## On-screen messages
 

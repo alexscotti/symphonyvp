@@ -145,6 +145,88 @@ class OsdTest(unittest.TestCase):
             srv.server_close()
 
 
+class FakeApi:
+    """vpapi as the menu sees it: settings, and a remote list with a search."""
+    def __init__(self, paired):
+        self.remote = {'paired': paired, 'scanning_s': 0, 'found': [], 'message': ''}
+        self.calls = []
+
+    def call(self, method, path, body=None):
+        self.calls.append((method, path) if body is None else (method, path, body))
+        if path == '/api/schema':
+            return {'profile': vpapi.PROFILE_SCHEMA, 'processor': vpapi.PROCESSOR_SCHEMA}
+        if path == '/api/settings':
+            return {'profiles': [{'id': 'p1', 'name': 'Film'}], 'active_profile': 'p1', 'processor': {}}
+        if path == '/api/remote':
+            return dict(self.remote)
+        if path == '/api/remote/scan':
+            self.remote.update(scanning_s=60, message="Hold the remote's Home button for 10 seconds.")
+            return {'scanning_s': 60, 'message': self.remote['message']}
+        raise AssertionError(path)
+
+
+@unittest.skipIf(vposd is None, 'Pillow not installed')
+class PairFromMenuTest(unittest.TestCase):
+    def menu(self, paired):
+        m = vposd.Menu(FakeApi(paired))
+        m.refresh(remote=True)
+        return m
+
+    def row(self, m):
+        return next(((r[1], i) for i, r in enumerate(m.rows()) if r[2] == 'pair'), None)
+
+    def test_offered_only_while_no_remote_is_paired(self):
+        self.assertIsNone(self.row(self.menu([{'mac': 'AA:BB:CC:DD:EE:FF', 'name': 'r', 'connected': True}])))
+        self.assertEqual(self.row(self.menu([]))[0], 'start')
+        stale = self.menu([{'mac': 'AA:BB:CC:DD:EE:FF', 'name': 'r', 'connected': True}])
+        self.assertIsNone(self.row(stale), 'opened over Bluetooth: not offered')
+        stale.by_ir = True
+        self.assertEqual(self.row(stale)[0], 'start', 'opened by infrared: offered, whatever the box remembers')
+        stale.sel = self.row(stale)[1]
+        stale.change(True)
+        self.assertIn(('POST', '/api/remote/scan', {'replace': True}), stale.api.calls)
+
+    def test_ok_starts_the_search_and_follows_it(self):
+        m = self.menu([])
+        m.sel = self.row(m)[1]
+        m.change(True)
+        self.assertIn(('POST', '/api/remote/scan', {'replace': True}), m.api.calls)
+        self.assertEqual(m.page, 'pair', 'the instructions page')
+        self.assertEqual(m.pair_lines()[:2], ["Hold the remote's Home button", 'for 10 seconds, close to the Cube.'])
+        self.assertEqual(m.pair_lines()[-1], 'Searching: 60 s left')
+        self.assertEqual(self.row(m), None, 'no rows on the instructions page')
+        m.move(True)                                    # no rows: nothing to move to
+        m.start_pairing()
+        self.assertEqual(m.api.calls.count(('POST', '/api/remote/scan', {'replace': True})), 1, 'not restarted while searching')
+        m.api.remote.update(message='Pairing AA:BB:CC:DD:EE:FF...')
+        m.refresh(remote=True)
+        self.assertEqual(m.pair_lines()[0], 'Remote found.')
+        m.api.remote.update(paired=[{'mac': 'AA:BB:CC:DD:EE:FF', 'name': 'r', 'connected': True}])
+        m.refresh(remote=True)
+        self.assertEqual(m.pair_lines()[0], 'Remote found.', 'paired only once the box has checked its keys')
+        m.api.remote.update(scanning_s=0, message='Remote paired.',
+                            paired=[{'mac': 'AA:BB:CC:DD:EE:FF', 'name': 'r', 'connected': True}])
+        m.refresh(remote=True)
+        self.assertEqual(m.pair_lines()[0], 'Remote paired.')
+        m.back()
+        self.assertFalse(m.open, 'Back closes the instructions page')
+        m.page = 'main'
+        self.assertEqual(self.row(m)[0], 'paired', 'the result stays in view')
+
+    def test_nothing_found_or_failed(self):
+        m = self.menu([])
+        m.sel = self.row(m)[1]
+        m.change(True)
+        m.api.remote.update(scanning_s=0, message="Hold the remote's Home button for 10 seconds.")
+        m.refresh(remote=True)
+        self.assertEqual(m.pair_lines()[0], 'No remote found.')
+        m.api.remote.update(message='r: pairing failed (hold Home for 10 s and try again).')
+        m.refresh(remote=True)
+        self.assertEqual(m.pair_lines()[0], 'Pairing failed.')
+        m.start_pairing()
+        self.assertEqual(m.api.calls.count(('POST', '/api/remote/scan', {'replace': True})), 2, 'OK searches again')
+
+
 @unittest.skipIf(vposd is None, 'Pillow not installed')
 class LayoutTest(unittest.TestCase):
     """message_box, with a font where every character is 10 px wide."""

@@ -88,9 +88,7 @@ Work through these once, in this order.
      200 and more) and adjust by eye.
    - **Display Gamma**: what your display is set to (2.2 for most TVs, 2.4
      or BT.1886 for a display calibrated for a dark room).
-3. **The Cube's remote** (System > Remote > Find remote): hold the remote's
-   Home button for 10 seconds. Once paired, its Menu button opens a small menu
-   over the picture.
+3. **The Cube's remote**: pair it (next section).
 4. **Look-ahead** (System > Processing). Off by default. With it on, the box
    sees scene changes before it shows them, which keeps bright scenes from
    pumping, but the picture is delayed: the Dashboard shows by how long. Set
@@ -100,6 +98,27 @@ Work through these once, in this order.
 
 Play an HDR film and compare: **Compare** on the Dashboard (or Play/Pause on
 the paired remote) shows the picture without SymphonyVP for 30 seconds.
+
+## 7. Pair the Cube's remote
+
+The Cube's remote talks to the box over Bluetooth, so it has to be paired
+with SymphonyVP once (its pairing with Fire OS does not carry over).
+
+1. On the web page, open **System > Remote** and press **Find remote**. The
+   box looks for remotes for 60 seconds.
+2. Within that minute, hold the remote's **Home** button for 10 seconds,
+   close to the Cube.
+3. The box pairs an Amazon remote by itself: it appears under Remote as
+   paired. If it is listed under the remotes found instead, press **Pair**
+   beside it.
+
+Pairing is kept across restarts and updates. To test it, press **Menu**: a
+small menu opens over the picture (Up/Down pick a setting, Left/Right change
+it, Back closes). **Play/Pause** starts a 30-second Compare. **Forget** on
+the Remote page removes a paired remote.
+
+If the remote does not pair, press Find remote again and hold Home for the
+full 10 seconds.
 
 ## If something goes wrong
 

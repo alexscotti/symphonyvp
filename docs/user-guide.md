@@ -99,8 +99,8 @@ web page, and closes by itself after the Menu Timeout (System, 10 s by
 default). While the picture is bypassed a red BYPASS tag shows in its corner.
 
 Pair the remote once: **System > Remote > Find remote**, then hold the
-remote's Home button for 10 seconds; it pairs by itself. Unpaired, the
-remote's IR still reaches the box when pointed at it.
+remote's Home button for 10 seconds; it pairs by itself (step by step in
+[Installing](install.md)). The remote works with the box only once paired.
 
 ## On-screen messages
 

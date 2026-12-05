@@ -5,7 +5,8 @@ API: nothing it does is private. No password (a LAN product; optional
 password is planned).
 
 Errors answer `{"error": "<why>"}` with 400 (bad value: the change is not
-made), 404 (no such profile or endpoint).
+made), 404 (no such profile, area or endpoint) or 409 (an update already in
+progress, or nothing to go back to).
 
 ## Finding the box
 
@@ -21,9 +22,7 @@ controller can browse for that service instead of using the name.
 | `GET /api/info` | `api_version`, `version` (firmware), `model` |
 | `GET /api/schema` | every setting a UI may show: `processor` and `profile` lists, `groups` (order). Each entry: `key`, `label`, `group`, `type` (`number`, `choice`, `text`), `default`, and `min`/`max`/`step` (+ `stops` for button UIs) or `choices` (`[value, label]`), optional `unit`, `help`, `when` (`{key: value}`: shown only then) |
 | `GET /api/settings` | `processor`, `profiles` (each: `id`, `name` + every profile key), `active_profile`, `can_undo` |
-| `GET /api/status` | `api_version`, `version`, `processing`, `setting` and `compare_s` (see PROCESSING below), `lookahead` (`frames`, `ms`), `geometry` (as `GET /api/geometry`), `input` (`present`, `width`, `height`, `rate`, `colour_format`, `depth`, `eotf` PQ/HLG/SDR, `dolby_vision`, `lldv` (Dolby Vision low latency: PQ video the source mapped to the target in the EDID's Dolby Vision block, `lldv_target_nits`)), `output` (`mode`, `colour_format`, `depth`, `signal`), `engine_running`, and while it runs `engine`: `frame`, `fps`, `lost`, `scene_cuts`, `curve_applied` (share of frames that got the engine's curve), `frame_peak_nits`, `frame_avg_nits` (above black), `smoothed_peak_nits`, `source_peak_nits`, `picture_share` (non-black share), `curve`, `display_peak`, `display_black`, `display_gamma` (the gamma the display is set to: `2.2`, the
-default, `2.4` or `bt1886`, which uses `display_peak` and `display_black`;
-the output curve follows it from the next frame), `output_curve` (`normal`/`scaled`), `output_scale`, `display_gamma`, `hist` (128 bins of max(R,G,B), PQ-uniform: bin i = PQ [i/128, (i+1)/128)), `lut_in_nits` and `lut_out` (the curve's 149 points: input nits, output as a share of display white) |
+| `GET /api/status` | `api_version`, `version`, `processing`, `setting` and `compare_s` (see PROCESSING below), `lookahead` (`frames`, `ms`), `geometry` (as `GET /api/geometry`), `input` (`present`, `width`, `height`, `rate`, `colour_format`, `depth`, `eotf` PQ/HLG/SDR, `dolby_vision`, `lldv` (Dolby Vision low latency: PQ video the source mapped to the target in the EDID's Dolby Vision block, `lldv_target_nits`)), `output` (`mode`, `colour_format`, `depth`, `signal`), `engine_running`, and while it runs `engine`: `frame`, `fps`, `lost`, `scene_cuts`, `curve_applied` (share of frames that got the engine's curve), `frame_peak_nits`, `frame_avg_nits` (above black), `smoothed_peak_nits`, `source_peak_nits`, `picture_share` (non-black share), `curve`, `display_peak`, `display_black`, `display_gamma` (the gamma the display is set to: `2.2`, the default, `2.4` or `bt1886`, which uses `display_peak` and `display_black`; the output curve follows it from the next frame), `output_curve` (`normal`/`scaled`), `output_scale`, `hist` (128 bins of max(R,G,B), PQ-uniform: bin i = PQ [i/128, (i+1)/128)), `lut_in_nits` and `lut_out` (the curve's 149 points: input nits, output as a share of display white) |
 | | `measured`: the part of the frame the brightness is measured in (`left`, `right`, `top`, `bottom` in frame pixels, `width`, `height`) and the black `bars` found (`top`, `bottom`, `left`, `right`), when the processor reports them |
 | `GET /api/live` | Server-Sent Events: the status, four times a second, while connected |
 | `GET /api/export` | the whole settings file (a download) |

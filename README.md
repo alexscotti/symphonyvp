@@ -16,6 +16,7 @@ This repository holds the processor and its image.
 
     image/build [--version <v>] [--channel <0-9>] [--storage-mb <n>]
                 [--extra-flash <dir>] [--symphony-tar <file>] [--authorized-keys <file>]
+                [--kernel ours|official] [--ssh]
 
 One command, its own Docker container (`symphonyvp-build`) and its own build
 directory (`~/symphonyvp-build`, or `$SYMPHONYVP_BUILD`). It does not

@@ -88,7 +88,7 @@ Work through these once, in this order.
      200 and more) and adjust by eye.
    - **Display Gamma**: what your display is set to (2.2 for most TVs, 2.4
      or BT.1886 for a display calibrated for a dark room).
-3. **The Cube's remote**: pair it (next section).
+3. **The Cube's remote**: pair it, or use it by infrared (next section).
 4. **Look-ahead** (System > Processing). Off by default. With it on, the box
    sees scene changes before it shows them, which keeps bright scenes from
    pumping, but the picture is delayed: the Dashboard shows by how long. Set
@@ -97,12 +97,15 @@ Work through these once, in this order.
    are happy with them.
 
 Play an HDR film and compare: **Compare** on the Dashboard (or Play/Pause on
-the paired remote) shows the picture without SymphonyVP for 30 seconds.
+the remote) shows the picture without SymphonyVP for 30 seconds.
 
 ## 7. Pair the Cube's remote
 
-The Cube's remote talks to the box over Bluetooth, so it has to be paired
-with SymphonyVP once (its pairing with Fire OS does not carry over).
+The Cube's remote reaches the box in two ways:
+
+- **Infrared**, with no setup: point the remote at the Cube.
+- **Bluetooth**, once paired: from anywhere in the room. Its pairing with
+  Fire OS does not carry over, so pair it with SymphonyVP once:
 
 1. On the web page, open **System > Remote** and press **Find remote**. The
    box looks for remotes for 60 seconds.
@@ -111,9 +114,6 @@ with SymphonyVP once (its pairing with Fire OS does not carry over).
 3. The box pairs an Amazon remote by itself: it appears under Remote as
    paired. If it is listed under the remotes found instead, press **Pair**
    beside it.
-
-Until it is paired, the remote's direction keys, OK, Back, Home, Menu and
-the playback keys still reach the box by infrared when pointed at it.
 
 Pairing is kept across restarts and updates. To test it, press **Menu**: a
 small menu opens over the picture (Up/Down pick a setting, Left/Right change

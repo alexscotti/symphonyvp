@@ -430,7 +430,7 @@ function visible(entry, p) {
 function control(entry, value, onchange) {
   if (entry.type === 'choice') {
     const s = el('select', { onchange: () => onchange(entry.choices[s.selectedIndex][0]) },
-      entry.choices.map(([v, l]) => el('option', { selected: v === value }, l + (entry.unit && typeof v === 'number' ? ` ${entry.unit}` : ''))));
+      entry.choices.map(([v, l]) => el('option', { selected: v === value }, l + (entry.unit && /^[\d.,]+$/.test(l) ? ` ${entry.unit}` : ''))));
     return s;
   }
   if (entry.type === 'number') {
@@ -602,6 +602,7 @@ async function loadScreen() {
 }
 
 function renderScreen() {
+  procForm($('#proc-form'), 'PROCESSING');
   procForm($('#screen-form'), 'SCREEN');
   const s = state.screen;
   const src = { controller: 'set by a controller', frame: 'none set: the whole frame' };

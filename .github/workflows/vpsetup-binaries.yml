@@ -6,12 +6,18 @@ name: vpsetup binaries
 #
 # - On a published GitHub release: the binaries are attached to that release.
 # - On manual run (workflow_dispatch): the binaries are left as workflow
-#   artifacts you can download from the run.
+#   artifacts you can download from the run. Give the optional "tag" input an
+#   existing release tag (e.g. v0.2.0) to also attach them to that release.
 
 on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach binaries to (e.g. v0.2.0). Leave blank to only upload workflow artifacts."
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -58,7 +64,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attach to release
-        if: github.event_name == 'release'
-        run: gh release upload "${{ github.event.release.tag_name }}" "${{ matrix.asset }}" --clobber
+        if: github.event_name == 'release' || inputs.tag != ''
+        run: gh release upload "${{ github.event.release.tag_name || inputs.tag }}" "${{ matrix.asset }}" --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

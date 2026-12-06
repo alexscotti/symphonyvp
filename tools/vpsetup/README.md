@@ -14,7 +14,7 @@ ADB steps by hand:
 
 The unlock itself is Pro-me3us's work, not ours. You still need to download
 `gazelle_unlock_v1.5.tar.gz` yourself from the attachment at the bottom of the
-first post of the XDA thread (an XDA account is required):
+first post of the XDA thread:
 <https://xdaforums.com/t/unlock-magisk-twrp-firetv-3nd-gen-cube-gazelle-ps7718.4800530/>
 
 ## Running it

@@ -31,8 +31,7 @@ SymphonyVP comes with a small guided tool, **SymphonyVP Setup**
 (`tools/vpsetup/`), that walks you through this unlock on Windows, macOS or
 Linux: it finds or downloads ADB, checks the Cube's model and firmware, and
 runs the unlock for you. You still need the `gazelle_unlock_v1.5.tar.gz` file
-from the XDA thread (the attachment at the bottom of its first post, which
-needs an XDA account). See [`tools/vpsetup/README.md`](../tools/vpsetup/README.md).
+from the XDA thread (the attachment at the bottom of its first post). See [`tools/vpsetup/README.md`](../tools/vpsetup/README.md).
 If you would rather do the unlock by hand, follow the thread's instructions
 directly; the tool is only a convenience.
 

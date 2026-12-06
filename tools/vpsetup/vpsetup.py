@@ -292,8 +292,7 @@ class SetupApp:
         url_label.bind("<Button-1>", lambda e: self._open_url(XDA_THREAD))
 
         ttk.Label(req, text=(
-            "  (You need an XDA account to download the attachment at the "
-            "bottom of the first post)"
+            "  (Download the attachment at the bottom of the first post)"
         ), wraplength=630, justify="left").pack(anchor="w", padx=12, pady=(0, 4))
 
         # ADB check

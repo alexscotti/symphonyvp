@@ -177,6 +177,25 @@ PROCESSOR_SCHEMA = [
      'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off',
      'help': 'The hardware upscaler that sharpens as it enlarges, for a picture enlarged to '
              'twice its size (a 1080p input on a 4K output).'},
+    {'key': 'light_mode', 'group': 'LIGHT', 'label': 'Light Modulation', 'type': 'choice',
+     'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off',
+     'help': "The box sets the projector's light (laser level or iris) for each scene and raises "
+             'the picture to match, so blacks drop while the picture keeps its brightness. Needs a '
+             "controller that drives the projector and reports the light it reached (API: "
+             '/api/light); without one nothing changes. Turn off the projector\'s own dynamic '
+             'iris or laser dimming.'},
+    {'key': 'light_max_area', 'group': 'LIGHT', 'label': 'Max Compressed Area', 'type': 'choice',
+     'unit': '%', 'choices': [[v, str(v)] for v in (0.25, 0.5, 1, 2, 5)], 'default': 1,
+     'when': {'light_mode': 'on'},
+     'help': 'At most this much of the picture may be brighter than the light allows; it is '
+             'compressed (tone mapped into the dimmer light), never clipped. A large bright area '
+             'keeps the light up.'},
+    {'key': 'light_strength', 'group': 'LIGHT', 'label': 'Strength', 'type': 'choice',
+     'choices': [[v, str(v)] for v in (0.1, 0.25, 0.5, 1, 2)], 'default': 0.25,
+     'when': {'light_mode': 'on'},
+     'help': 'How much those pixels may be compressed in all, in % of the picture x stops: 0.5 '
+             'lets 0.5% of the picture lose a stop, or 0.05% ten. Higher: deeper blacks, dimmer '
+             'small highlights.'},
     {'key': 'stereo', 'group': '3D', 'label': '3D Input', 'type': 'choice',
      'choices': [['auto', '3D (frame packing)'], ['2d', '2D (left eye)']], 'default': 'auto',
      'help': '3D from the source (Blu-ray 3D, frame packing): passed on as 3D when the display '
@@ -224,6 +243,45 @@ TONEMAP_PARAMS = '/sys/module/tonemap/parameters'
 SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1.5)}
 PROFILE_NAME_MAX = 40
 UNDO_DEPTH = 20
+
+
+class Light:
+    """Light modulation's exchange with a controller (plan R-L): vpd publishes the
+    wanted share of full light (run/light_wanted); the controller drives the
+    projector and reports the share it reached (PUT /api/light), which vpd
+    compensates for (run/light_applied, ignored after 5 s without a report)."""
+
+    def __init__(self, run_dir):
+        self.wanted_path = os.path.join(run_dir, 'light_wanted')
+        self.applied_path = os.path.join(run_dir, 'light_applied')
+
+    @staticmethod
+    def _read(path):
+        try:
+            share, when = (read_text(path) or '').split()[:2]
+            return float(share), float(when)
+        except (ValueError, TypeError):
+            return None, None
+
+    def view(self, mode):
+        w, wt = self._read(self.wanted_path)
+        a, at = self._read(self.applied_path)
+        now = time.time()
+        fresh = at is not None and now - at <= 5
+        return {'mode': mode, 'wanted': w, 'wanted_age_s': round(now - wt, 2) if wt else None,
+                'applied': a if fresh else None, 'applied_age_s': round(now - at, 2) if at else None}
+
+    def set_applied(self, body):
+        if not isinstance(body, dict):
+            raise ValueError('a JSON object is needed')
+        share = body.get('applied')
+        if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < share <= 1:
+            raise ValueError('applied: a share of full light, 0 < x <= 1')
+        tmp = self.applied_path + '.tmp'
+        os.makedirs(os.path.dirname(self.applied_path), exist_ok=True)
+        with open(tmp, 'w') as f:
+            f.write(f'{share:.4f} {time.time():.3f}\n')
+        os.replace(tmp, self.applied_path)
 
 
 def profile_defaults():
@@ -360,6 +418,9 @@ class Store:
                  f"smoothing={p['smoothing']}", f"scene_low={low}", f"scene_high={high}",
                  f"fixed_peak={p['fixed_source_peak'] if p['mode'] == 'fixed' else 0}",
                  f"gamma={p['display_gamma']}",
+                 f"light={1 if self.data['processor'].get('light_mode') == 'on' else 0}",
+                 f"light_max_area={self.data['processor'].get('light_max_area', 1)}",
+                 f"light_strength={self.data['processor'].get('light_strength', 0.25)}",
                  f"lookahead={self.lookahead_frames()}"]
         os.makedirs(self.run_dir, exist_ok=True)
         path = os.path.join(self.run_dir, 'engine.conf')
@@ -1415,7 +1476,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'api_version': API_VERSION, 'processor': PROCESSOR_SCHEMA,
                                    'profile': PROFILE_SCHEMA,
                                    'groups': ['DISPLAY', 'OUTPUT', 'PICTURE', 'DYNAMICS', 'MEASUREMENT'],
-                                   'processor_groups': ['PROCESSING', 'INPUT', 'SCREEN', 'SCALING', '3D']})
+                                   'processor_groups': ['PROCESSING', 'INPUT', 'SCREEN', 'SCALING', '3D',
+                                                        'LIGHT']})
         if path == '/api/settings':
             return self.send_json(self.settings_view())
         if path == '/api/edid':
@@ -1457,6 +1519,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             return self.wfile.write(body)
+        if path == '/api/light':
+            return self.send_json(self.light_view())
         if path == '/api/remote':
             return self.send_json(self.server.remotes.view())
         if path == '/api/screen':
@@ -1649,7 +1713,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(self.server.screen.set_client(self.body()))
             except (ValueError, TypeError, json.JSONDecodeError) as e:
                 return self.fail(400, str(e))
+        if self.path.split('?', 1)[0] == '/api/light':
+            try:
+                self.server.light.set_applied(self.body())
+                return self.send_json(self.light_view())
+            except (ValueError, TypeError, json.JSONDecodeError) as e:
+                return self.fail(400, str(e))
         return self.put_edid()
+
+    def light_view(self):
+        return self.server.light.view(self.store.data['processor'].get('light_mode', 'off'))
 
     def put_edid(self):
         """PUT /api/edid/custom: the EDID itself as the body (1-4 blocks of 128 bytes),
@@ -1823,6 +1896,7 @@ def main():
     srv.store = Store(a.settings, a.run_dir)
     srv.updater = vpupdate.Updater()
     srv.geometry = Geometry(os.path.dirname(a.settings), a.run_dir)
+    srv.light = Light(a.run_dir)
     srv.screen = Screen(srv.store, srv.geometry)
     srv.screen.refresh()
 

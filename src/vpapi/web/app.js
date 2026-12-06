@@ -598,11 +598,20 @@ function procForm(el_, group) {
 
 async function loadScreen() {
   try { state.screen = await api('GET', '/api/screen'); } catch { state.screen = null; }
+  try { state.light = await api('GET', '/api/light'); } catch { state.light = null; }
   if (state.page === 'system') renderScreen();
 }
 
 function renderScreen() {
   procForm($('#proc-form'), 'PROCESSING');
+  procForm($('#light-form'), 'LIGHT');
+  const lt = state.light;
+  const pctOf = v => (v == null ? null : `${Math.round(v * 100)}%`);
+  kv($('#light-info'), lt && lt.mode === 'on' ? [
+    ['Wanted', pctOf(lt.wanted)],
+    ['Reached', lt.applied == null ? 'no controller reporting: the picture is made for full light'
+      : pctOf(lt.applied)],
+  ] : []);
   procForm($('#screen-form'), 'SCREEN');
   const s = state.screen;
   const src = { controller: 'set by a controller', frame: 'none set: the whole frame' };

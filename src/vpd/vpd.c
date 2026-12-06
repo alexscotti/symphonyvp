@@ -213,6 +213,9 @@ struct opts {
 	double light_max_area;	/* ... or from these two: at most this % of the screen compressed */
 	double light_strength;	/* and at most this much compression, % of the screen x stops */
 	double light_bins;	/* replay: each frame's outputs by bin ("yb"), for the area compressed */
+	double light;		/* live light modulation: 1 on (vpapi light_mode) */
+	double light_fall;	/* the light falls at most this many stops a second */
+	double light_headroom;	/* a frame needs its level times this */
 	char curve[32];
 	char gamma[16];		/* display gamma: 2.2, 2.4, bt1886 */
 };
@@ -254,6 +257,9 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "light_max_area", &o->light_max_area, 0, 100 },
 		{ "light_strength", &o->light_strength, 0, 100 },
 		{ "light_bins", &o->light_bins, 0, 1 },
+		{ "light", &o->light, 0, 1 },
+		{ "light_fall", &o->light_fall, 0.05, 10 },
+		{ "light_headroom", &o->light_headroom, 1, 2 },
 	};
 	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		if (strcmp(k, t[i].name))
@@ -353,6 +359,18 @@ static void describe_opts(const struct opts *o, double out_scale)
 	       o->gamma);
 }
 
+/* light modulation's state (plan R-L; the functions are further down) */
+#define LIGHT_WANTED "/run/symphonyvp/light_wanted"
+#define LIGHT_APPLIED "/run/symphonyvp/light_applied"
+#define LIGHT_APPLIED_MAX_AGE 5.0
+#define LIGHT_FLOOR_NITS 20.0
+
+static struct {
+	int on;
+	double wanted, applied, floor;	/* shares of full light */
+	double t, published, published_t;
+} light = { .wanted = 1, .applied = 1, .floor = 1, .published = -1 };
+
 static int la_active;		/* the look-ahead is making the curves now */
 
 /* Live state for the API: JSON, written to a temporary file then renamed. */
@@ -374,11 +392,12 @@ static void write_status(const char *path, const struct opts *o, const struct vp
 		"\"smoothed_peak_nits\":%.1f,\"source_peak_nits\":%.1f,\"picture_share\":%.3f,"
 		"\"curve\":\"%s\",\"display_peak\":%.1f,\"display_black\":%.4f,"
 		"\"output_curve\":\"%s\",\"output_scale\":%.3f,\"display_gamma\":\"%s\","
-		"\"lookahead\":%g,\"lookahead_active\":%d,\"hist\":[",
+		"\"lookahead\":%g,\"lookahead_active\":%d,"
+		"\"light\":{\"on\":%d,\"wanted\":%.4f,\"applied\":%.4f,\"floor\":%.4f},\"hist\":[",
 		now.tv_sec + now.tv_nsec / 1e9, f->frame, fps, lost, cuts, applied,
 		pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak), src_peak, active,
 		o->curve, o->display_peak, o->display_black, out_scale > 1 ? "scaled" : "normal",
-		out_scale, o->gamma, o->lookahead, la_active);
+		out_scale, o->gamma, o->lookahead, la_active, light.on, light.wanted, light.applied, light.floor);
 	for (int i = 0; i < VP_TM_BINS; i++)
 		fprintf(j, "%s%u", i ? "," : "", f->hist[i]);
 	fprintf(j, "],\"lut_in_nits\":[");
@@ -597,6 +616,7 @@ struct la_frame {
 	struct vp_tm_frame f;
 	struct step st;
 	unsigned int scene;		/* counts cuts */
+	double lvl;			/* light modulation: the level this frame needs */
 };
 
 struct la {
@@ -812,6 +832,107 @@ static int replay(const char *path, const struct opts *o)
 	return 0;
 }
 
+/* ---- light modulation (plan R-L) ----------------------------------------------
+ * With light=1 vpd chooses the projector's light level live, as a share of full
+ * light: each frame needs the level frame_level() gives (Max Compressed Area /
+ * Strength, or its peak), the light rises at once to what the look-ahead window
+ * needs and falls at most light_fall stops a second. It publishes the wanted
+ * share in LIGHT_WANTED; a controller (Symphony's vp driver) drives the
+ * projector and reports the share it reached through vpapi, in LIGHT_APPLIED.
+ * The curves are made for a display of applied x peak (the compressed
+ * highlights tone mapped into it), with one output curve scaled for the lowest
+ * level, so a change of light never reloads it. Without a fresh applied share
+ * (none for LIGHT_APPLIED_MAX_AGE s) the share counts as 1: the picture is right
+ * for full light. */
+
+static double light_floor(const struct opts *o)
+{
+	return fmin(1, LIGHT_FLOOR_NITS / o->display_peak);
+}
+
+/* The output curve's scale: for the lowest level while light modulation is on. */
+static double light_out_scale(const struct opts *o)
+{
+	return light.on ? output_scale(o->display_peak * light.floor) : output_scale(o->display_peak);
+}
+
+/* The settings the curves are made with: the display at the applied share. */
+static struct opts light_opts(const struct opts *o)
+{
+	struct opts e = *o;
+	if (light.on) {
+		e.display_peak = o->display_peak * light.applied;
+		e.display_black = o->display_black * light.applied;
+	}
+	return e;
+}
+
+/* A frame's need: its level (frame_level), else its brightest output. */
+static double light_need(const struct opts *o, const struct pl_tone_map_function *fn,
+			 double src_peak, double avg_pq, const struct vp_tm_frame *f, double omax)
+{
+	double lv = frame_level(o, fn, src_peak, avg_pq, f);
+	return lv >= 0 ? lv : omax;
+}
+
+/* The next wanted share, from what the shown frame and the window need. */
+static void light_step(const struct opts *o, double need, double mono)
+{
+	double target = fmin(1, fmax(light.floor, need * o->light_headroom));
+	double dt = light.t > 0 ? fmin(1, mono - light.t) : 0;
+	light.t = mono;
+	if (target >= light.wanted)
+		light.wanted = target;
+	else
+		light.wanted = fmax(target, light.wanted * pow(2, -o->light_fall * dt));
+	if (fabs(light.wanted - light.published) > 0.005 || mono - light.published_t > 1) {
+		struct timespec rt;
+		char tmp[128];
+		FILE *w;
+		clock_gettime(CLOCK_REALTIME, &rt);
+		snprintf(tmp, sizeof(tmp), "%s.tmp", LIGHT_WANTED);
+		if ((w = fopen(tmp, "w"))) {
+			fprintf(w, "%.4f %.3f\n", light.wanted, rt.tv_sec + rt.tv_nsec / 1e9);
+			if (fclose(w) == 0)
+				rename(tmp, LIGHT_WANTED);
+		}
+		light.published = light.wanted;
+		light.published_t = mono;
+	}
+}
+
+/* The applied share vpapi last wrote (1 when none is fresh). */
+static double light_read_applied(void)
+{
+	FILE *a = fopen(LIGHT_APPLIED, "r");
+	double share = 1, when = 0;
+	struct timespec rt;
+	if (!a)
+		return 1;
+	if (fscanf(a, "%lf %lf", &share, &when) != 2)
+		share = 1;
+	fclose(a);
+	clock_gettime(CLOCK_REALTIME, &rt);
+	if (rt.tv_sec + rt.tv_nsec / 1e9 - when > LIGHT_APPLIED_MAX_AGE || !(share > 0 && share <= 1))
+		return 1;
+	return share;
+}
+
+/* Light modulation on or off (from the config): the floor and the output curve. */
+static void light_configure(const struct opts *o)
+{
+	int on = o->light > 0;
+	light.floor = on ? light_floor(o) : 1;
+	if (on != light.on) {
+		light.on = on;
+		light.wanted = light.applied = 1;
+		light.published = -1;
+		if (!on)
+			unlink(LIGHT_WANTED);
+		printf("vpd: light modulation %s\n", on ? "on" : "off");
+	}
+}
+
 #define RECORD "/run/symphonyvp/record"		/* "<until epoch s>": record until then */
 #define RECORD_OUT "/run/symphonyvp/record.jsonl"
 #define RECORD_MAX_BYTES (64L << 20)
@@ -822,6 +943,7 @@ int main(int argc, char **argv)
 		.display_peak = 200, .display_black = 0.005, .percentile = 99.995,
 		.smoothing = 20, .scene_low = 1.0, .scene_high = 3.0, .fixed_peak = 0,
 		.log_s = 60, .brightness_ev = 0, .contrast = 0.5, .knee = 0.4, .curve = "spline", .gamma = "2.2",
+		.light_fall = 0.5, .light_headroom = 1.05,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL;
 	for (int a = 1; a < argc; a++) {
@@ -861,7 +983,8 @@ int main(int argc, char **argv)
 	signal(SIGINT, on_signal);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 
-	double out_scale = output_scale(o.display_peak);   /* output curve: white at 1/out_scale */
+	light_configure(&o);
+	double out_scale = light_out_scale(&o);   /* output curve: white at 1/out_scale */
 	if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
 		printf("vpd: cannot set the output curve (%s): %s\n", OE_PARAM, strerror(errno));
 
@@ -909,9 +1032,22 @@ int main(int argc, char **argv)
 			if (o.lookahead > 0 && la_push(&la, &o, &f)) {
 				struct la_frame x;
 				double pk, avg;
+				if (light.on) {		/* the level the new frame will need */
+					struct la_frame *nf = &la.w[(la.head + la.count - 1) % LA_MAX];
+					nf->lvl = light_need(&o, fn, nf->st.src_peak, la.e.s_avg, &nf->f,
+							     curve_out(&o, fn, nf->st.src_peak, la.e.s_avg,
+								       pq_to_nits(nf->st.raw_peak_pq)));
+				}
 				while (la_pop(&la, &o, (unsigned int)o.lookahead, 0, &x, &pk, &avg)) {
 					struct vp_tm_curve tc;
-					make_curve(&o, fn, out_scale, pk, avg, x.f.frame, &tc);
+					if (light.on) {	/* the window ahead of this frame decides */
+						double need = x.lvl;
+						for (unsigned int q = 0; q < la.count; q++)
+							need = fmax(need, la.w[(la.head + q) % LA_MAX].lvl);
+						light_step(&o, need, mono);
+					}
+					struct opts oc = light_opts(&o);
+					make_curve(&oc, fn, out_scale, pk, avg, x.f.frame, &tc);
 					tc.seq = x.f.seq;
 					tc.flags = VP_TM_CURVE_SEQ;
 					if (write(fd, &tc, sizeof(tc)) != sizeof(tc))
@@ -950,8 +1086,13 @@ int main(int argc, char **argv)
 
 		struct vp_tm_curve c;
 		struct step st;
-		if (!engine_frame(&eng, &o, fn, out_scale, &f, &c, &st))
+		struct opts oc = light_opts(&o);
+		if (!engine_frame(&eng, &oc, fn, out_scale, &f, &c, &st))
 			continue;
+		if (light.on && !ahead)		/* reacting: this frame alone decides */
+			light_step(&o, light_need(&o, fn, st.src_peak, eng.s_avg, &f,
+						  curve_out(&o, fn, st.src_peak, eng.s_avg,
+							    pq_to_nits(st.raw_peak_pq))), mono);
 		peak_pq = st.peak_pq;
 		avg_pq = st.avg_pq;
 		if (st.cut) {
@@ -1009,6 +1150,8 @@ int main(int argc, char **argv)
 				rec = NULL;
 				printf("vpd: recording stopped\n");
 			}
+			/* The share the projector reached (vpapi, from the controller). */
+			light.applied = light.on ? fmax(light.floor, light_read_applied()) : 1;
 			/* A changed config file applies from the next frame. */
 			time_t m;
 			if (config && (m = mtime_of(config)) != config_mtime) {
@@ -1016,7 +1159,8 @@ int main(int argc, char **argv)
 				read_config(&o, config);
 				la_reset(&la);		/* new settings: a new window */
 				fn = pl_find_tone_map_function(o.curve);
-				out_scale = output_scale(o.display_peak);
+				light_configure(&o);
+				out_scale = light_out_scale(&o);
 				if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
 					printf("vpd: cannot set the output curve: %s\n", strerror(errno));
 				describe_opts(&o, out_scale);

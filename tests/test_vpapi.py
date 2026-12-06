@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -131,6 +132,29 @@ class StoreTest(unittest.TestCase):
         keys = [e['key'] for e in vpapi.PROCESSOR_SCHEMA]
         self.assertTrue({'lookahead', 'lookahead_unit', 'lookahead_ms'} <= set(keys))
 
+    def test_light_settings_reach_the_engine(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        self.assertEqual(engine(self.run)['light'], '0', 'off by default')
+        s.change(lambda d: d['processor'].update(light_mode='on', light_max_area=2, light_strength=1))
+        e = engine(self.run)
+        self.assertEqual((e['light'], e['light_max_area'], e['light_strength']), ('1', '2', '1'))
+
+    def test_light_exchange(self):
+        lt = vpapi.Light(self.run)
+        self.assertEqual(lt.view('off')['wanted'], None)
+        os.makedirs(self.run, exist_ok=True)
+        with open(os.path.join(self.run, 'light_wanted'), 'w') as f:
+            f.write(f'0.4200 {time.time():.3f}\n')
+        lt.set_applied({'applied': 0.45})
+        v = lt.view('on')
+        self.assertEqual((v['mode'], v['wanted'], v['applied']), ('on', 0.42, 0.45))
+        for bad in ({'applied': 0}, {'applied': 1.5}, {'applied': True}, {}, 'x'):
+            with self.assertRaises(ValueError):
+                lt.set_applied(bad)
+        with open(os.path.join(self.run, 'light_applied'), 'w') as f:
+            f.write(f'0.5000 {time.time() - 10:.3f}\n')
+        self.assertIsNone(lt.view('on')['applied'], 'an old report does not count')
+
     def test_kernel_without_the_parameter_is_tolerated(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=os.path.join(self.tmp.name, 'none'))
         s.change(lambda d: d['profiles'][0].update(output_mode='sdr709'))
@@ -180,6 +204,7 @@ class ApiTest(unittest.TestCase):
         self.srv.store = vpapi.Store(os.path.join(self.tmp.name, 'settings.json'), self.run,
                                      kernel_params=os.path.join(self.tmp.name, 'params'))
         self.srv.live = vpapi.Live(self.run, 'test')
+        self.srv.light = vpapi.Light(self.run)
         self.srv.web_dir = web
         self.srv.version = 'test'
         self.port = self.srv.server_address[1]
@@ -227,6 +252,9 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.call('POST', '/api/undo', {})[0], 400)
         self.assertEqual(self.call('PATCH', '/api/processor', {'lookahead_unit': 'frames', 'lookahead': 10})[0], 200)
         self.assertEqual(self.call('PATCH', '/api/processor', {'lookahead': 12})[0], 400)
+        self.assertEqual(self.call('PUT', '/api/light', {'applied': 0.5})[1]['applied'], 0.5)
+        self.assertEqual(self.call('PUT', '/api/light', {'applied': 2})[0], 400)
+        self.assertEqual(self.call('GET', '/api/light')[1]['mode'], 'off')
         self.assertEqual(self.call('PATCH', '/api/processor', {'lookahead_ms': 100})[0], 200)
         self.assertEqual(self.call('PATCH', '/api/processor', {'lookahead_ms': 120})[0], 400)
 

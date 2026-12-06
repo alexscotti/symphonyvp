@@ -6,6 +6,7 @@ tools/lightsim run on a synthetic recording (needs Docker and src/vpd/build).
   python3 tests/test_light.py
 """
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -83,6 +84,14 @@ class ChooserTest(unittest.TestCase):
         self.assertAlmostEqual(s['compressed_share'], 1.0)
         self.assertAlmostEqual(s['compressed_stops_mean'], 1.0)
 
+    def test_area(self):
+        f = {'n': 1000, 'yb': [[900, 0.2], [90, 0.5], [10, 1.0]]}
+        share, loss = light.area(f, 0.6)
+        self.assertAlmostEqual(share, 0.01)
+        self.assertAlmostEqual(loss, 0.01 * math.log2(1 / 0.6))
+        self.assertEqual(light.area(f, 0.4)[0], 0.1)
+        self.assertIsNone(light.area({'t': 0}, 0.5))
+
     def test_stats(self):
         f = film((2, 0.5), (2, 0.25))
         s = light.stats(f, light.oracle(f, 0.1, headroom=1.0))
@@ -141,6 +150,8 @@ class LightsimTest(unittest.TestCase):
         fr = self.run_sim([few] * 24 + [many] * 24, '--budget', '0.01')
         self.assertLess(fr[12]['level'], 0.5, 'a few bright pixels: compressed, the light comes down')
         self.assertGreater(fr[36]['level'], 0.9, 'a large bright area: kept, the light stays up')
+        self.assertAlmostEqual(fr[12]['screen_compressed'], 200 / 1000200, places=5,
+                               msg='the few pixels above the level: the share of the screen compressed')
 
     def test_a_frame_below_the_curves_peak_floor(self):
         """The curve never reads a peak below ~92 nits (libplacebo's floor); the

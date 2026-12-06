@@ -211,6 +211,7 @@ struct opts {
 	double lookahead;	/* frames known ahead (0: the reactive engine) */
 	double light_percentile;	/* light modulation's level from this percentile (0: none) */
 	double light_budget;	/* ... or the lowest within this compression budget (0: none) */
+	double light_bins;	/* replay: each frame's outputs by bin ("yb"), for the area compressed */
 	char curve[32];
 	char gamma[16];		/* display gamma: 2.2, 2.4, bt1886 */
 };
@@ -250,6 +251,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "lookahead", &o->lookahead, 0, LA_MAX - 1 },
 		{ "light_percentile", &o->light_percentile, 0, 100 },
 		{ "light_budget", &o->light_budget, 0, 4 },
+		{ "light_bins", &o->light_bins, 0, 1 },
 	};
 	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		if (strcmp(k, t[i].name))
@@ -518,6 +520,32 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
 	return curve_out(o, fn, src_peak, avg_pq, pq_to_nits(raw));
 }
 
+/* Replay with light_bins: the frame's pixels by output, `,"n":total,"yb":[[count,
+ * output],...]` for the lit bins (output at the bin's top edge, share of white),
+ * so a level's compressed area and loss can be counted afterwards. */
+static void frame_bins(FILE *j, const struct opts *o, const struct pl_tone_map_function *fn,
+		       double src_peak, double avg_pq, const struct vp_tm_frame *f)
+{
+	struct pl_tone_map_params p;
+	double total = 0, expo = pow(2, o->brightness_ev);
+	int first = 1;
+	if (o->light_bins <= 0 || !fn)
+		return;
+	curve_params(o, fn, src_peak, avg_pq, &p);
+	for (int i = 0; i < VP_TM_BINS; i++)
+		total += f->hist[i];
+	fprintf(j, ",\"n\":%.0f,\"yb\":[", total);
+	for (int i = 1; i < VP_TM_BINS; i++) {
+		if (!f->hist[i])
+			continue;
+		double nits = pq_to_nits((i + 1.0) / VP_TM_BINS);
+		double y = fmin(1, fmax(0, pl_tone_map_sample((float)fmin(nits * expo, 10000), &p) / o->display_peak));
+		fprintf(j, "%s[%u,%.4f]", first ? "" : ",", f->hist[i], y);
+		first = 0;
+	}
+	fprintf(j, "]");
+}
+
 static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
 		       double src_peak, double avg_pq, uint32_t frame, struct vp_tm_curve *c)
 {
@@ -652,8 +680,8 @@ static void opts_json(FILE *j, const struct opts *o)
 }
 
 /* One frame of a recording or a replay: a JSON line. */
-static void frame_json(FILE *j, uint32_t frame, double t, const struct step *r,
-		       const struct engine *e, const struct vp_tm_frame *f)
+static void frame_json_fields(FILE *j, uint32_t frame, double t, const struct step *r,
+			      const struct engine *e, const struct vp_tm_frame *f)
 {
 	fprintf(j, "{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
 		"\"act\":%.3f,\"cut\":%d,\"omax\":%.4f", frame, t, pq_to_nits(r->peak_pq), pq_to_nits(r->avg_pq),
@@ -666,6 +694,12 @@ static void frame_json(FILE *j, uint32_t frame, double t, const struct step *r,
 			fprintf(j, "%s%u", i ? "," : "", f->hist[i]);
 		fprintf(j, "]");
 	}
+}
+
+static void frame_json(FILE *j, uint32_t frame, double t, const struct step *r,
+		       const struct engine *e, const struct vp_tm_frame *f)
+{
+	frame_json_fields(j, frame, t, r, e, f);
 	fprintf(j, "}\n");
 }
 
@@ -705,6 +739,7 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 		double lv = frame_level(o, fn, pk, avg, &x.f);
 		if (lv >= 0)
 			printf(",\"olev\":%.4f", lv);
+		frame_bins(stdout, o, fn, pk, avg, &x.f);
 		printf("}\n");
 		(*frames)++;
 	}
@@ -759,7 +794,9 @@ static int replay(const char *path, const struct opts *o)
 		struct vp_tm_curve c;
 		struct step r;
 		if (engine_frame(&e, o, fn, out_scale, &f, &c, &r)) {
-			frame_json(stdout, f.frame, t, &r, &e, NULL);
+			frame_json_fields(stdout, f.frame, t, &r, &e, NULL);
+			frame_bins(stdout, o, fn, r.src_peak, e.s_avg, &f);
+			printf("}\n");
 			frames++;
 		}
 	}

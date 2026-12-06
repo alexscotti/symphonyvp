@@ -84,6 +84,29 @@ def online(frames, floor, window=10, headroom=1.05, steps=None, hysteresis=0.1, 
     return levels
 
 
+def area(frame, level):
+    """(share of the frame compressed at this level, its loss in stops averaged
+    over the frame) from vpd's per-bin outputs (`n`, `yb`: [[count, output]])."""
+    n = frame.get('n') or 0
+    if not n or 'yb' not in frame:
+        return None
+    above = [(c, y) for c, y in frame['yb'] if y > level + 1e-6]
+    return (sum(c for c, _ in above) / n, sum(c * math.log2(y / level) for c, y in above) / n)
+
+
+def area_stats(frames, levels, dts, total):
+    """How much of the screen is compressed: time-weighted mean and 95th
+    percentile of the share of the frame above the level, and the loss in stops
+    averaged over the whole screen (needs vpd's per-bin outputs)."""
+    rows = [(dt,) + a for f, lv, dt in zip(frames, levels, dts) if (a := area(f, lv)) is not None]
+    if not rows:
+        return {}
+    shares = sorted(s for _, s, _ in rows)
+    return {'screen_compressed_mean': round(sum(dt * s for dt, s, _ in rows) / total, 5),
+            'screen_compressed_p95': round(shares[int(0.95 * (len(shares) - 1))], 5),
+            'screen_loss_stops': round(sum(dt * l for dt, _, l in rows) / total, 5)}
+
+
 def stats(frames, levels):
     """Time-weighted: the mean level, the black gained (stops: log2(1/L)), the
     changes (rises, falls, and how many came inside a scene, not at a cut)."""
@@ -109,6 +132,7 @@ def stats(frames, levels):
         'share_at_half_or_less': round(sum(dt for lv, dt in zip(levels, dts) if lv <= 0.5) / total, 3),
         'changes_per_hour': round((rises + falls) * 3600 / total, 1),
         'rises': rises, 'falls': falls, 'changes_inside_scenes': mid,
+        **area_stats(frames, levels, dts, total),
         'compressed_share': round(sum(dt for dt, _ in over) / total, 3),
         'compressed_stops_mean': round(sum(dt * st for dt, st in over) / sum(dt for dt, _ in over), 2) if over else 0,
     }

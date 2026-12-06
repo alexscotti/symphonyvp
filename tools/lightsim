@@ -68,6 +68,7 @@ def replay(lines, overrides):
             settings = json.loads(l)['settings']
             break
     settings.update(overrides)             # the recording's look-ahead kept: the curve the box made
+    settings['light_bins'] = 1             # each frame's outputs by bin: the area compressed
     with tempfile.TemporaryDirectory() as d:
         shutil.copy(os.path.join(VPD_OUT, 'bin', 'vpd'), d)
         shutil.copytree(os.path.join(VPD_OUT, 'lib'), os.path.join(d, 'lib'))
@@ -90,6 +91,8 @@ def replay(lines, overrides):
             fr = {'t': d['t'], 'omax': d['omax'], 'cut': d.get('cut', 0), 'pk': d.get('pk')}
             if 'olev' in d:
                 fr['level'] = d['olev']
+            if 'yb' in d:
+                fr['n'], fr['yb'] = d['n'], d['yb']
             frames.append(fr)
     return frames, used
 
@@ -99,7 +102,10 @@ def show(name, s):
           f"stops deeper, {100 * s['share_at_half_or_less']:.0f}% of the time at half light or less, "
           f"{s['changes_per_hour']:.0f} changes/hour ({s['rises']} up, {s['falls']} down, "
           f"{s['changes_inside_scenes']} inside scenes); highlights compressed {100 * s['compressed_share']:.0f}% "
-          f"of the time, by {s['compressed_stops_mean']:.2f} stops on average")
+          f"of the time, by {s['compressed_stops_mean']:.2f} stops on average"
+          + (f"; screen compressed {100 * s['screen_compressed_mean']:.2f}% on average "
+             f"({100 * s['screen_compressed_p95']:.1f}% at the 95th percentile), "
+             f"loss over the screen {s['screen_loss_stops']:.4f} stops" if 'screen_compressed_mean' in s else ''))
 
 
 def main():
@@ -146,7 +152,11 @@ def main():
             every[k][1].extend(lv[k])
         if out:
             for f, o, n in zip(frames, lv['oracle'], lv['online']):
-                out.write(json.dumps(dict(f, file=os.path.basename(path), oracle=o, online=n)) + '\n')
+                row = {k: v for k, v in f.items() if k not in ('yb', 'n')}
+                ar = light.area(f, n)
+                if ar:
+                    row['screen_compressed'], row['screen_loss'] = round(ar[0], 5), round(ar[1], 5)
+                out.write(json.dumps(dict(row, file=os.path.basename(path), oracle=o, online=n)) + '\n')
     if len(a.recordings) > 1 and every['online'][0]:
         print('all:')
         for k in ('oracle', 'online'):

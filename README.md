@@ -76,9 +76,10 @@ histogram, smooths it (exponential, reset on scene changes, like
 libplacebo's peak detection) and writes libplacebo's tone curve (`--curve`,
 default spline) for `--display-peak` nits as white. The gain LUT tops out at
 64x on a 10000-nit scale, so with the kernel's SDR output curve white cannot
-sit below ~157 nits; below that vpd installs the kernel's doubled output
-curve (`oe_y_lut_sdr_ox2`, loaded at the next signal change, so capture
-starts after vpd) and white can go down to ~79 nits.
+sit below ~157 nits; below that vpd writes its own output curve into
+`oe_y_lut_sdr`, with white at 157 / display peak of its input, and has the
+kernel load it at the next frame (`vp_oe_seq`, kernel patch 0004): white can
+go down to 20 nits.
 
 The kernel applies the hook while
 `/sys/module/aml_media/parameters/hdr10_tm_sel` is 2 (its default once a

@@ -30,8 +30,8 @@ def film(*scenes, rate=24):
 
 class ChooserTest(unittest.TestCase):
     def test_floor(self):
-        self.assertAlmostEqual(light.floor_for(300), 79 / 300)
-        self.assertEqual(light.floor_for(50), 1.0, 'a dim display: nothing to gain')
+        self.assertAlmostEqual(light.floor_for(300), 20 / 300)
+        self.assertEqual(light.floor_for(15), 1.0, 'a display dimmer than the floor: nothing to gain')
         self.assertEqual(light.floor_for(1000, 0.3), 0.3, "the device's own floor")
 
     def test_oracle_takes_each_scene_at_its_brightest(self):
@@ -39,7 +39,7 @@ class ChooserTest(unittest.TestCase):
         lv = light.oracle(f, 0.1, headroom=1.0)
         self.assertEqual((lv[0], lv[72 + 10], lv[-1]), (0.2, 0.9, 1.0))
         s = light.stats(f, lv)
-        self.assertEqual((s['rises'], s['falls'], s['changes_inside_scenes'], s['clipped_seconds']), (2, 0, 0, 0))
+        self.assertEqual((s['rises'], s['falls'], s['changes_inside_scenes'], s['compressed_share']), (2, 0, 0, 0))
 
     def test_online_rises_in_time_and_falls_only_at_cuts(self):
         f = film((3, 1.0), (3, lambda i: 0.9 if i == 40 else 0.3), (3, 0.25))
@@ -49,7 +49,7 @@ class ChooserTest(unittest.TestCase):
         self.assertEqual(lv[72 + 29], 0.3)
         self.assertEqual(lv[72 + 30], 0.9, 'a bright frame 10 frames ahead: rises inside the scene')
         self.assertEqual(lv[72 + 60], 0.9, 'and holds (falls only at a cut)')
-        self.assertEqual(light.stats(f, lv)['clipped_seconds'], 0, 'never below a frame it shows')
+        self.assertEqual(light.stats(f, lv)['compressed_share'], 0, 'never below a frame it shows')
         self.assertEqual(lv[144], 0.25, 'next cut')
         f2 = film((3, 0.2), (3, lambda i: 0.8 if i >= 30 else 0.2))
         lv2 = light.online(f2, 0.1, window=10, headroom=1.0)
@@ -66,6 +66,22 @@ class ChooserTest(unittest.TestCase):
         self.assertEqual(lv[-1], 0.2, 'held for less than 2 s: not lowered')
         self.assertEqual(light.quantise(0.31, [0.25, 0.5, 0.75, 1.0], 0.25), 0.5, 'rounded up')
         self.assertEqual(light.quantise(0.1, None, 0.26), 0.26)
+
+    def test_online_falls_slowly_inside_a_scene(self):
+        f = film((4, lambda i: 1.0 if i < 24 else 0.25))
+        lv = light.online(f, 0.1, window=5, headroom=1.0, fall_rate=1.0)
+        self.assertEqual(lv[18], 1.0, 'the bright second, and the window before it ends')
+        self.assertAlmostEqual(lv[24 + 24], 0.5, delta=0.03, msg='one stop a second')
+        self.assertAlmostEqual(lv[-1], 0.25, delta=0.01)
+        self.assertEqual(light.online(f, 0.1, window=5, headroom=1.0)[-1], 1.0, 'fall_rate 0: only at cuts')
+
+    def test_level_from_a_lower_percentile_compresses(self):
+        f = [dict(x, level=0.25) for x in film((2, 0.5))]
+        lv = light.oracle(f, 0.1, headroom=1.0)
+        self.assertEqual(lv[0], 0.25)
+        s = light.stats(f, lv)
+        self.assertAlmostEqual(s['compressed_share'], 1.0)
+        self.assertAlmostEqual(s['compressed_stops_mean'], 1.0)
 
     def test_stats(self):
         f = film((2, 0.5), (2, 0.25))

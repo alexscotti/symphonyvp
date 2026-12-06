@@ -19,7 +19,10 @@ vpd runs in Docker (linux/arm64) from src/vpd/out (src/vpd/build).
   --device-floor X   the device's lowest level, share of full light (default 0)
   --steps N          the device sets N even steps from its floor to 1 (default: any level)
   --hysteresis X     fall only when lower by more than X (default 0.1)
-  --min-hold S       hold a level at least S seconds before falling (default 2)
+  --min-hold S       hold a level at least S seconds before falling at a cut (default 2)
+  --fall-rate X      between cuts, fall at most X stops a second (default 0.5; 0: only at cuts)
+  --level-percentile P  the level from each frame's P percentile, its brighter
+                     pixels compressed (default: from its peak, nothing compressed)
   --frames FILE      write each frame (t, omax, cut, both levels) as JSON lines
 """
 import argparse
@@ -79,7 +82,10 @@ def replay(lines, overrides):
         if 'settings' in d:
             used = d['settings']
         elif 'omax' in d:
-            frames.append({'t': d['t'], 'omax': d['omax'], 'cut': d.get('cut', 0), 'pk': d.get('pk')})
+            fr = {'t': d['t'], 'omax': d['omax'], 'cut': d.get('cut', 0), 'pk': d.get('pk')}
+            if 'olev' in d:
+                fr['level'] = d['olev']
+            frames.append(fr)
     return frames, used
 
 
@@ -87,7 +93,8 @@ def show(name, s):
     print(f"{name}: {s['seconds']:.0f} s, mean level {s['mean_level']:.2f}, black {s['black_gain_stops']:.2f} "
           f"stops deeper, {100 * s['share_at_half_or_less']:.0f}% of the time at half light or less, "
           f"{s['changes_per_hour']:.0f} changes/hour ({s['rises']} up, {s['falls']} down, "
-          f"{s['changes_inside_scenes']} inside scenes), clipped {s['clipped_seconds']} s")
+          f"{s['changes_inside_scenes']} inside scenes); highlights compressed {100 * s['compressed_share']:.0f}% "
+          f"of the time, by {s['compressed_stops_mean']:.2f} stops on average")
 
 
 def main():
@@ -100,11 +107,15 @@ def main():
     ap.add_argument('--steps', type=int)
     ap.add_argument('--hysteresis', type=float, default=0.1)
     ap.add_argument('--min-hold', type=float, default=2.0)
+    ap.add_argument('--fall-rate', type=float, default=0.5)
+    ap.add_argument('--level-percentile', type=float)
     ap.add_argument('--frames')
     a = ap.parse_args()
     if not os.path.exists(os.path.join(VPD_OUT, 'bin', 'vpd')):
         sys.exit('lightsim: build vpd first (src/vpd/build)')
     overrides = {'display_peak': a.display_peak} if a.display_peak else {}
+    if a.level_percentile:
+        overrides['light_percentile'] = a.level_percentile
     every = {'oracle': ([], []), 'online': ([], [])}
     out = open(a.frames, 'w') if a.frames else None
     for path in a.recordings:
@@ -116,7 +127,8 @@ def main():
         steps = ([floor + (1 - floor) * i / (a.steps - 1) for i in range(a.steps)] if a.steps and a.steps > 1
                  else None)
         lv = {'oracle': light.oracle(frames, floor, a.headroom, steps),
-              'online': light.online(frames, floor, a.window, a.headroom, steps, a.hysteresis, a.min_hold)}
+              'online': light.online(frames, floor, a.window, a.headroom, steps, a.hysteresis, a.min_hold,
+                                       a.fall_rate)}
         print(f"{os.path.basename(path)} (display peak {used['display_peak']:g} nits, curve {used['curve']}, "
               f"floor {floor:.2f}):")
         for k in ('oracle', 'online'):

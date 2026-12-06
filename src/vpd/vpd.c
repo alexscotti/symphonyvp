@@ -209,6 +209,7 @@ struct opts {
 	double display_peak, display_black, percentile, smoothing, scene_low, scene_high;
 	double fixed_peak, log_s, brightness_ev, contrast, knee;
 	double lookahead;	/* frames known ahead (0: the reactive engine) */
+	double light_percentile;	/* light modulation's level from this percentile (0: none) */
 	char curve[32];
 	char gamma[16];		/* display gamma: 2.2, 2.4, bt1886 */
 };
@@ -246,6 +247,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "contrast", &o->contrast, 0, 1.5 },
 		{ "knee", &o->knee, 0, 1 },
 		{ "lookahead", &o->lookahead, 0, LA_MAX - 1 },
+		{ "light_percentile", &o->light_percentile, 0, 100 },
 	};
 	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		if (strcmp(k, t[i].name))
@@ -391,6 +393,7 @@ struct engine {
 struct step {
 	double peak_pq, avg_pq, active, src_peak;
 	double omax;		/* the curve's output at the frame's peak, share of white */
+	double olev;		/* the same at light_percentile (-1: not asked) */
 	int cut;
 };
 
@@ -398,6 +401,8 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
 		       double src_peak, double avg_pq, uint32_t frame, struct vp_tm_curve *c);
 static double curve_out(const struct opts *o, const struct pl_tone_map_function *fn,
 			double src_peak, double avg_pq, double nits);
+static double frame_level(const struct opts *o, const struct pl_tone_map_function *fn,
+			  double src_peak, double avg_pq, const struct vp_tm_frame *f);
 
 /* One frame through the engine: measure, smooth, the curve in `c`. 0 when the
  * frame is empty (nothing to measure). The live loop and --replay share it. */
@@ -406,6 +411,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 			const struct vp_tm_frame *f, struct vp_tm_curve *c, struct step *r)
 {
 	memset(r, 0, sizeof(*r));
+	r->olev = -1;
 	if (!measure(f, o->percentile, &r->peak_pq, &r->avg_pq, &r->active))
 		return 0;
 	if (e->s_peak < 0) {
@@ -425,6 +431,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	if (fn) {			/* NULL: measure and smooth only (look-ahead) */
 		make_curve(o, fn, out_scale, r->src_peak, e->s_avg, f->frame, c);
 		r->omax = curve_out(o, fn, r->src_peak, e->s_avg, pq_to_nits(r->peak_pq));
+		r->olev = frame_level(o, fn, r->src_peak, e->s_avg, f);
 	}
 	return 1;
 }
@@ -459,6 +466,18 @@ static double curve_out(const struct opts *o, const struct pl_tone_map_function 
 	curve_params(o, fn, src_peak, avg_pq, &p);
 	double y = pl_tone_map_sample((float)fmin(nits * pow(2, o->brightness_ev), 10000), &p);
 	return fmin(1, fmax(0, y / o->display_peak));
+}
+
+/* Light modulation's level for a frame: the curve's output at the frame's
+ * light_percentile (the pixels above it are compressed, not given light);
+ * -1 when light_percentile is 0. */
+static double frame_level(const struct opts *o, const struct pl_tone_map_function *fn,
+			  double src_peak, double avg_pq, const struct vp_tm_frame *f)
+{
+	double pk, avg, act;
+	if (o->light_percentile <= 0 || !measure(f, o->light_percentile, &pk, &avg, &act))
+		return -1;
+	return curve_out(o, fn, src_peak, avg_pq, pq_to_nits(pk));
 }
 
 static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
@@ -601,6 +620,8 @@ static void frame_json(FILE *j, uint32_t frame, double t, const struct step *r,
 	fprintf(j, "{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
 		"\"act\":%.3f,\"cut\":%d,\"omax\":%.4f", frame, t, pq_to_nits(r->peak_pq), pq_to_nits(r->avg_pq),
 		pq_to_nits(e->s_peak), r->src_peak, r->active, r->cut, r->omax);
+	if (r->olev >= 0)
+		fprintf(j, ",\"olev\":%.4f", r->olev);
 	if (f) {
 		fprintf(j, ",\"k\":%u,\"s\":%u,\"h\":[", f->kind, f->seq);
 		for (int i = 0; i < VP_TM_BINS; i++)
@@ -640,9 +661,13 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 		struct vp_tm_curve c;
 		make_curve(o, fn, out_scale, pk, avg, x.f.frame, &c);
 		printf("{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
-		       "\"act\":%.3f,\"cut\":%d,\"omax\":%.4f}\n", x.f.frame, x.f.time_ns / 1e9,
+		       "\"act\":%.3f,\"cut\":%d,\"omax\":%.4f", x.f.frame, x.f.time_ns / 1e9,
 		       pq_to_nits(x.st.peak_pq), pq_to_nits(x.st.avg_pq), pk, pk, x.st.active, x.st.cut,
 		       curve_out(o, fn, pk, avg, pq_to_nits(x.st.peak_pq)));
+		double lv = frame_level(o, fn, pk, avg, &x.f);
+		if (lv >= 0)
+			printf(",\"olev\":%.4f", lv);
+		printf("}\n");
 		(*frames)++;
 	}
 }

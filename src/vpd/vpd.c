@@ -216,6 +216,7 @@ struct opts {
 	double light;		/* live light modulation: 1 on (vpapi light_mode) */
 	double light_fall;	/* the light falls at most this many stops a second */
 	double light_headroom;	/* a frame needs its level times this */
+	double light_hold;	/* the light falls only when the need is this share lower */
 	char curve[32];
 	char gamma[16];		/* display gamma: 2.2, 2.4, bt1886 */
 };
@@ -260,6 +261,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "light", &o->light, 0, 1 },
 		{ "light_fall", &o->light_fall, 0.05, 10 },
 		{ "light_headroom", &o->light_headroom, 1, 2 },
+		{ "light_hold", &o->light_hold, 0, 0.9 },
 	};
 	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		if (strcmp(k, t[i].name))
@@ -881,10 +883,20 @@ static void light_step(const struct opts *o, double need, double mono)
 	double target = fmin(1, fmax(light.floor, need * o->light_headroom));
 	double dt = light.t > 0 ? fmin(1, mono - light.t) : 0;
 	light.t = mono;
-	if (target >= light.wanted)
+	/* Rise at once (a late rise compresses highlights); fall only once the
+	 * need is light_hold lower than the light, then all the way down at
+	 * light_fall stops a second: fewer, steadier changes (user 2026-12-06,
+	 * RS540: the changes were visible). */
+	static int falling;
+	if (target >= light.wanted) {
 		light.wanted = target;
-	else
+		falling = 0;
+	} else if (falling || target < light.wanted * (1 - o->light_hold)) {
+		falling = 1;
 		light.wanted = fmax(target, light.wanted * pow(2, -o->light_fall * dt));
+		if (light.wanted <= target * 1.001)
+			falling = 0;
+	}
 	if (fabs(light.wanted - light.published) > 0.005 || mono - light.published_t > 1) {
 		struct timespec rt;
 		char tmp[128];
@@ -943,7 +955,7 @@ int main(int argc, char **argv)
 		.display_peak = 200, .display_black = 0.005, .percentile = 99.995,
 		.smoothing = 20, .scene_low = 1.0, .scene_high = 3.0, .fixed_peak = 0,
 		.log_s = 60, .brightness_ev = 0, .contrast = 0.5, .knee = 0.4, .curve = "spline", .gamma = "2.2",
-		.light_fall = 0.5, .light_headroom = 1.05,
+		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL;
 	for (int a = 1; a < argc; a++) {

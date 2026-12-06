@@ -196,6 +196,12 @@ PROCESSOR_SCHEMA = [
      'help': 'How much those pixels may be compressed in all, in % of the picture x stops: 0.5 '
              'lets 0.5% of the picture lose a stop, or 0.05% ten. Higher: deeper blacks, dimmer '
              'small highlights.'},
+    {'key': 'light_speed', 'group': 'LIGHT', 'label': 'Light Speed', 'type': 'choice',
+     'choices': [['slow', 'Slow'], ['medium', 'Medium'], ['fast', 'Fast']], 'default': 'medium',
+     'when': {'light_mode': 'on'},
+     'help': 'How readily the light comes down: Slow waits for a clearly darker picture and '
+             'dims gently (changes are hardest to see); Fast follows the picture closely. '
+             'The light always rises at once, so highlights are never held back.'},
     {'key': 'stereo', 'group': '3D', 'label': '3D Input', 'type': 'choice',
      'choices': [['auto', '3D (frame packing)'], ['2d', '2D (left eye)']], 'default': 'auto',
      'help': '3D from the source (Blu-ray 3D, frame packing): passed on as 3D when the display '
@@ -241,6 +247,8 @@ FORCE_SDR_OUT = {'sdr2020': 1, 'sdr709': 2}
 WINDOW_MODE = {'frame': 0, 'bars': 1, 'bars_subs': 2}     # tonemap.ko window_mode
 TONEMAP_PARAMS = '/sys/module/tonemap/parameters'
 SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1.5)}
+# Light Speed: (light_fall stops a second, light_hold share) for vpd
+LIGHT_SPEED = {'slow': (0.15, 0.25), 'medium': (0.25, 0.15), 'fast': (0.5, 0.05)}
 PROFILE_NAME_MAX = 40
 UNDO_DEPTH = 20
 
@@ -421,6 +429,8 @@ class Store:
                  f"light={1 if self.data['processor'].get('light_mode') == 'on' else 0}",
                  f"light_max_area={self.data['processor'].get('light_max_area', 1)}",
                  f"light_strength={self.data['processor'].get('light_strength', 0.25)}",
+                 f"light_fall={LIGHT_SPEED[self.data['processor'].get('light_speed', 'medium')][0]}",
+                 f"light_hold={LIGHT_SPEED[self.data['processor'].get('light_speed', 'medium')][1]}",
                  f"lookahead={self.lookahead_frames()}"]
         os.makedirs(self.run_dir, exist_ok=True)
         path = os.path.join(self.run_dir, 'engine.conf')

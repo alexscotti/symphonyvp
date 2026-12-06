@@ -138,6 +138,9 @@ class StoreTest(unittest.TestCase):
         s.change(lambda d: d['processor'].update(light_mode='on', light_max_area=2, light_strength=1))
         e = engine(self.run)
         self.assertEqual((e['light'], e['light_max_area'], e['light_strength']), ('1', '2', '1'))
+        self.assertEqual((e['light_fall'], e['light_hold']), ('0.25', '0.15'), 'Light Speed medium')
+        s.change(lambda d: d['processor'].update(light_speed='slow'))
+        self.assertEqual((engine(self.run)['light_fall'], engine(self.run)['light_hold']), ('0.15', '0.25'))
 
     def test_light_exchange(self):
         lt = vpapi.Light(self.run)

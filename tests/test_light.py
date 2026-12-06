@@ -153,6 +153,14 @@ class LightsimTest(unittest.TestCase):
         self.assertAlmostEqual(fr[12]['screen_compressed'], 200 / 1000200, places=5,
                                msg='the few pixels above the level: the share of the screen compressed')
 
+    def test_an_area_cost_protects_a_wide_slightly_bright_area(self):
+        wide = [0] * 128
+        wide[60], wide[62] = 700000, 300000       # 30% of the frame a little above the rest (~85 vs ~70 nits)
+        plain = self.run_sim([wide] * 24, '--budget', '0.01', '--headroom', '1')
+        costly = self.run_sim([wide] * 24, '--budget', '0.01', '--area-cost', '1', '--headroom', '1')
+        self.assertGreater(plain[12]['screen_compressed'], 0.2, 'without: the wide area is compressed a little')
+        self.assertLess(costly[12]['screen_compressed'], 0.02, 'with: it is kept, the light stays up')
+
     def test_a_frame_below_the_curves_peak_floor(self):
         """The curve never reads a peak below ~92 nits (libplacebo's floor); the
         light needs the frame's own: 40 nits on a 100-nit display is 0.4."""

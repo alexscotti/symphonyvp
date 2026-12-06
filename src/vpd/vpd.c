@@ -212,6 +212,7 @@ struct opts {
 	double light_percentile;	/* light modulation's level from this percentile (0: none) */
 	double light_budget;	/* ... or the lowest within this compression budget (0: none) */
 	double light_bins;	/* replay: each frame's outputs by bin ("yb"), for the area compressed */
+	double light_area_cost;	/* light_budget: stops each compressed pixel costs at least */
 	char curve[32];
 	char gamma[16];		/* display gamma: 2.2, 2.4, bt1886 */
 };
@@ -252,6 +253,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "light_percentile", &o->light_percentile, 0, 100 },
 		{ "light_budget", &o->light_budget, 0, 4 },
 		{ "light_bins", &o->light_bins, 0, 1 },
+		{ "light_area_cost", &o->light_area_cost, 0, 4 },
 	};
 	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		if (strcmp(k, t[i].name))
@@ -487,9 +489,10 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
 	if (o->light_budget > 0) {
 		/* The lowest level whose compression, averaged over the frame, stays
 		 * within light_budget: each pixel above the level counts the stops it
-		 * loses (log2 of its output over the level), each pixel at or below
-		 * it nothing. A few bright pixels may lose a lot; a large bright area
-		 * only a little. */
+		 * loses (log2 of its output over the level) plus light_area_cost,
+		 * each pixel at or below it nothing. The area cost makes a large
+		 * area expensive even when each pixel loses little: a few bright
+		 * pixels may lose a lot, a large bright area only a little. */
 		struct pl_tone_map_params p;
 		double y[VP_TM_BINS], total = 0, expo = pow(2, o->brightness_ev);
 		curve_params(o, fn, src_peak, avg_pq, &p);
@@ -507,7 +510,7 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
 			double mid = sqrt(lo * hi), cost = 0;
 			for (int i = 1; i < VP_TM_BINS; i++)	/* bin 0: black */
 				if (f->hist[i] && y[i] > mid)
-					cost += f->hist[i] * log2(y[i] / mid);
+					cost += f->hist[i] * (o->light_area_cost + log2(y[i] / mid));
 			if (cost / total > o->light_budget)
 				lo = mid;
 			else

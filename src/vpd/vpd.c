@@ -296,7 +296,7 @@ static time_t mtime_of(const char *path)
 /* One frame: the percentile peak (all pixels), the mean PQ above the black
  * cutoff, and the share of pixels above it. False if the frame is empty. */
 static int measure(const struct vp_tm_frame *f, double percentile, double *peak_pq,
-		   double *avg_pq, double *active)
+		   double *avg_pq, double *active, double *raw_peak_pq)
 {
 	double total = 0, lit = 0, sum = 0, want, cum = 0;
 	int i;
@@ -322,7 +322,10 @@ static int measure(const struct vp_tm_frame *f, double percentile, double *peak_
 		cum += f->hist[i];
 	}
 	/* libplacebo's histogram starts at PQ 0.5 (~92 nits): its peak never
-	 * reads lower, and its smoothing works from there. */
+	 * reads lower, and its smoothing works from there. The frame's own peak
+	 * (light modulation: the light it really needs) is kept unfloored. */
+	if (raw_peak_pq)
+		*raw_peak_pq = *peak_pq;
 	if (*peak_pq < PEAK_FLOOR_PQ)
 		*peak_pq = PEAK_FLOOR_PQ;
 	return 1;
@@ -392,6 +395,7 @@ struct engine {
 
 struct step {
 	double peak_pq, avg_pq, active, src_peak;
+	double raw_peak_pq;	/* the frame's peak, not floored at PEAK_FLOOR_PQ */
 	double omax;		/* the curve's output at the frame's peak, share of white */
 	double olev;		/* the same at light_percentile (-1: not asked) */
 	int cut;
@@ -412,7 +416,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 {
 	memset(r, 0, sizeof(*r));
 	r->olev = -1;
-	if (!measure(f, o->percentile, &r->peak_pq, &r->avg_pq, &r->active))
+	if (!measure(f, o->percentile, &r->peak_pq, &r->avg_pq, &r->active, &r->raw_peak_pq))
 		return 0;
 	if (e->s_peak < 0) {
 		e->s_peak = r->peak_pq;
@@ -430,7 +434,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	r->src_peak = o->fixed_peak > 0 ? o->fixed_peak : pq_to_nits(e->s_peak);
 	if (fn) {			/* NULL: measure and smooth only (look-ahead) */
 		make_curve(o, fn, out_scale, r->src_peak, e->s_avg, f->frame, c);
-		r->omax = curve_out(o, fn, r->src_peak, e->s_avg, pq_to_nits(r->peak_pq));
+		r->omax = curve_out(o, fn, r->src_peak, e->s_avg, pq_to_nits(r->raw_peak_pq));
 		r->olev = frame_level(o, fn, r->src_peak, e->s_avg, f);
 	}
 	return 1;
@@ -475,9 +479,10 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
 			  double src_peak, double avg_pq, const struct vp_tm_frame *f)
 {
 	double pk, avg, act;
-	if (o->light_percentile <= 0 || !measure(f, o->light_percentile, &pk, &avg, &act))
+	double raw;
+	if (o->light_percentile <= 0 || !measure(f, o->light_percentile, &pk, &avg, &act, &raw))
 		return -1;
-	return curve_out(o, fn, src_peak, avg_pq, pq_to_nits(pk));
+	return curve_out(o, fn, src_peak, avg_pq, pq_to_nits(raw));
 }
 
 static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
@@ -663,7 +668,7 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 		printf("{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
 		       "\"act\":%.3f,\"cut\":%d,\"omax\":%.4f", x.f.frame, x.f.time_ns / 1e9,
 		       pq_to_nits(x.st.peak_pq), pq_to_nits(x.st.avg_pq), pk, pk, x.st.active, x.st.cut,
-		       curve_out(o, fn, pk, avg, pq_to_nits(x.st.peak_pq)));
+		       curve_out(o, fn, pk, avg, pq_to_nits(x.st.raw_peak_pq)));
 		double lv = frame_level(o, fn, pk, avg, &x.f);
 		if (lv >= 0)
 			printf(",\"olev\":%.4f", lv);
@@ -846,7 +851,7 @@ int main(int argc, char **argv)
 				struct engine ce = { .s_peak = 0 };
 				struct timespec rt;
 				clock_gettime(CLOCK_REALTIME, &rt);
-				measure(&f, o.percentile, &cs.peak_pq, &cs.avg_pq, &cs.active);
+				measure(&f, o.percentile, &cs.peak_pq, &cs.avg_pq, &cs.active, NULL);
 				frame_json(rec, f.frame, rt.tv_sec + rt.tv_nsec / 1e9, &cs, &ce, &f);
 			}
 			continue;

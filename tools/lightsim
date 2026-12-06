@@ -14,7 +14,8 @@ gained in stops, how often the level changes.
 vpd runs in Docker (linux/arm64) from src/vpd/out (src/vpd/build).
 
   --display-peak N   the display's peak at full light (default: the recording's)
-  --window N         the online chooser's look-ahead, frames (default 10)
+  --window N         the online chooser's look-ahead, frames (default: the
+                     recording's look-ahead, else 10)
   --headroom X       a frame needs omax * X (default 1.05)
   --device-floor X   the device's lowest level, share of full light (default 0)
   --steps N          the device sets N even steps from its floor to 1 (default: any level)
@@ -61,8 +62,7 @@ def replay(lines, overrides):
         if '"settings"' in l:
             settings = json.loads(l)['settings']
             break
-    settings.update(overrides)
-    settings['lookahead'] = 0              # each frame's own curve: the choosers do the looking ahead
+    settings.update(overrides)             # the recording's look-ahead kept: the curve the box made
     with tempfile.TemporaryDirectory() as d:
         shutil.copy(os.path.join(VPD_OUT, 'bin', 'vpd'), d)
         shutil.copytree(os.path.join(VPD_OUT, 'lib'), os.path.join(d, 'lib'))
@@ -101,7 +101,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('recordings', nargs='+')
     ap.add_argument('--display-peak', type=float)
-    ap.add_argument('--window', type=int, default=10)
+    ap.add_argument('--window', type=int)
     ap.add_argument('--headroom', type=float, default=1.05)
     ap.add_argument('--device-floor', type=float, default=0.0)
     ap.add_argument('--steps', type=int)
@@ -126,11 +126,12 @@ def main():
         floor = light.floor_for(used['display_peak'], a.device_floor)
         steps = ([floor + (1 - floor) * i / (a.steps - 1) for i in range(a.steps)] if a.steps and a.steps > 1
                  else None)
+        window = a.window if a.window is not None else int(used.get('lookahead') or 10)
         lv = {'oracle': light.oracle(frames, floor, a.headroom, steps),
-              'online': light.online(frames, floor, a.window, a.headroom, steps, a.hysteresis, a.min_hold,
+              'online': light.online(frames, floor, window, a.headroom, steps, a.hysteresis, a.min_hold,
                                        a.fall_rate)}
         print(f"{os.path.basename(path)} (display peak {used['display_peak']:g} nits, curve {used['curve']}, "
-              f"floor {floor:.2f}):")
+              f"look-ahead {used.get('lookahead', 0):g} frames, window {window}, floor {floor:.2f}):")
         for k in ('oracle', 'online'):
             show(f'  {k:6}', light.stats(frames, lv[k]))
             every[k][0].extend(frames)

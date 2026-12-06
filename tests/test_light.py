@@ -143,23 +143,23 @@ class LightsimTest(unittest.TestCase):
             with open(out) as fh:
                 return [json.loads(l) for l in fh]
 
-    def test_a_budget_compresses_a_few_pixels_more_than_many(self):
+    def test_a_few_pixels_compress_a_large_area_does_not(self):
         few, many = [0] * 128, [0] * 128
         few[40], few[80] = 1000000, 200           # 0.02% of the frame at ~700 nits
         many[40], many[80] = 800000, 200000       # 20% of it
-        fr = self.run_sim([few] * 24 + [many] * 24, '--budget', '0.01')
+        fr = self.run_sim([few] * 24 + [many] * 24, '--max-area', '1', '--strength', '1')
         self.assertLess(fr[12]['level'], 0.5, 'a few bright pixels: compressed, the light comes down')
         self.assertGreater(fr[36]['level'], 0.9, 'a large bright area: kept, the light stays up')
         self.assertAlmostEqual(fr[12]['screen_compressed'], 200 / 1000200, places=5,
                                msg='the few pixels above the level: the share of the screen compressed')
 
-    def test_an_area_cost_protects_a_wide_slightly_bright_area(self):
+    def test_max_area_keeps_a_wide_slightly_bright_area(self):
         wide = [0] * 128
         wide[60], wide[62] = 700000, 300000       # 30% of the frame a little above the rest (~85 vs ~70 nits)
-        plain = self.run_sim([wide] * 24, '--budget', '0.01', '--headroom', '1')
-        costly = self.run_sim([wide] * 24, '--budget', '0.01', '--area-cost', '1', '--headroom', '1')
-        self.assertGreater(plain[12]['screen_compressed'], 0.2, 'without: the wide area is compressed a little')
-        self.assertLess(costly[12]['screen_compressed'], 0.02, 'with: it is kept, the light stays up')
+        fr = self.run_sim([wide] * 24, '--max-area', '1', '--strength', '5', '--headroom', '1')
+        self.assertLess(fr[12]['screen_compressed'], 0.01, 'more than 1% of the screen: kept, the light stays up')
+        fr = self.run_sim([wide] * 24, '--max-area', '50', '--strength', '5', '--headroom', '1')
+        self.assertGreater(fr[12]['screen_compressed'], 0.2, 'a 50% limit lets it compress')
 
     def test_a_frame_below_the_curves_peak_floor(self):
         """The curve never reads a peak below ~92 nits (libplacebo's floor); the

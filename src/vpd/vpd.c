@@ -210,9 +210,9 @@ struct opts {
 	double fixed_peak, log_s, brightness_ev, contrast, knee;
 	double lookahead;	/* frames known ahead (0: the reactive engine) */
 	double light_percentile;	/* light modulation's level from this percentile (0: none) */
-	double light_budget;	/* ... or the lowest within this compression budget (0: none) */
+	double light_max_area;	/* ... or from these two: at most this % of the screen compressed */
+	double light_strength;	/* and at most this much compression, % of the screen x stops */
 	double light_bins;	/* replay: each frame's outputs by bin ("yb"), for the area compressed */
-	double light_area_cost;	/* light_budget: stops each compressed pixel costs at least */
 	char curve[32];
 	char gamma[16];		/* display gamma: 2.2, 2.4, bt1886 */
 };
@@ -251,9 +251,9 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "knee", &o->knee, 0, 1 },
 		{ "lookahead", &o->lookahead, 0, LA_MAX - 1 },
 		{ "light_percentile", &o->light_percentile, 0, 100 },
-		{ "light_budget", &o->light_budget, 0, 4 },
+		{ "light_max_area", &o->light_max_area, 0, 100 },
+		{ "light_strength", &o->light_strength, 0, 100 },
 		{ "light_bins", &o->light_bins, 0, 1 },
-		{ "light_area_cost", &o->light_area_cost, 0, 4 },
 	};
 	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		if (strcmp(k, t[i].name))
@@ -486,13 +486,12 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
 {
 	double pk, avg, act;
 	double raw;
-	if (o->light_budget > 0) {
-		/* The lowest level whose compression, averaged over the frame, stays
-		 * within light_budget: each pixel above the level counts the stops it
-		 * loses (log2 of its output over the level) plus light_area_cost,
-		 * each pixel at or below it nothing. The area cost makes a large
-		 * area expensive even when each pixel loses little: a few bright
-		 * pixels may lose a lot, a large bright area only a little. */
+	if (o->light_max_area > 0 && o->light_strength > 0) {
+		/* Max Compressed Area and Strength: the lowest level at which at most
+		 * light_max_area % of the frame is above it, and their compression
+		 * (each pixel's stops lost, log2 of its output over the level, summed
+		 * over the frame) is at most light_strength % of the frame x stops.
+		 * A few bright pixels may lose a lot; a large bright area is kept. */
 		struct pl_tone_map_params p;
 		double y[VP_TM_BINS], total = 0, expo = pow(2, o->brightness_ev);
 		curve_params(o, fn, src_peak, avg_pq, &p);
@@ -505,13 +504,15 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
 		}
 		if (total <= 0)
 			return -1;
-		double lo = 1e-3, hi = 1;		/* cost falls as the level rises */
+		double lo = 1e-3, hi = 1;		/* area and loss fall as the level rises */
 		for (int k = 0; k < 40; k++) {
-			double mid = sqrt(lo * hi), cost = 0;
+			double mid = sqrt(lo * hi), area = 0, loss = 0;
 			for (int i = 1; i < VP_TM_BINS; i++)	/* bin 0: black */
-				if (f->hist[i] && y[i] > mid)
-					cost += f->hist[i] * (o->light_area_cost + log2(y[i] / mid));
-			if (cost / total > o->light_budget)
+				if (f->hist[i] && y[i] > mid) {
+					area += f->hist[i];
+					loss += f->hist[i] * log2(y[i] / mid);
+				}
+			if (100 * area / total > o->light_max_area || 100 * loss / total > o->light_strength)
 				lo = mid;
 			else
 				hi = mid;

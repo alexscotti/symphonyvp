@@ -24,14 +24,11 @@ vpd runs in Docker (linux/arm64) from src/vpd/out (src/vpd/build).
   --fall-rate X      between cuts, fall at most X stops a second (default 0.5; 0: only at cuts)
   --level-percentile P  the level from each frame's P percentile, its brighter
                      pixels compressed (default: from its peak, nothing compressed)
-  --budget B         the level as low as a compression budget allows: the stops
-                     each pixel above the level loses, averaged over the frame,
-                     at most B (e.g. 0.01: 1% of the screen by a stop, or 0.1%
-                     by ten); a few bright pixels compress a lot, a large
-                     bright area little
-  --area-cost A      with --budget: each compressed pixel costs at least A stops
-                     (default 0), so a large area is expensive even when each
-                     of its pixels loses little
+  --max-area M      the level as low as two limits allow: at most M % of the
+                     screen compressed (above the level) ...
+  --strength S       ... and their compression at most S % of the screen x stops
+                     (0.5: 0.5% of the screen by a stop, or 0.05% by ten): a few
+                     bright pixels compress a lot, a large bright area is kept
   --frames FILE      write each frame (t, omax, cut, both levels) as JSON lines
 """
 import argparse
@@ -123,8 +120,8 @@ def main():
     ap.add_argument('--min-hold', type=float, default=2.0)
     ap.add_argument('--fall-rate', type=float, default=0.5)
     ap.add_argument('--level-percentile', type=float)
-    ap.add_argument('--budget', type=float)
-    ap.add_argument('--area-cost', type=float)
+    ap.add_argument('--max-area', type=float)
+    ap.add_argument('--strength', type=float)
     ap.add_argument('--frames')
     a = ap.parse_args()
     if not os.path.exists(os.path.join(VPD_OUT, 'bin', 'vpd')):
@@ -132,10 +129,10 @@ def main():
     overrides = {'display_peak': a.display_peak} if a.display_peak else {}
     if a.level_percentile:
         overrides['light_percentile'] = a.level_percentile
-    if a.budget:
-        overrides['light_budget'] = a.budget
-    if a.area_cost:
-        overrides['light_area_cost'] = a.area_cost
+    if a.max_area or a.strength:
+        if not (a.max_area and a.strength):
+            sys.exit('lightsim: --max-area and --strength go together')
+        overrides['light_max_area'], overrides['light_strength'] = a.max_area, a.strength
     every = {'oracle': ([], []), 'online': ([], [])}
     out = open(a.frames, 'w') if a.frames else None
     for path in a.recordings:

@@ -210,6 +210,7 @@ struct opts {
 	double fixed_peak, log_s, brightness_ev, contrast, knee;
 	double lookahead;	/* frames known ahead (0: the reactive engine) */
 	double light_percentile;	/* light modulation's level from this percentile (0: none) */
+	double light_budget;	/* ... or the lowest within this compression budget (0: none) */
 	char curve[32];
 	char gamma[16];		/* display gamma: 2.2, 2.4, bt1886 */
 };
@@ -248,6 +249,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "knee", &o->knee, 0, 1 },
 		{ "lookahead", &o->lookahead, 0, LA_MAX - 1 },
 		{ "light_percentile", &o->light_percentile, 0, 100 },
+		{ "light_budget", &o->light_budget, 0, 4 },
 	};
 	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		if (strcmp(k, t[i].name))
@@ -480,6 +482,37 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
 {
 	double pk, avg, act;
 	double raw;
+	if (o->light_budget > 0) {
+		/* The lowest level whose compression, averaged over the frame, stays
+		 * within light_budget: each pixel above the level counts the stops it
+		 * loses (log2 of its output over the level), each pixel at or below
+		 * it nothing. A few bright pixels may lose a lot; a large bright area
+		 * only a little. */
+		struct pl_tone_map_params p;
+		double y[VP_TM_BINS], total = 0, expo = pow(2, o->brightness_ev);
+		curve_params(o, fn, src_peak, avg_pq, &p);
+		for (int i = 0; i < VP_TM_BINS; i++) {
+			total += f->hist[i];
+			/* the bin's top edge: no pixel in it is brighter */
+			double nits = pq_to_nits((i + 1.0) / VP_TM_BINS);
+			y[i] = f->hist[i] ? fmin(1, fmax(0, pl_tone_map_sample((float)fmin(nits * expo, 10000), &p)
+							  / o->display_peak)) : 0;
+		}
+		if (total <= 0)
+			return -1;
+		double lo = 1e-3, hi = 1;		/* cost falls as the level rises */
+		for (int k = 0; k < 40; k++) {
+			double mid = sqrt(lo * hi), cost = 0;
+			for (int i = 1; i < VP_TM_BINS; i++)	/* bin 0: black */
+				if (f->hist[i] && y[i] > mid)
+					cost += f->hist[i] * log2(y[i] / mid);
+			if (cost / total > o->light_budget)
+				lo = mid;
+			else
+				hi = mid;
+		}
+		return hi;
+	}
 	if (o->light_percentile <= 0 || !measure(f, o->light_percentile, &pk, &avg, &act, &raw))
 		return -1;
 	return curve_out(o, fn, src_peak, avg_pq, pq_to_nits(raw));

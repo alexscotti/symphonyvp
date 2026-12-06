@@ -120,6 +120,28 @@ class LightsimTest(unittest.TestCase):
         self.assertEqual(fr[200]['online'], 1.0)
         self.assertIn('black', r.stdout)
 
+    def run_sim(self, frames_hist, *args):
+        with tempfile.TemporaryDirectory() as d:
+            rec = os.path.join(d, 'rec.jsonl')
+            with open(rec, 'w') as f:
+                f.write(json.dumps({'settings': {'curve': 'spline', 'display_peak': 100}}) + '\n')
+                for i, h in enumerate(frames_hist):
+                    f.write(json.dumps({'f': i, 't': i / 24, 'h': h}) + '\n')
+            out = os.path.join(d, 'frames.jsonl')
+            r = subprocess.run([sys.executable, os.path.join(HERE, '..', 'tools', 'lightsim'), rec,
+                                '--frames', out, *args], capture_output=True, text=True, timeout=600)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(out) as fh:
+                return [json.loads(l) for l in fh]
+
+    def test_a_budget_compresses_a_few_pixels_more_than_many(self):
+        few, many = [0] * 128, [0] * 128
+        few[40], few[80] = 1000000, 200           # 0.02% of the frame at ~700 nits
+        many[40], many[80] = 800000, 200000       # 20% of it
+        fr = self.run_sim([few] * 24 + [many] * 24, '--budget', '0.01')
+        self.assertLess(fr[12]['level'], 0.5, 'a few bright pixels: compressed, the light comes down')
+        self.assertGreater(fr[36]['level'], 0.9, 'a large bright area: kept, the light stays up')
+
     def test_a_frame_below_the_curves_peak_floor(self):
         """The curve never reads a peak below ~92 nits (libplacebo's floor); the
         light needs the frame's own: 40 nits on a 100-nit display is 0.4."""

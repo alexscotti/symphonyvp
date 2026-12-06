@@ -371,6 +371,7 @@ static struct {
 	int on;
 	double wanted, applied, floor;	/* shares of full light */
 	double t, published, published_t;
+	double shown_at;		/* monotonic s of the last frame the curve was applied to */
 } light = { .wanted = 1, .applied = 1, .floor = 1, .published = -1 };
 
 static int la_active;		/* the look-ahead is making the curves now */
@@ -1052,7 +1053,10 @@ int main(int argc, char **argv)
 				}
 				while (la_pop(&la, &o, (unsigned int)o.lookahead, 0, &x, &pk, &avg)) {
 					struct vp_tm_curve tc;
-					if (light.on) {	/* the window ahead of this frame decides */
+					/* Only while frames are tone mapped (HDR): on SDR
+					 * nothing compensates, so nothing is asked for and
+					 * the controller gives the light back. */
+					if (light.on && mono - light.shown_at < 1.0) {	/* the window ahead decides */
 						double need = x.lvl;
 						for (unsigned int q = 0; q < la.count; q++)
 							need = fmax(need, la.w[(la.head + q) % LA_MAX].lvl);
@@ -1078,6 +1082,7 @@ int main(int argc, char **argv)
 			}
 			continue;
 		}
+		light.shown_at = mono;		/* a frame the curve is applied to */
 		int ahead = o.lookahead > 0 && mono - captured_at < 1.0;
 		if (ahead != la_active) {
 			la_active = ahead;

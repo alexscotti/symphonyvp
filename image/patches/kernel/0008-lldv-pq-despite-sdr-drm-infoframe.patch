@@ -1,0 +1,36 @@
+SymphonyVP: LLDV input is PQ even with a DRM infoframe that says SDR
+
+Patch 0002 labels an LLDV input PQ / BT.2020 when it carries no DRM
+infoframe (the Dune, 2026-12-04). The CoreELEC AM9, sending LLDV through an
+HDFury Vertex2, also sends a DRM infoframe with EOTF SDR (measured
+2026-12-06: vdin dv:1 LL:1, hdr state 1, eotf 0), so vdin took that branch
+and labelled the frames BT.709 SDR: the HDR10 path never saw them and the
+tone mapper got no frames. LLDV video is PQ whatever the infoframe says:
+with vp_lldv it is labelled PQ / BT.2020 there too, and the infoframe's
+mastering data (which does not describe the video) is not passed on.
+
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
+@@ -6445,6 +6445,22 @@
+ 				vf->signal_type = ((9 << 16) |
+ 					(vf->signal_type & (~0xFF0000)));
+ 				vf->signal_type = ((14 << 8) |
++					(vf->signal_type & (~0xFF00)));
++				vf->signal_type = ((9 << 0) |
++					(vf->signal_type & (~0xFF)));
++			} else if (vdin_vp_lldv(devp)) {
++				/* SymphonyVP: LLDV is PQ whatever a DRM
++				 * infoframe says: the AM9 (through an HDFury)
++				 * sends one with EOTF SDR (2026-12-06). Its
++				 * mastering data does not describe the video.
++				 */
++				vf_dp->present_flag = false;
++				vf_dp->content_light_level.present_flag = 0;
++				vf->signal_type |= (1 << 29);
++				vf->signal_type &= ~(1 << 25);
++				vf->signal_type = ((9 << 16) |
++					(vf->signal_type & (~0xFF0000)));
++				vf->signal_type = ((16 << 8) |
+ 					(vf->signal_type & (~0xFF00)));
+ 				vf->signal_type = ((9 << 0) |
+ 					(vf->signal_type & (~0xFF)));

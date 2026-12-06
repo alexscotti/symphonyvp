@@ -27,11 +27,15 @@ Pro-me3us's XDA thread,
 to the end of its instructions. SymphonyVP needs nothing else from that
 thread.
 
-SymphonyVP comes with a small guided tool, **SymphonyVP Setup**
-(`tools/vpsetup/`), that walks you through this unlock on Windows, macOS or
-Linux: it finds or downloads ADB, checks the Cube's model and firmware, and
-runs the unlock for you. You still need the `gazelle_unlock_v1.5.tar.gz` file
-from the XDA thread (the attachment at the bottom of its first post). See [`tools/vpsetup/README.md`](../tools/vpsetup/README.md).
+SymphonyVP comes with a small guided tool,
+[SymphonyVP Setup](../tools/vpsetup/README.md), that walks you through this
+unlock on Windows, macOS or Linux: it finds or downloads ADB, checks the
+Cube's model and firmware, and runs the unlock for you. Download
+`SymphonyVPSetup-windows.exe` or `SymphonyVPSetup-macos.zip` from the
+[latest release](https://github.com/alexscotti/symphonyvp/releases/latest).
+You still need the `gazelle_unlock_v1.5.tar.gz` file from the
+[XDA thread](https://xdaforums.com/t/unlock-magisk-twrp-firetv-3nd-gen-cube-gazelle-ps7718.4800530/)
+(the attachment at the bottom of its first post).
 If you would rather do the unlock by hand, follow the thread's instructions
 directly; the tool is only a convenience.
 

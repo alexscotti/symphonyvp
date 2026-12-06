@@ -1025,27 +1025,34 @@ int main(int argc, char **argv)
 			 * 2026-12-05, seen in wbcap pictures of the output). */
 			write_file("/sys/class/vdin/vdin0/attr",
 				   fp_eye_height(info.fmt, 2205) ? "color_depth 8" : "color_depth 0");
+			/* The output mode first, then capture: a mode's framebuffer comes
+			 * from the CMA pool vdin0's look-ahead buffers fill (~390 MB of
+			 * 432). Set after capture started, a 2160p framebuffer (33 MB)
+			 * could not be allocated after any trip through a smaller mode,
+			 * and the output stayed 1080p (2026-12-06: "no framebuffer for
+			 * 2160p24hz: Cannot allocate memory"). Capture is stopped here,
+			 * its buffers released. */
+			static char rx[2048];
+			int vact = 0, rate = 0;
+			if (read_file(RX_INFO, rx, sizeof(rx)) == 0) {
+				src_w = rx_field(rx, "Hactive");
+				if (strstr(rx, "YUV420"))
+					src_w *= 2;	/* the receiver counts 4:2:0 at half width */
+				vact = src_h = rx_field(rx, "Vactive");
+				rate = rx_field(rx, "Frame Rate");
+			}
+			int eye = fp_eye_height(info.fmt, vact);
+			pic_h = eye ? eye : src_h;
+			if (eye)
+				logf_("vpin: 3D: frame packed input, %d lines an eye", eye);
+			int force = set_3d(eye, rate, match);
+			if (match)
+				match_output(eye ? eye : vact, rate, force);
 			if (ioctl(fd, TVIN_IOC_START_DEC, &parm) < 0) {
 				logf_("vpin: TVIN_IOC_START_DEC: %s", strerror(errno));
 			} else {
 				started = 1;
 				describe("capturing", &info);
-				static char rx[2048];
-				int vact = 0, rate = 0;
-				if (read_file(RX_INFO, rx, sizeof(rx)) == 0) {
-					src_w = rx_field(rx, "Hactive");
-					if (strstr(rx, "YUV420"))
-						src_w *= 2;	/* the receiver counts 4:2:0 at half width */
-					vact = src_h = rx_field(rx, "Vactive");
-					rate = rx_field(rx, "Frame Rate");
-				}
-				int eye = fp_eye_height(info.fmt, vact);
-				pic_h = eye ? eye : src_h;
-				if (eye)
-					logf_("vpin: 3D: frame packed input, %d lines an eye", eye);
-				int force = set_3d(eye, rate, match);
-				if (match)
-					match_output(eye ? eye : vact, rate, force);
 				apply_geometry(1);	/* the input or output may have a new size */
 			}
 		} else if (!started && changed) {

@@ -201,6 +201,7 @@ static struct {
 	u32 pw[4];			/* its window */
 	unsigned int since;		/* frames since the last probe */
 	unsigned int verify;		/* rotates the checks */
+	unsigned int mismatch;		/* frames the hardware counted another window */
 } lb;
 
 /* All counts of the window above the black bins are noise: a black band. */
@@ -353,9 +354,33 @@ static void probe_result(bool black)
 }
 
 /* Per frame: true when this frame's histogram is the picture's (publish it). */
-static bool measure_window(const int *hist, u32 pixels)
+/* Why the last frame was or was not published (window_state, window_why):
+ * read-only diagnostics, measured 2026-12-06 when publishing stopped after
+ * an SDR clip. */
+enum { W_WHOLE, W_MANUAL, W_NEW_CROP, W_NOT_FRESH, W_LEARN_NOT_WHOLE, W_LEARNED, W_FRAME_GREW,
+       W_PROBE_WAIT, W_PROBE_DONE, W_NOT_WANTED, W_RELEARN, W_PUBLISHED, W_N };
+#define RELEARN_AFTER 48		/* frames the hardware counts another window: ~2 s at 24 Hz */
+static const char *const w_names[W_N] = { "whole", "manual", "new_crop", "not_fresh", "learn_not_whole",
+	"learned", "frame_grew", "probe_wait", "probe_done", "not_wanted", "relearn", "published" };
+static unsigned long w_count[W_N];
+static char window_state[200] = "";
+module_param_string(window_state, window_state, sizeof(window_state), 0444);
+MODULE_PARM_DESC(window_state, "the last frame: why, hardware window (fresh), wanted window, learned frame");
+
+static int window_why_get(char *buf, const struct kernel_param *kp)
 {
-	u32 cur[4], want[4];
+	int n = 0, i;
+
+	for (i = 0; i < W_N; i++)
+		n += scnprintf(buf + n, PAGE_SIZE - n, "%s%s %lu", i ? ", " : "", w_names[i], w_count[i]);
+	return n + scnprintf(buf + n, PAGE_SIZE - n, "\n");
+}
+static const struct kernel_param_ops window_why_ops = { .get = window_why_get };
+module_param_cb(window_why, &window_why_ops, NULL, 0444);
+MODULE_PARM_DESC(window_why, "frames by why they were or were not published, since load");
+
+static bool measure_window_do(const int *hist, u32 pixels, u32 *cur, u32 *want, int *why)
+{
 	bool fresh = vp_hdr_hist_window_get(cur);
 	unsigned int m = READ_ONCE(window_mode);
 
@@ -365,6 +390,7 @@ static bool measure_window(const int *hist, u32 pixels)
 		scnprintf(picture, sizeof(picture), "whole frame");
 		bars[0] = 0;
 		scnprintf(bars_state, sizeof(bars_state), "off");
+		*why = W_WHOLE;
 		return true;
 	}
 	if (m == 3) {
@@ -376,6 +402,7 @@ static bool measure_window(const int *hist, u32 pixels)
 		} else {
 			vp_hdr_hist_window_set(0, 0, 0, 0, 0);
 		}
+		*why = fresh ? W_MANUAL : W_NOT_FRESH;
 		return fresh;
 	}
 	if (strncmp(crop, crop_seen, sizeof(crop_seen))) {	/* a new crop: learn again */
@@ -389,38 +416,62 @@ static bool measure_window(const int *hist, u32 pixels)
 		flip = t > b;
 		lb.w = 0;
 		vp_hdr_hist_window_set(0, 0, 0, 0, 0);
+		*why = W_NEW_CROP;
 		return false;
 	}
-	if (!fresh)
+	if (!fresh) {
+		*why = W_NOT_FRESH;
 		return false;			/* the window is changing */
+	}
 	if (lb.w == 0) {			/* learn the frame from a whole-frame count */
 		vp_hdr_hist_window_set(0, 0, 0, 0, 0);
-		if (cur[0] != 0 || cur[2] != 0)
+		if (cur[0] != 0 || cur[2] != 0) {
+			*why = W_LEARN_NOT_WHOLE;
 			return false;
+		}
 		lb.w = cur[1] + 1;		/* the part shown (the crop is already off) */
 		lb.h = cur[3] + 1;
 		lb.fw = lb.w + crop_l + crop_r;
 		lb.fh = lb.h + crop_t + crop_b;
 		bars_reset();
+		*why = W_LEARNED;
 		return true;
 	}
 	if (cur[1] >= lb.w || cur[3] >= lb.h) {	/* the frame grew: a new signal */
 		lb.w = 0;
+		*why = W_FRAME_GREW;
 		return false;
 	}
 	if (lb.probe != P_NONE) {
-		if (memcmp(cur, lb.pw, sizeof(cur)))
+		if (memcmp(cur, lb.pw, 4 * sizeof(u32))) {
+			*why = W_PROBE_WAIT;
 			return false;		/* not counted with the probe yet */
+		}
 		probe_result(band_black(hist, pixels));
 		picture_window(want);
 		vp_hdr_hist_window_set(1, want[0], want[1], want[2], want[3]);
+		*why = W_PROBE_DONE;
 		return false;			/* a probe's count is not the picture */
 	}
 	picture_window(want);
-	if (memcmp(cur, want, sizeof(cur))) {
+	if (memcmp(cur, want, 4 * sizeof(u32))) {
+		/* The hardware keeps counting another window than the one asked
+		 * for: the frame it measures changed size under us (the output went
+		 * to a smaller mode: its window stops at that mode's last line;
+		 * 2026-12-06 "hw 0 3839 280 1079; want 0 3839 280 1879" for good).
+		 * Learn the frame again rather than wait for it for ever. */
+		if (++lb.mismatch >= RELEARN_AFTER) {
+			lb.mismatch = 0;
+			lb.w = 0;
+			vp_hdr_hist_window_set(0, 0, 0, 0, 0);
+			*why = W_RELEARN;
+			return false;
+		}
 		vp_hdr_hist_window_set(1, want[0], want[1], want[2], want[3]);
+		*why = W_NOT_WANTED;
 		return false;
 	}
+	lb.mismatch = 0;
 	scnprintf(picture, sizeof(picture), "%u %u %u %u", cur[0] + crop_l, cur[1] + crop_l,
 		  cur[2] + crop_t, cur[3] + crop_t);
 	{
@@ -444,7 +495,24 @@ static bool measure_window(const int *hist, u32 pixels)
 			vp_hdr_hist_window_set(1, lb.pw[0], lb.pw[1], lb.pw[2], lb.pw[3]);
 		}
 	}
+	*why = W_PUBLISHED;
 	return true;
+}
+
+static bool measure_window(const int *hist, u32 pixels)
+{
+	u32 cur[4] = { 0 }, want[4] = { 0 };
+	int why = W_PUBLISHED;
+	bool fresh_now;
+	bool ok = measure_window_do(hist, pixels, cur, want, &why);
+
+	fresh_now = why != W_NOT_FRESH;
+	w_count[why]++;
+	scnprintf(window_state, sizeof(window_state),
+		  "%s; hw %u %u %u %u%s; want %u %u %u %u; learned %ux%u (frame %ux%u); probe %d; mode %u",
+		  w_names[why], cur[0], cur[1], cur[2], cur[3], fresh_now ? "" : " (not fresh)",
+		  want[0], want[1], want[2], want[3], lb.w, lb.h, lb.fw, lb.fh, lb.probe, READ_ONCE(window_mode));
+	return ok;
 }
 
 static struct aml_tmo_reg_sw *tmo;

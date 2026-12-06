@@ -1,0 +1,64 @@
+name: vpsetup binaries
+
+# Build the SymphonyVP Setup wizard (tools/vpsetup) into click-to-run
+# binaries for Windows and macOS. PyInstaller cannot cross-compile, so each
+# OS is built on its own runner.
+#
+# - On a published GitHub release: the binaries are attached to that release.
+# - On manual run (workflow_dispatch): the binaries are left as workflow
+#   artifacts you can download from the run.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: SymphonyVPSetup-windows.exe
+          - os: macos-latest
+            asset: SymphonyVPSetup-macos.zip
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools/vpsetup
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: pip install pyinstaller
+
+      - name: Build
+        run: |
+          pyinstaller --onefile --windowed --name SymphonyVPSetup vpsetup.py
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            mv "dist/SymphonyVPSetup.exe" "${{ matrix.asset }}"
+          else
+            ( cd dist && zip -r "../${{ matrix.asset }}" "SymphonyVPSetup.app" )
+          fi
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: tools/vpsetup/${{ matrix.asset }}
+          if-no-files-found: error
+
+      - name: Attach to release
+        if: github.event_name == 'release'
+        run: gh release upload "${{ github.event.release.tag_name }}" "${{ matrix.asset }}" --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -19,7 +19,20 @@ first post of the XDA thread (an XDA account is required):
 
 ## Running it
 
-From source (needs Python 3 with Tkinter, which ships with the standard
+The easiest way is to download a prebuilt binary from the SymphonyVP
+[releases page](https://github.com/alexscotti/symphonyvp/releases):
+`SymphonyVPSetup-windows.exe` or `SymphonyVPSetup-macos.zip`. These are built
+automatically for each release.
+
+The binaries are not code-signed, so the operating system shows a warning the
+first time you open one:
+
+- **Windows:** SmartScreen says "Windows protected your PC". Click "More
+  info", then "Run anyway".
+- **macOS:** Gatekeeper says the app "cannot be opened". Right-click (or
+  Control-click) the app, choose "Open", then "Open" again.
+
+Or run from source (needs Python 3 with Tkinter, which ships with the standard
 python.org and most system Python builds):
 
     python3 vpsetup.py

@@ -1,0 +1,41 @@
+# SymphonyVP Setup
+
+A small guided (Tkinter) tool that prepares a **Fire TV Cube, 3rd generation
+(gazelle)** for booting from a SymphonyVP USB stick. It walks through the
+Pro-me3us bootloader unlock from the XDA thread so you do not have to run the
+ADB steps by hand:
+
+1. First boot of a new Cube without a network (so it cannot update itself).
+2. Finding or downloading ADB (Android platform-tools).
+3. Connecting to the Cube over the network and checking its model and
+   firmware version.
+4. Pushing and running the unlock package (`gazl_ghostlock` + `gazl_unlock.sh`).
+5. Guiding the post-unlock Fire OS device setup.
+
+The unlock itself is Pro-me3us's work, not ours. You still need to download
+`gazelle_unlock_v1.5.tar.gz` yourself from the attachment at the bottom of the
+first post of the XDA thread (an XDA account is required):
+<https://xdaforums.com/t/unlock-magisk-twrp-firetv-3nd-gen-cube-gazelle-ps7718.4800530/>
+
+## Running it
+
+From source (needs Python 3 with Tkinter, which ships with the standard
+python.org and most system Python builds):
+
+    python3 vpsetup.py
+
+## Building a standalone app
+
+Install PyInstaller (`pip install pyinstaller`), then:
+
+- Windows: run `build.bat` (produces `dist\SymphonyVP Setup.exe`)
+- macOS / Linux: run `./build.sh` (produces `dist/SymphonyVP Setup`)
+
+## Notes
+
+- The unlock works only up to a certain Fire OS version (the XDA thread's
+  title gives the maximum build). The tool checks this and refuses to run on a
+  device that is not a gazelle Cube or whose firmware is too new.
+- The unlock factory-resets the Cube. OTA updates are disabled by the unlock.
+- It does not change anything on the Cube's internal storage beyond the
+  unlock: remove the USB stick and the Cube starts Fire OS as before.

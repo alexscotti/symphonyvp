@@ -27,6 +27,15 @@ Pro-me3us's XDA thread,
 to the end of its instructions. SymphonyVP needs nothing else from that
 thread.
 
+SymphonyVP comes with a small guided tool, **SymphonyVP Setup**
+(`tools/vpsetup/`), that walks you through this unlock on Windows, macOS or
+Linux: it finds or downloads ADB, checks the Cube's model and firmware, and
+runs the unlock for you. You still need the `gazelle_unlock_v1.5.tar.gz` file
+from the XDA thread (the attachment at the bottom of its first post, which
+needs an XDA account). See [`tools/vpsetup/README.md`](../tools/vpsetup/README.md).
+If you would rather do the unlock by hand, follow the thread's instructions
+directly; the tool is only a convenience.
+
 Before you start, read the thread's first post:
 
 - The unlock works only up to a certain Fire OS version (the thread's title

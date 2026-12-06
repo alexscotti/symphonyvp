@@ -390,11 +390,14 @@ struct engine {
 
 struct step {
 	double peak_pq, avg_pq, active, src_peak;
+	double omax;		/* the curve's output at the frame's peak, share of white */
 	int cut;
 };
 
 static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
 		       double src_peak, double avg_pq, uint32_t frame, struct vp_tm_curve *c);
+static double curve_out(const struct opts *o, const struct pl_tone_map_function *fn,
+			double src_peak, double avg_pq, double nits);
 
 /* One frame through the engine: measure, smooth, the curve in `c`. 0 when the
  * frame is empty (nothing to measure). The live loop and --replay share it. */
@@ -419,14 +422,16 @@ static int engine_frame(struct engine *e, const struct opts *o,
 		r->cut = mix >= 1;
 	}
 	r->src_peak = o->fixed_peak > 0 ? o->fixed_peak : pq_to_nits(e->s_peak);
-	if (fn)				/* NULL: measure and smooth only (look-ahead) */
+	if (fn) {			/* NULL: measure and smooth only (look-ahead) */
 		make_curve(o, fn, out_scale, r->src_peak, e->s_avg, f->frame, c);
+		r->omax = curve_out(o, fn, r->src_peak, e->s_avg, pq_to_nits(r->peak_pq));
+	}
 	return 1;
 }
 
 /* The curve for a source peak (nits) and average (PQ). */
-static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
-		       double src_peak, double avg_pq, uint32_t frame, struct vp_tm_curve *c)
+static void curve_params(const struct opts *o, const struct pl_tone_map_function *fn,
+			 double src_peak, double avg_pq, struct pl_tone_map_params *out)
 {
 	struct pl_tone_map_params p = {
 		.function = fn,
@@ -441,6 +446,26 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
 		.output_max = o->display_peak,
 	};
 	pl_tone_map_params_infer(&p);
+	*out = p;
+}
+
+/* The curve's output for `nits` of input (after Brightness), as a share of
+ * display white: a frame's brightest output is this at its peak (light
+ * modulation: the light can come down to it, plan R-L). */
+static double curve_out(const struct opts *o, const struct pl_tone_map_function *fn,
+			double src_peak, double avg_pq, double nits)
+{
+	struct pl_tone_map_params p;
+	curve_params(o, fn, src_peak, avg_pq, &p);
+	double y = pl_tone_map_sample((float)fmin(nits * pow(2, o->brightness_ev), 10000), &p);
+	return fmin(1, fmax(0, y / o->display_peak));
+}
+
+static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
+		       double src_peak, double avg_pq, uint32_t frame, struct vp_tm_curve *c)
+{
+	struct pl_tone_map_params p;
+	curve_params(o, fn, src_peak, avg_pq, &p);
 
 	/* Brightness: the input scaled by 2^EV before the curve (clipped at its
 	 * peak by the curve itself). */
@@ -574,8 +599,8 @@ static void frame_json(FILE *j, uint32_t frame, double t, const struct step *r,
 		       const struct engine *e, const struct vp_tm_frame *f)
 {
 	fprintf(j, "{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
-		"\"act\":%.3f,\"cut\":%d", frame, t, pq_to_nits(r->peak_pq), pq_to_nits(r->avg_pq),
-		pq_to_nits(e->s_peak), r->src_peak, r->active, r->cut);
+		"\"act\":%.3f,\"cut\":%d,\"omax\":%.4f", frame, t, pq_to_nits(r->peak_pq), pq_to_nits(r->avg_pq),
+		pq_to_nits(e->s_peak), r->src_peak, r->active, r->cut, r->omax);
 	if (f) {
 		fprintf(j, ",\"k\":%u,\"s\":%u,\"h\":[", f->kind, f->seq);
 		for (int i = 0; i < VP_TM_BINS; i++)
@@ -615,8 +640,9 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 		struct vp_tm_curve c;
 		make_curve(o, fn, out_scale, pk, avg, x.f.frame, &c);
 		printf("{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
-		       "\"act\":%.3f,\"cut\":%d}\n", x.f.frame, x.f.time_ns / 1e9, pq_to_nits(x.st.peak_pq),
-		       pq_to_nits(x.st.avg_pq), pk, pk, x.st.active, x.st.cut);
+		       "\"act\":%.3f,\"cut\":%d,\"omax\":%.4f}\n", x.f.frame, x.f.time_ns / 1e9,
+		       pq_to_nits(x.st.peak_pq), pq_to_nits(x.st.avg_pq), pk, pk, x.st.active, x.st.cut,
+		       curve_out(o, fn, pk, avg, pq_to_nits(x.st.peak_pq)));
 		(*frames)++;
 	}
 }

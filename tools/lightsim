@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""lightsim - what light modulation would do on a recording (no projector).
+
+  tools/lightsim [options] <recording.jsonl[.gz]> ...
+
+Each recording (the Recorder page's download) goes through vpd's replay (the
+curve and each frame's brightest output, `omax`), with the settings it was
+recorded with unless overridden, and then through the two level choosers in
+src/vpapi/light.py (oracle: whole scenes known; online: the look-ahead window
+only). Prints, per recording and in total: the mean light level, the black
+gained in stops, how often the level changes.
+
+vpd runs in Docker (linux/arm64) from src/vpd/out (src/vpd/build).
+
+  --display-peak N   the display's peak at full light (default: the recording's)
+  --window N         the online chooser's look-ahead, frames (default 10)
+  --headroom X       a frame needs omax * X (default 1.05)
+  --device-floor X   the device's lowest level, share of full light (default 0)
+  --steps N          the device sets N even steps from its floor to 1 (default: any level)
+  --hysteresis X     fall only when lower by more than X (default 0.1)
+  --min-hold S       hold a level at least S seconds before falling (default 2)
+  --frames FILE      write each frame (t, omax, cut, both levels) as JSON lines
+"""
+import argparse
+import gzip
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(REPO, 'src', 'vpapi'))
+import light  # noqa: E402
+
+VPD_OUT = os.path.join(REPO, 'src', 'vpd', 'out')
+
+
+def read_lines(path):
+    with open(path, 'rb') as f:
+        data = f.read()
+    if data[:2] == b'\x1f\x8b':
+        data = gzip.decompress(data)
+    lines = data.decode('utf-8', 'replace').splitlines()
+    # A recording made with the look-ahead holds frames measured when captured
+    # ("k": 1) and when shown ("k": 0): replay the captured ones.
+    if any('"k":1' in l.replace(' ', '') for l in lines):
+        lines = [l for l in lines if '"k":1' in l.replace(' ', '') or '"settings"' in l]
+    return lines
+
+
+def replay(lines, overrides):
+    settings = {}
+    for l in lines:
+        if '"settings"' in l:
+            settings = json.loads(l)['settings']
+            break
+    settings.update(overrides)
+    settings['lookahead'] = 0              # each frame's own curve: the choosers do the looking ahead
+    with tempfile.TemporaryDirectory() as d:
+        shutil.copy(os.path.join(VPD_OUT, 'bin', 'vpd'), d)
+        shutil.copytree(os.path.join(VPD_OUT, 'lib'), os.path.join(d, 'lib'))
+        with open(os.path.join(d, 'rec.jsonl'), 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        with open(os.path.join(d, 'e.conf'), 'w') as f:
+            f.write(''.join(f'{k}={v}\n' for k, v in settings.items()))
+        r = subprocess.run(['docker', 'run', '--rm', '--platform', 'linux/arm64', '-v', f'{d}:/w', '-w', '/w',
+                            'debian:bookworm-slim', 'sh', '-c',
+                            'LD_LIBRARY_PATH=/w/lib ./vpd --replay rec.jsonl --config e.conf'],
+                           capture_output=True, text=True, timeout=1800)
+    if r.returncode:
+        sys.exit(f'lightsim: vpd: {r.stderr.strip()}')
+    frames, used = [], settings
+    for l in r.stdout.splitlines():
+        d = json.loads(l)
+        if 'settings' in d:
+            used = d['settings']
+        elif 'omax' in d:
+            frames.append({'t': d['t'], 'omax': d['omax'], 'cut': d.get('cut', 0), 'pk': d.get('pk')})
+    return frames, used
+
+
+def show(name, s):
+    print(f"{name}: {s['seconds']:.0f} s, mean level {s['mean_level']:.2f}, black {s['black_gain_stops']:.2f} "
+          f"stops deeper, {100 * s['share_at_half_or_less']:.0f}% of the time at half light or less, "
+          f"{s['changes_per_hour']:.0f} changes/hour ({s['rises']} up, {s['falls']} down, "
+          f"{s['changes_inside_scenes']} inside scenes), clipped {s['clipped_seconds']} s")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('recordings', nargs='+')
+    ap.add_argument('--display-peak', type=float)
+    ap.add_argument('--window', type=int, default=10)
+    ap.add_argument('--headroom', type=float, default=1.05)
+    ap.add_argument('--device-floor', type=float, default=0.0)
+    ap.add_argument('--steps', type=int)
+    ap.add_argument('--hysteresis', type=float, default=0.1)
+    ap.add_argument('--min-hold', type=float, default=2.0)
+    ap.add_argument('--frames')
+    a = ap.parse_args()
+    if not os.path.exists(os.path.join(VPD_OUT, 'bin', 'vpd')):
+        sys.exit('lightsim: build vpd first (src/vpd/build)')
+    overrides = {'display_peak': a.display_peak} if a.display_peak else {}
+    every = {'oracle': ([], []), 'online': ([], [])}
+    out = open(a.frames, 'w') if a.frames else None
+    for path in a.recordings:
+        frames, used = replay(read_lines(path), overrides)
+        if not frames:
+            print(f'{path}: no frames')
+            continue
+        floor = light.floor_for(used['display_peak'], a.device_floor)
+        steps = ([floor + (1 - floor) * i / (a.steps - 1) for i in range(a.steps)] if a.steps and a.steps > 1
+                 else None)
+        lv = {'oracle': light.oracle(frames, floor, a.headroom, steps),
+              'online': light.online(frames, floor, a.window, a.headroom, steps, a.hysteresis, a.min_hold)}
+        print(f"{os.path.basename(path)} (display peak {used['display_peak']:g} nits, curve {used['curve']}, "
+              f"floor {floor:.2f}):")
+        for k in ('oracle', 'online'):
+            show(f'  {k:6}', light.stats(frames, lv[k]))
+            every[k][0].extend(frames)
+            every[k][1].extend(lv[k])
+        if out:
+            for f, o, n in zip(frames, lv['oracle'], lv['online']):
+                out.write(json.dumps(dict(f, file=os.path.basename(path), oracle=o, online=n)) + '\n')
+    if len(a.recordings) > 1 and every['online'][0]:
+        print('all:')
+        for k in ('oracle', 'online'):
+            show(f'  {k:6}', light.stats(*every[k]))
+    if out:
+        out.close()
+
+
+if __name__ == '__main__':
+    main()

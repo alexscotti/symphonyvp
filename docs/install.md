@@ -92,8 +92,9 @@ Work through these once, in this order.
    Bluetooth (next section).
 4. **Look-ahead** (System > Processing). Off by default. With it on, the box
    sees scene changes before it shows them, which keeps bright scenes from
-   pumping, but the picture is delayed: the Dashboard shows by how long. Set
-   your AV receiver's audio delay (lip sync) to the same time.
+   pumping, but the picture is delayed by the time you choose (50 to 150 ms,
+   the same at every frame rate). Set your AV receiver's audio delay (lip
+   sync) to that time once.
 5. **Back up your settings** (System > Settings backup > Download settings) once you
    are happy with them.
 

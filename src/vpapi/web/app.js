@@ -301,7 +301,7 @@ function renderLive() {
   const g = { '2.2': 'gamma 2.2', '2.4': 'gamma 2.4', bt1886: 'BT.1886' }[activeProfile()?.display_gamma];
   const la = s.lookahead || {};
   kv($('#output-info'), [['Mode', o.mode], ['Format', o.colour_format ? `${o.colour_format}, ${o.depth}-bit` : null],
-    ['Look-ahead', la.frames ? `${la.frames} frames: the picture is ${la.ms} ms late (delay the sound by this)` +
+    ['Look-ahead', la.frames ? `the picture is ${la.ms} ms late (${la.frames} frames at this rate; delay the sound by this)` +
       (s.engine?.lookahead_active ? '' : '; not yet in use (frames are not measured at capture)') : 'off'],
     ['Signal', o.signal], ['For a display set to', g ? `${g}, ${activeProfile().display_peak} nits` : null]]);
   $('#no-signal').hidden = i.present;

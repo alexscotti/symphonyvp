@@ -101,13 +101,24 @@ PROCESSING: `processing`, `on` (the default: the box tone maps) or `bypass`
 (the picture passed on as it arrives: the kernel's stock HDR handling, so HDR
 stays HDR on a display that takes it, and on an SDR display the chip's own
 conversion). `GET /api/status` reports `processing` (in effect: `bypass`
-during a Compare too), `setting` and `compare_s`. Also in PROCESSING: `lookahead`
-(0, the default, 2, 4, 6, 8 or 10 frames): each frame is shown that many
-frames after it arrives, measured when it arrives, and given a curve made
-knowing the frames that follow (it rises before a highlight is shown, holds
-through it, and changes on the exact frame of a scene cut); `GET /api/status`
-reports `lookahead` (`frames`, `ms`: the picture's extra delay, for the
-AVR's lip sync) and `engine.lookahead_active`. `osd_timeout` (5, 10, 20 or 30
+during a Compare too), `setting` and `compare_s`. Also in PROCESSING: `lookahead_ms`
+(0, the default, 50, 100 or 150): each frame is shown about that long after
+it arrives, measured when it arrives, and given a curve made knowing the
+frames that follow (it rises before a highlight is shown, holds through it,
+and changes on the exact frame of a scene cut). The box holds the whole
+frames nearest that time at the input's frame rate (at most 10; 150 ms is 4
+frames at 24 Hz, 9 at 60 Hz), so the delay is about the same at every rate
+and one AVR lip sync setting fits. `GET /api/status` reports `lookahead`
+(`frames` held now, `ms`: the picture's extra delay at this rate, for the
+AVR's lip sync) and `engine.lookahead_active`.
+
+A box whose extension layer switches on the build option `lookahead_frames`
+(a line in `/storage/.symphony/features`) also offers `lookahead_unit`
+(`time`, the default, or `frames`) and, with `frames`, `lookahead` (0, 2, 4,
+6, 8 or 10 frames, whatever the rate: the delay then changes with the frame
+rate, for a controller that sets the AVR's delay for each film from
+`lookahead.ms`). Without the option those two keys are not in the schema and
+are refused. `osd_timeout` (5, 10, 20 or 30
 s): the on-screen menu closes after this long with no key.
 
 SCREEN fits the picture to the screen from its aspect ratio. `screen_mode`:

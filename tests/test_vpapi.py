@@ -104,6 +104,41 @@ class StoreTest(unittest.TestCase):
         with open(path) as f:
             self.assertEqual(f.read().strip(), '0')
 
+    def test_lookahead_as_a_time_follows_the_frame_rate(self):
+        tm = os.path.join(self.tmp.name, 'tonemap')
+        os.makedirs(tm)
+        hold = os.path.join(tm, 'lookahead')
+        with open(hold, 'w') as f:
+            f.write('0\n')
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
+        s.change(lambda d: d['processor'].update(lookahead_ms=150))
+        held = lambda: (open(hold).read().strip(), engine(self.run)['lookahead'])
+        self.assertEqual(held(), ('4', '4'), 'no input seen yet: 24 Hz assumed')
+        for rate, frames in ((59.94, '9'), (50, '8'), (30, '5'), (23.976, '4')):
+            s.follow_rate(rate)
+            self.assertEqual(held(), (frames, frames), rate)
+            self.assertLessEqual(abs(int(frames) * 1000 / rate - 150), 17, 'about the same time at every rate')
+        s.follow_rate(None)
+        self.assertEqual(held(), ('4', '4'), 'no signal: the last rate kept')
+        s.change(lambda d: d['processor'].update(lookahead_ms=0))
+        self.assertEqual(held(), ('0', '0'))
+
+    def test_lookahead_in_frames_only_with_the_build_option(self):
+        p = {'lookahead_unit': 'frames', 'lookahead': 10, 'lookahead_ms': 50}
+        self.assertEqual(vpapi.lookahead_frames_of(p, 60, {'lookahead_frames'}), 10, 'frames, whatever the rate')
+        self.assertEqual(vpapi.lookahead_frames_of(p, 60, set()), 3, 'without the option: the time')
+        public = [e['key'] for e in vpapi.served_processor_schema(set())]
+        self.assertNotIn('lookahead', public)
+        self.assertNotIn('lookahead_unit', public)
+        self.assertNotIn('when', next(e for e in vpapi.served_processor_schema(set()) if e['key'] == 'lookahead_ms'))
+        full = [e['key'] for e in vpapi.served_processor_schema({'lookahead_frames'})]
+        self.assertTrue({'lookahead', 'lookahead_unit', 'lookahead_ms'} <= set(full))
+        f = os.path.join(self.tmp.name, 'features')
+        with open(f, 'w') as fh:
+            fh.write('# build options\nlookahead_frames\n')
+        self.assertEqual(vpapi.read_features(f), {'lookahead_frames'})
+        self.assertEqual(vpapi.read_features(f + '.none'), set())
+
     def test_kernel_without_the_parameter_is_tolerated(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=os.path.join(self.tmp.name, 'none'))
         s.change(lambda d: d['profiles'][0].update(output_mode='sdr709'))
@@ -198,6 +233,11 @@ class ApiTest(unittest.TestCase):
         self.call('POST', '/api/undo', {})
         self.assertEqual(engine(self.run)['display_peak'], '200')
         self.assertEqual(self.call('POST', '/api/undo', {})[0], 400)
+        if 'lookahead_frames' not in vpapi.FEATURES:
+            self.assertEqual(self.call('PATCH', '/api/processor', {'lookahead': 10})[0], 400,
+                             'frames only with the build option')
+        self.assertEqual(self.call('PATCH', '/api/processor', {'lookahead_ms': 100})[0], 200)
+        self.assertEqual(self.call('PATCH', '/api/processor', {'lookahead_ms': 120})[0], 400)
 
     def test_profiles_lifecycle(self):
         first = self.call('GET', '/api/settings')[1]['profiles'][0]['id']

@@ -39,6 +39,11 @@ from http.server import BaseHTTPRequestHandler
 
 API_VERSION = 1
 SCHEMA_VERSION = 1
+# Look-ahead: the box holds at most LOOKAHEAD_MAX_FRAMES (vdin0's buffers, kernel
+# patch 0005), so a time is at most what that holds at 60 Hz.
+LOOKAHEAD_MAX_FRAMES = 10
+LOOKAHEAD_MS = (0, 50, 100, 150)
+LOOKAHEAD_RATE = 24                    # the rate assumed before any input is seen
 
 # ---- the settings model ------------------------------------------------------
 # Only what the engine does today. Each entry: key, type, label, group,
@@ -107,12 +112,23 @@ PROCESSOR_SCHEMA = [
              'arrives (HDR stays HDR on a display that takes it; on an SDR display the '
              "chip's own conversion). Compare (Dashboard, API: /api/compare) bypasses for "
              '30 s and comes back by itself.'},
+    {'key': 'lookahead_unit', 'group': 'PROCESSING', 'label': 'Look-ahead In', 'type': 'choice',
+     'choices': [['time', 'Time'], ['frames', 'Frames']], 'default': 'time',
+     'help': 'Time: the same delay at every frame rate, so one lip sync setting on the AVR fits '
+             'every film. Frames: the same number of frames at every rate, so the delay changes '
+             'with the frame rate (for a controller that sets the AVR for each film).'},
+    {'key': 'lookahead_ms', 'group': 'PROCESSING', 'label': 'Look-ahead', 'type': 'choice',
+     'unit': 'ms', 'choices': [[n, f'{n} ms' if n else 'Off'] for n in LOOKAHEAD_MS],
+     'default': 0, 'when': {'lookahead_unit': 'time'},
+     'help': 'How far ahead the box looks: each frame is shown this long after it arrives, so '
+             'the curve for it is made knowing the frames that follow. The picture is delayed by '
+             "this, at every frame rate: set your AVR's audio delay (lip sync) to the same."},
     {'key': 'lookahead', 'group': 'PROCESSING', 'label': 'Look-ahead', 'type': 'choice',
      'unit': 'frames', 'choices': [[n, f'{n} frames' if n else 'Off'] for n in (0, 2, 4, 6, 8, 10)],
-     'default': 0,
+     'default': 0, 'when': {'lookahead_unit': 'frames'},
      'help': 'Frames held between the input and the output, so the curve for each frame is made '
-             'knowing the frames that follow. Delays the picture by that many frames: delay the '
-             "sound by the same (the AVR's lip sync; the Dashboard shows the time)."},
+             'knowing the frames that follow. Delays the picture by that many frames, a time that '
+             'depends on the frame rate (the Dashboard shows it).'},
     {'key': 'osd_timeout', 'group': 'PROCESSING', 'label': 'Menu Timeout', 'type': 'choice',
      'unit': 's', 'choices': [[5, '5 s'], [10, '10 s'], [20, '20 s'], [30, '30 s']], 'default': 10,
      'help': "The on-screen menu (the Cube remote's Menu key) closes itself after this long "
@@ -177,6 +193,48 @@ PROCESSOR_SCHEMA = [
 ]
 KNEE = {'low': 0.2, 'medium': 0.4, 'high': 0.7}
 COMPARE_S = 30
+# Build options an extension layer switches on, one name a line (the layer is
+# kept with its slot across updates):
+#   lookahead_frames   Look-ahead can also be set as a frame count
+FEATURES_FILE = '/storage/.symphony/features'
+FRAME_KEYS = ('lookahead_unit', 'lookahead')   # the settings lookahead_frames adds
+
+
+def read_features(path=FEATURES_FILE):
+    try:
+        with open(path) as f:
+            return {line.split('#', 1)[0].strip() for line in f} - {''}
+    except OSError:
+        return set()
+
+
+FEATURES = read_features()
+
+
+def lookahead_frames_of(proc, rate, features=None):
+    """The frames the hold keeps for these processor settings at this input rate."""
+    features = FEATURES if features is None else features
+    if 'lookahead_frames' in features and proc.get('lookahead_unit') == 'frames':
+        return int(proc.get('lookahead', 0))
+    ms = proc.get('lookahead_ms', 0)
+    if not ms:
+        return 0
+    return max(1, min(LOOKAHEAD_MAX_FRAMES, int(ms * (rate or LOOKAHEAD_RATE) / 1000 + 0.5)))
+
+
+def served_processor_schema(features=None):
+    """The processor settings this box offers: without lookahead_frames, Look-ahead is a time only."""
+    features = FEATURES if features is None else features
+    if 'lookahead_frames' in features:
+        return PROCESSOR_SCHEMA
+    out = []
+    for e in PROCESSOR_SCHEMA:
+        if e['key'] in FRAME_KEYS:
+            continue
+        if e['key'] == 'lookahead_ms':
+            e = {k: v for k, v in e.items() if k != 'when'}
+        out.append(e)
+    return out
 # aml_media's scaler filters: (horz_scaler_filter_8tap, vert_scaler_filter);
 # 255: the kernel's own choice. 8-tap horizontal: 0 bicubic, 1-3 Lanczos
 # a=2/3/4, 4 Mitchell-Netravali, 5 B-spline, 6 bilinear. Vertical: 0
@@ -242,6 +300,7 @@ class Store:
         self.lock = threading.RLock()
         self.undo = []
         self.on_change = None            # called after every saved change (the input EDID)
+        self.rate = None                 # the input's frame rate, last seen (look-ahead in time)
         self.data = self._load()
         if not os.path.exists(self.path):
             self.save()                  # a new store keeps its store_id from the start
@@ -330,7 +389,7 @@ class Store:
                  f"smoothing={p['smoothing']}", f"scene_low={low}", f"scene_high={high}",
                  f"fixed_peak={p['fixed_source_peak'] if p['mode'] == 'fixed' else 0}",
                  f"gamma={p['display_gamma']}",
-                 f"lookahead={self.data['processor'].get('lookahead', 0)}"]
+                 f"lookahead={self.lookahead_frames()}"]
         os.makedirs(self.run_dir, exist_ok=True)
         path = os.path.join(self.run_dir, 'engine.conf')
         with open(path + '.tmp', 'w') as f:
@@ -365,7 +424,7 @@ class Store:
         self._write_param(os.path.join(self.kernel_params, 'hdr10_tm_sel'),
                           '1' if bypass else '2', 'processing')
         self._write_param(os.path.join(self.tonemap_params, 'lookahead'),
-                          str(proc.get('lookahead', 0)), 'lookahead')
+                          str(self.lookahead_frames()), 'lookahead')
         self._write_param(os.path.join(self.tonemap_params, 'window_mode'),
                           str(WINDOW_MODE[p['measure']]), 'measure')
         h, v = SCALERS[proc.get('scaling', 'auto')]
@@ -391,6 +450,21 @@ class Store:
 
     def compare_left(self):
         return max(0.0, self.compare_until - time.monotonic())
+
+    def lookahead_frames(self, rate=None):
+        return lookahead_frames_of(self.data['processor'], rate or self.rate)
+
+    def follow_rate(self, rate):
+        """The input's frame rate now (None: no signal, the last one kept). A
+        look-ahead set as a time holds the frames that make that time at this
+        rate: the engine and the hold change with it."""
+        if not rate or rate == self.rate:
+            return
+        with self.lock:
+            before = self.lookahead_frames()
+            self.rate = rate
+            if self.lookahead_frames() != before:
+                self.write_engine()
 
     def bypassed(self):
         return self.data['processor'].get('processing') == 'bypass' or self.compare_left() > 0
@@ -530,8 +604,8 @@ class Live:
                'output': output_signal(), 'engine_running': bool(eng and age is not None and age < 2)}
         if self.store:
             out.update(self.store.processing_view())
-            la = self.store.data['processor'].get('lookahead', 0)
             rate = inp.get('rate') or 0
+            la = self.store.lookahead_frames(rate)
             # the picture's extra delay, for the AVR's lip sync
             out['lookahead'] = {'frames': la, 'ms': round(la * 1000 / rate) if la and rate else 0}
         pic = (read_text(os.path.join(TONEMAP_PARAMS, 'picture')) or '').split()
@@ -1367,7 +1441,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'api_version': API_VERSION, 'version': self.server.version,
                                    'model': 'Fire TV Cube (3rd gen)'})
         if path == '/api/schema':
-            return self.send_json({'api_version': API_VERSION, 'processor': PROCESSOR_SCHEMA,
+            return self.send_json({'api_version': API_VERSION, 'processor': served_processor_schema(),
                                    'profile': PROFILE_SCHEMA,
                                    'groups': ['DISPLAY', 'OUTPUT', 'PICTURE', 'DYNAMICS', 'MEASUREMENT'],
                                    'processor_groups': ['PROCESSING', 'INPUT', 'SCREEN', 'SCALING', '3D']})
@@ -1630,8 +1704,9 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r'/api/profiles/([\w-]+)', path)
             if method == 'PATCH' and path == '/api/processor':
                 def f(d):
+                    offered = {e['key'] for e in served_processor_schema()}
                     for k, v in b.items():
-                        if k not in PROC_BY_KEY:
+                        if k not in offered:
                             raise ValueError(f'unknown setting {k}')
                         d['processor'][k] = check_value(PROC_BY_KEY[k], v)
                 self.store.change(f)
@@ -1785,11 +1860,15 @@ def main():
         # Restarting tonemap.ko (or the kernel's own resets) puts its
         # parameters back to defaults: write the settings again whenever they
         # differ (write_kernel only writes what differs).
+        n = 0
         while True:
-            time.sleep(5)
+            time.sleep(1)
+            n += 1
             try:
-                with srv.store.lock:
-                    srv.store.write_kernel(srv.store.active())
+                srv.store.follow_rate(input_signal().get('rate'))   # look-ahead in time
+                if n % 5 == 0:
+                    with srv.store.lock:
+                        srv.store.write_kernel(srv.store.active())
             except Exception as e:          # keep going whatever happens
                 print(f'vpapi: kernel settings: {e!r}', flush=True)
     threading.Thread(target=keep_kernel, daemon=True, name='kernel').start()

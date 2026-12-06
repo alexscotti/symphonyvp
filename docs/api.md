@@ -112,13 +112,10 @@ and one AVR lip sync setting fits. `GET /api/status` reports `lookahead`
 (`frames` held now, `ms`: the picture's extra delay at this rate, for the
 AVR's lip sync) and `engine.lookahead_active`.
 
-A box whose extension layer switches on the build option `lookahead_frames`
-(a line in `/storage/.symphony/features`) also offers `lookahead_unit`
-(`time`, the default, or `frames`) and, with `frames`, `lookahead` (0, 2, 4,
-6, 8 or 10 frames, whatever the rate: the delay then changes with the frame
-rate, for a controller that sets the AVR's delay for each film from
-`lookahead.ms`). Without the option those two keys are not in the schema and
-are refused. `osd_timeout` (5, 10, 20 or 30
+`lookahead_unit` chooses how it is set: `time` (the default: `lookahead_ms`)
+or `frames` (`lookahead`: 0, 2, 4, 6, 8 or 10 frames whatever the rate, so the
+delay depends on the frame rate: fixed for films that are all 24 fps, or for
+a controller that sets the AVR's delay for each film from `lookahead.ms`). `osd_timeout` (5, 10, 20 or 30
 s): the on-screen menu closes after this long with no key.
 
 SCREEN fits the picture to the screen from its aspect ratio. `screen_mode`:

@@ -115,8 +115,9 @@ PROCESSOR_SCHEMA = [
     {'key': 'lookahead_unit', 'group': 'PROCESSING', 'label': 'Look-ahead In', 'type': 'choice',
      'choices': [['time', 'Time'], ['frames', 'Frames']], 'default': 'time',
      'help': 'Time: the same delay at every frame rate, so one lip sync setting on the AVR fits '
-             'every film. Frames: the same number of frames at every rate, so the delay changes '
-             'with the frame rate (for a controller that sets the AVR for each film).'},
+             'every film (at most 150 ms). Frames: up to 10 frames at every rate, so the delay '
+             'depends on the frame rate (10 frames: 417 ms at 24 fps, 167 ms at 60 fps): fixed '
+             'for films that are all 24 fps, or for a controller that sets the AVR for each film.'},
     {'key': 'lookahead_ms', 'group': 'PROCESSING', 'label': 'Look-ahead', 'type': 'choice',
      'unit': 'ms', 'choices': [[n, f'{n} ms' if n else 'Off'] for n in LOOKAHEAD_MS],
      'default': 0, 'when': {'lookahead_unit': 'time'},
@@ -193,28 +194,11 @@ PROCESSOR_SCHEMA = [
 ]
 KNEE = {'low': 0.2, 'medium': 0.4, 'high': 0.7}
 COMPARE_S = 30
-# Build options an extension layer switches on, one name a line (the layer is
-# kept with its slot across updates):
-#   lookahead_frames   Look-ahead can also be set as a frame count
-FEATURES_FILE = '/storage/.symphony/features'
-FRAME_KEYS = ('lookahead_unit', 'lookahead')   # the settings lookahead_frames adds
-
-
-def read_features(path=FEATURES_FILE):
-    try:
-        with open(path) as f:
-            return {line.split('#', 1)[0].strip() for line in f} - {''}
-    except OSError:
-        return set()
-
-
-FEATURES = read_features()
-
-
-def lookahead_frames_of(proc, rate, features=None):
-    """The frames the hold keeps for these processor settings at this input rate."""
-    features = FEATURES if features is None else features
-    if 'lookahead_frames' in features and proc.get('lookahead_unit') == 'frames':
+def lookahead_frames_of(proc, rate):
+    """The frames the hold keeps for these processor settings at this input rate:
+    a time (lookahead_ms) gives the frames nearest it at this rate; frames
+    (lookahead) are kept whatever the rate."""
+    if proc.get('lookahead_unit') == 'frames':
         return int(proc.get('lookahead', 0))
     ms = proc.get('lookahead_ms', 0)
     if not ms:
@@ -222,19 +206,6 @@ def lookahead_frames_of(proc, rate, features=None):
     return max(1, min(LOOKAHEAD_MAX_FRAMES, int(ms * (rate or LOOKAHEAD_RATE) / 1000 + 0.5)))
 
 
-def served_processor_schema(features=None):
-    """The processor settings this box offers: without lookahead_frames, Look-ahead is a time only."""
-    features = FEATURES if features is None else features
-    if 'lookahead_frames' in features:
-        return PROCESSOR_SCHEMA
-    out = []
-    for e in PROCESSOR_SCHEMA:
-        if e['key'] in FRAME_KEYS:
-            continue
-        if e['key'] == 'lookahead_ms':
-            e = {k: v for k, v in e.items() if k != 'when'}
-        out.append(e)
-    return out
 # aml_media's scaler filters: (horz_scaler_filter_8tap, vert_scaler_filter);
 # 255: the kernel's own choice. 8-tap horizontal: 0 bicubic, 1-3 Lanczos
 # a=2/3/4, 4 Mitchell-Netravali, 5 B-spline, 6 bilinear. Vertical: 0
@@ -1441,7 +1412,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'api_version': API_VERSION, 'version': self.server.version,
                                    'model': 'Fire TV Cube (3rd gen)'})
         if path == '/api/schema':
-            return self.send_json({'api_version': API_VERSION, 'processor': served_processor_schema(),
+            return self.send_json({'api_version': API_VERSION, 'processor': PROCESSOR_SCHEMA,
                                    'profile': PROFILE_SCHEMA,
                                    'groups': ['DISPLAY', 'OUTPUT', 'PICTURE', 'DYNAMICS', 'MEASUREMENT'],
                                    'processor_groups': ['PROCESSING', 'INPUT', 'SCREEN', 'SCALING', '3D']})
@@ -1704,9 +1675,8 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r'/api/profiles/([\w-]+)', path)
             if method == 'PATCH' and path == '/api/processor':
                 def f(d):
-                    offered = {e['key'] for e in served_processor_schema()}
                     for k, v in b.items():
-                        if k not in offered:
+                        if k not in PROC_BY_KEY:
                             raise ValueError(f'unknown setting {k}')
                         d['processor'][k] = check_value(PROC_BY_KEY[k], v)
                 self.store.change(f)

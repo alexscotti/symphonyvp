@@ -123,21 +123,13 @@ class StoreTest(unittest.TestCase):
         s.change(lambda d: d['processor'].update(lookahead_ms=0))
         self.assertEqual(held(), ('0', '0'))
 
-    def test_lookahead_in_frames_only_with_the_build_option(self):
+    def test_lookahead_in_frames(self):
         p = {'lookahead_unit': 'frames', 'lookahead': 10, 'lookahead_ms': 50}
-        self.assertEqual(vpapi.lookahead_frames_of(p, 60, {'lookahead_frames'}), 10, 'frames, whatever the rate')
-        self.assertEqual(vpapi.lookahead_frames_of(p, 60, set()), 3, 'without the option: the time')
-        public = [e['key'] for e in vpapi.served_processor_schema(set())]
-        self.assertNotIn('lookahead', public)
-        self.assertNotIn('lookahead_unit', public)
-        self.assertNotIn('when', next(e for e in vpapi.served_processor_schema(set()) if e['key'] == 'lookahead_ms'))
-        full = [e['key'] for e in vpapi.served_processor_schema({'lookahead_frames'})]
-        self.assertTrue({'lookahead', 'lookahead_unit', 'lookahead_ms'} <= set(full))
-        f = os.path.join(self.tmp.name, 'features')
-        with open(f, 'w') as fh:
-            fh.write('# build options\nlookahead_frames\n')
-        self.assertEqual(vpapi.read_features(f), {'lookahead_frames'})
-        self.assertEqual(vpapi.read_features(f + '.none'), set())
+        self.assertEqual(vpapi.lookahead_frames_of(p, 60), 10, 'frames, whatever the rate')
+        self.assertEqual(vpapi.lookahead_frames_of(p, 24), 10)
+        self.assertEqual(vpapi.lookahead_frames_of(dict(p, lookahead_unit='time'), 60), 3, 'the time')
+        keys = [e['key'] for e in vpapi.PROCESSOR_SCHEMA]
+        self.assertTrue({'lookahead', 'lookahead_unit', 'lookahead_ms'} <= set(keys))
 
     def test_kernel_without_the_parameter_is_tolerated(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=os.path.join(self.tmp.name, 'none'))
@@ -233,9 +225,8 @@ class ApiTest(unittest.TestCase):
         self.call('POST', '/api/undo', {})
         self.assertEqual(engine(self.run)['display_peak'], '200')
         self.assertEqual(self.call('POST', '/api/undo', {})[0], 400)
-        if 'lookahead_frames' not in vpapi.FEATURES:
-            self.assertEqual(self.call('PATCH', '/api/processor', {'lookahead': 10})[0], 400,
-                             'frames only with the build option')
+        self.assertEqual(self.call('PATCH', '/api/processor', {'lookahead_unit': 'frames', 'lookahead': 10})[0], 200)
+        self.assertEqual(self.call('PATCH', '/api/processor', {'lookahead': 12})[0], 400)
         self.assertEqual(self.call('PATCH', '/api/processor', {'lookahead_ms': 100})[0], 200)
         self.assertEqual(self.call('PATCH', '/api/processor', {'lookahead_ms': 120})[0], 400)
 

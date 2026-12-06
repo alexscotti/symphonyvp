@@ -112,18 +112,24 @@ choice changes what the input presents, the source briefly loses the picture whi
 
 ## Look-ahead
 
-**System > Processing > Look-ahead** (Off, 50, 100 or 150 ms). The box holds
+**System > Processing > Look-ahead**, set in **Time** (Off, 50, 100 or 150
+ms) or in **Frames** (Off, 2 to 10), as **Look-ahead In** chooses. The box holds
 each frame back that long and measures it the moment it arrives, so the
 curve for each frame is made knowing what comes next: the picture makes room
 for a bright highlight before it is shown instead of reacting after it,
 holds while it is on screen, and a scene cut changes the curve on exactly its
 first frame.
 
-The picture is delayed by about the time you choose at every frame rate (the
+In Time, the picture is delayed by about that time at every frame rate (the
 box holds the frames that make that time: 150 ms is 4 frames at 24 fps and
 9 at 60 fps; the Dashboard shows the exact delay). Set your AVR's audio delay
 (lip sync) to the same once, or the sound will lead the picture. Use Off for
 games.
+
+In Frames the box looks further ahead (10 frames is 417 ms at 24 fps), but
+the delay depends on the frame rate (10 frames is 167 ms at 60 fps). Films
+are almost all 24 fps, so for films alone it is one fixed delay; set the AVR
+for 24 fps, and the sound will be off for anything at another rate.
 
 ## Screen
 

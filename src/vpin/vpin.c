@@ -322,6 +322,29 @@ static int drm_set_connector_prop(uint32_t conn_id, const char *pname, uint64_t 
  * transmitter wraps them in the frame packing timing. Measured 2026-12-05:
  * with the plain 1080p24 mode under "3dfp" the TV got a 2250-line signal
  * carrying a 1080-line picture (green, stripes). */
+/* The colour depth (OUT_DEPTH) for the mode `name`, into the transmitter's
+ * attr, which the driver takes at the mode set that follows (kernel patch
+ * 0011 makes it writable; the connector's color_depth property is overridden
+ * by the driver's own choice under the HDR policy this box runs). 4:4:4 at
+ * the depth asked for; at 2160p50/60, where 4:4:4 above 8 bits does not fit
+ * HDMI 2.0, 4:2:2 (always carried at 12 bits) for 10 and 12. Empty: the
+ * driver's own choice. Returns 1 when a depth was asked for. */
+#define TX_ATTR "/sys/class/amhdmitx/amhdmitx0/attr"
+static int set_tx_attr(const char *name, int clear)
+{
+	char d[16] = "", a[16] = "";
+	int depth, fast4k = !strncmp(name, "2160p", 5) && atoi(name + 5) >= 50;
+
+	read_file(OUT_DEPTH, d, sizeof(d));
+	depth = clear ? 0 : atoi(d);
+	if (depth == 8)
+		snprintf(a, sizeof(a), "444,8bit");
+	else if (depth == 10 || depth == 12)
+		snprintf(a, sizeof(a), fast4k ? "422,12bit" : "444,%dbit", depth);
+	write_file(TX_ATTR, a);
+	return a[0] != 0;
+}
+
 static int drm_set_mode(const char *name, int fractional, int fp)
 {
 	if (drm_fd < 0 && (drm_fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC)) < 0) {
@@ -389,36 +412,6 @@ static int drm_set_mode(const char *name, int fractional, int fp)
 		 * the mode set (the sysfs file of the same name is overridden by it). */
 		if (drm_set_connector_prop(conns[c], "FRAC_RATE_POLICY", fractional ? 1 : 0) < 0)
 			logf_("vpin: output: FRAC_RATE_POLICY not set");
-		{
-			/* The colour depth (OUT_DEPTH). The driver takes a depth only with
-			 * a pixel format beside it (meson_hdmi.c: with the format left at
-			 * "decide" it chooses both itself: seen on the Cube, a depth alone
-			 * left the output at its own 10 bits). So: 4:4:4 at the depth
-			 * asked for, or 4:2:2 for 10 and 12 bits at 2160p50/60, where
-			 * 4:4:4 above 8 bits does not fit HDMI 2.0 (4:2:2 is always carried
-			 * at 12). A combination the display or the mode cannot carry is
-			 * refused by the driver, which then chooses itself. Back to its
-			 * own choice: the format "decide" (6). Each is a connector
-			 * property the driver reads at the mode set that follows. */
-			static int depth_forced;
-			char d[16] = "";
-			int depth, fast4k = !strncmp(name, "2160p", 5) && atoi(name + 5) >= 50;
-
-			read_file(OUT_DEPTH, d, sizeof(d));
-			depth = atoi(d);
-			if (depth == 8 || depth == 10 || depth == 12) {
-				int yuv422 = fast4k && depth > 8;
-
-				if (drm_set_connector_prop(conns[c], "color_space", yuv422 ? 1 : 2) < 0 ||
-				    drm_set_connector_prop(conns[c], "color_depth", yuv422 ? 12 : depth) < 0)
-					logf_("vpin: output: colour depth %d not set", depth);
-				else
-					depth_forced = 1;
-			} else if (depth_forced) {
-				drm_set_connector_prop(conns[c], "color_space", 6);
-				depth_forced = 0;
-			}
-		}
 		/* Frame packing out as 4:2:2 (test 2026-12-05: the Samsung's 3D
 		 * decoding showed the second eye green and striped with 4:4:4, while
 		 * the same signal decoded as 2D was clean in both eyes). */
@@ -431,10 +424,22 @@ static int drm_set_mode(const char *name, int fractional, int fp)
 		crtc.count_connectors = 1;
 		crtc.mode = *m;
 		crtc.mode_valid = 1;
+		int asked = set_tx_attr(name, 0);
 		if (ioctl(drm_fd, DRM_IOCTL_MODE_SETCRTC, &crtc) < 0) {
-			logf_("vpin: output: setting %s: %s", name, strerror(errno));
+			int e = errno;
+			/* a depth the display or the mode cannot carry: the driver's own */
+			if (asked) {
+				set_tx_attr(name, 1);
+				if (ioctl(drm_fd, DRM_IOCTL_MODE_SETCRTC, &crtc) == 0) {
+					logf_("vpin: output: %s does not take the colour depth asked for; "
+					      "the transmitter's own choice", name);
+					goto mode_set;
+				}
+			}
+			logf_("vpin: output: setting %s: %s", name, strerror(e));
 			return -1;
 		}
+mode_set:
 		{
 			/* A mode set puts the transmitter's colorimetry label back to its
 			 * default (seen on the Cube: BT.709 after one, in the middle of

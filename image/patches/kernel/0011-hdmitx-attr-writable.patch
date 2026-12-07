@@ -1,0 +1,45 @@
+SymphonyVP: the transmitter's attr (colour format and depth) can be written
+
+/sys/class/amhdmitx/amhdmitx0/attr was read-only: the format and depth of
+the output could be chosen with the hdmitx= boot parameter alone. With the
+HDR policy "follow source" the DRM driver decides them again at every mode
+set (meson_hdmitx_decide_color_attr) and takes only this value, so the
+connector's color_depth property has no effect (measured on the Cube: the
+output stayed at its own 10 bits). Writing it sets the value the next mode
+set takes; empty is the driver's own choice.
+
+diff -ru a/common_drivers/drivers/media/vout/hdmitx_common/hdmitx_sysfs_common.c b/common_drivers/drivers/media/vout/hdmitx_common/hdmitx_sysfs_common.c
+--- a/common_drivers/drivers/media/vout/hdmitx_common/hdmitx_sysfs_common.c	2026-12-07 10:58:20
++++ b/common_drivers/drivers/media/vout/hdmitx_common/hdmitx_sysfs_common.c	2026-12-07 10:58:20
+@@ -54,7 +54,30 @@
+ 	return pos;
+ }
+ 
+-static DEVICE_ATTR_RO(attr);
++/* SymphonyVP: the colour format and depth the next mode set takes
++ * ("444,12bit", "422,12bit", "10bit", ...; empty: the driver's own choice).
++ * It was read-only: set by the hdmitx= boot parameter alone, while the DRM
++ * connector's color_depth property is overridden whenever the HDR policy is
++ * "follow source" (meson_hdmi.c decides the format again and takes only
++ * this).
++ */
++static ssize_t attr_store(struct device *dev,
++			  struct device_attribute *attr,
++			  const char *buf, size_t count)
++{
++	char v[16] = {0};
++	size_t n = count;
++
++	while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' '))
++		n--;
++	if (n >= sizeof(v))
++		return -EINVAL;
++	memcpy(v, buf, n);
++	hdmitx_setup_attr(global_tx_common, v);
++	return count;
++}
++
++static DEVICE_ATTR_RW(attr);
+ 
+ /* for pxp test */
+ static ssize_t test_attr_show(struct device *dev,

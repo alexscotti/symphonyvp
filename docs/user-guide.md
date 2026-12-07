@@ -263,6 +263,10 @@ default). While the picture is bypassed a red BYPASS tag shows in its corner.
 The menu follows the web page. Its first page has the Dashboard's controls
 (Profile, Processing, Compare), then a page for each tab:
 
+- **Dashboard**: the web page's Dashboard over the film: what comes in and
+  goes out, the readings now, and the two charts (the picture's brightness
+  this frame and the tone curve), updated every second. It stays up until
+  Back or Menu (the Menu Timeout does not close it).
 - **Tune**: the active profile's settings, in the web page's sections, and
   Undo.
 - **Profiles**: choose the active profile, New profile (a copy of the active

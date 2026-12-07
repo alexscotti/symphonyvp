@@ -111,6 +111,12 @@ class LookaheadTest(unittest.TestCase):
         for la in (0, 6):
             self.assertGreater(self.replay(la, frames)[20]['sp'], 1200)
             self.assertAlmostEqual(self.replay(la, frames, lldv_target=1037)[20]['sp'], 1037 * 1.05, delta=3)
+        # a player that maps to another EDID's target (a switch in between with its own): the picture
+        # keeps reading well above ours, which is then dropped, and the measured peak is used again
+        long = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b100=3000)} for i in range(180)]
+        got = self.replay(0, long, lldv_target=320)
+        self.assertAlmostEqual(got[10]['sp'], 320 * 1.05, delta=3, msg='believed at first')
+        self.assertGreater(got[179]['sp'], 1200, 'dropped: the measured peak')
         # a scene below the target is measured as it is
         dim = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b80=3000)} for i in range(30)]
         self.assertAlmostEqual(self.replay(6, dim, lldv_target=1037)[20]['sp'], self.replay(6, dim)[20]['sp'], delta=1)

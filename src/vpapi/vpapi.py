@@ -814,6 +814,10 @@ class Live:
             dv = self.edid.dv_target()
             if dv:
                 inp['lldv_target_nits'] = dv
+                # the engine drops the target when the picture reads well above it: the player is
+                # mapping to another EDID (a switch or AVR in between with one of its own)
+                if eng and eng.get('lldv_target'):
+                    inp['lldv_target_trusted'] = bool(eng.get('lldv_trusted'))
         out = {'api_version': API_VERSION, 'version': self.version, 'input': inp,
                'geometry': self.geometry.view() if self.geometry else None,
                'output': output_signal(), 'engine_running': bool(eng and age is not None and age < 2)}

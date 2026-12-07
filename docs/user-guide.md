@@ -126,7 +126,12 @@ tone mapping:
 SymphonyVP never takes an LLDV picture to be brighter than that peak, and
 with Mode set to Static it uses the peak as the source peak. Changing the
 setting, or Display Peak with Player maps, makes the player read the EDID
-again. The EDID tells the player the display shows all of BT.2020, so the
+again. This works only if the player reads SymphonyVP's EDID: an HDMI switch
+or AVR between them that presents an EDID of its own decides the peak
+instead, whatever is set here (set that device to pass the EDID through, or
+give it SymphonyVP's, which the Input page lets you download). If the
+picture arrives clearly brighter than the peak, SymphonyVP stops relying on
+it and the Dashboard says so. The EDID tells the player the display shows all of BT.2020, so the
 player leaves the colours alone and Target Colour Space decides them. Switch
 Add LLDV off and the EDID is exactly as before.
 

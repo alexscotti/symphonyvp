@@ -23,7 +23,7 @@ controller can browse for that service instead of using the name.
 | `GET /api/schema` | every setting a UI may show: `processor` and `profile` lists, `groups` (order). Each entry: `key`, `label`, `group`, `type` (`number`, `choice`, `text`), `default`, and `min`/`max`/`step` (+ `stops` for button UIs) or `choices` (`[value, label]`), optional `unit`, `help`, `when` (`{key: value}`: shown only then) |
 | `GET /api/light` | Light Modulation (see LIGHT below): `mode` (`on`/`off`), `wanted` (the share of full light the box wants, 0 to 1), `wanted_age_s`, `applied` (the share last reported, or null when no report came in the last 5 s), `applied_age_s` |
 | `GET /api/settings` | `processor`, `profiles` (each: `id`, `name` + every profile key), `active_profile`, `can_undo` |
-| `GET /api/status` | `api_version`, `version`, `processing`, `setting` and `compare_s` (see PROCESSING below), `lookahead` (`frames`, `ms`), `geometry` (as `GET /api/geometry`), `input` (`present`, `width`, `height`, `rate`, `colour_format`, `depth`, `eotf` PQ/HLG/SDR, `dolby_vision`, `lldv` (Dolby Vision low latency: PQ video the source mapped to the target in the EDID's Dolby Vision block, `lldv_target_nits`)), `output` (`mode`, `colour_format`, `depth`, `signal`), `engine_running`, and while it runs `engine`: `frame`, `fps`, `lost`, `scene_cuts`, `curve_applied` (share of frames that got the engine's curve), `frame_peak_nits`, `frame_avg_nits` (above black), `smoothed_peak_nits`, `source_peak_nits`, `picture_share` (non-black share), `curve`, `display_peak`, `display_black`, `display_gamma` (the gamma the display is set to: `2.2`, the default, `2.4` or `bt1886`, which uses `display_peak` and `display_black`; the output curve follows it from the next frame), `output_curve` (`normal`/`scaled`), `output_scale`, `dark_boost_ev` (the Dark Scene Boost on the frame now, stops), `hist` (128 bins of max(R,G,B), PQ-uniform: bin i = PQ [i/128, (i+1)/128)), `lut_in_nits` and `lut_out` (the curve's 149 points: input nits, output as a share of display white) |
+| `GET /api/status` | `api_version`, `version`, `processing`, `setting` and `compare_s` (see PROCESSING below), `lookahead` (`frames`, `ms`), `geometry` (as `GET /api/geometry`), `input` (`present`, `width`, `height`, `rate`, `colour_format`, `depth`, `eotf` PQ/HLG/SDR, `dolby_vision`, `lldv` (Dolby Vision low latency: PQ video the source mapped to the target in the EDID's Dolby Vision block, `lldv_target_nits`), and when the source sends HDR static metadata `max_cll`, `max_fall`, `mastering_peak`, `mastering_black` (nits)), `output` (`mode`, `colour_format`, `depth`, `signal`), `engine_running`, and while it runs `engine`: `frame`, `fps`, `lost`, `scene_cuts`, `curve_applied` (share of frames that got the engine's curve), `frame_peak_nits`, `frame_avg_nits` (above black), `smoothed_peak_nits`, `source_peak_nits`, `picture_share` (non-black share), `curve`, `display_peak`, `display_black`, `display_gamma` (the gamma the display is set to: `2.2`, the default, `2.4` or `bt1886`, which uses `display_peak` and `display_black`; the output curve follows it from the next frame), `output_curve` (`normal`/`scaled`), `output_scale`, `dark_boost_ev` (the Dark Scene Boost on the frame now, stops), `hist` (128 bins of max(R,G,B), PQ-uniform: bin i = PQ [i/128, (i+1)/128)), `lut_in_nits` and `lut_out` (the curve's 149 points: input nits, output as a share of display white) |
 | | `measured`: the part of the frame the brightness is measured in (`left`, `right`, `top`, `bottom` in frame pixels, `width`, `height`) and the black `bars` found (`top`, `bottom`, `left`, `right`), when the processor reports them |
 | `GET /api/live` | Server-Sent Events: the status, four times a second, while connected |
 | `GET /api/export` | the whole settings file (a download) |
@@ -85,14 +85,21 @@ Every change answers with the new `/api/settings`.
 
 Profile: `display_peak` (20-4000 nits; below ~157 the output curve is
 scaled so white still reaches the display peak; applied from the next frame), `display_black`,
-`curve` (libplacebo's spline, BT.2390, BT.2446a, ST 2094-40, Reinhard,
-Hable, clip), `brightness` (EV before the curve), `knee` (scene adaptation:
+`curve` (libplacebo's spline, BT.2390, BT.2446a, ST 2094-40, ST 2094-10, Reinhard,
+Mobius, Hable, clip), `brightness` (EV before the curve), `knee` (scene adaptation:
 low/medium/high), `contrast` (spline), `dark_boost` (off/low/medium/high:
 scenes whose peak is below the display peak are brightened by a quarter, a
 half or three quarters of the stops they sit below it, at most two counted),
 `knee_position` (0.2-0.6), `knee_range` (narrow/normal/wide) and
-`highlight_slope` (0.5-3, spline) (group CURVE SHAPE: libplacebo's
-knee_default, knee_minimum / knee_maximum and slope_tuning), `mode` (dynamic / fixed source
+`highlight_slope` (0.5-3, spline), `slope_offset` (0-1, spline), `bt2390_knee`
+(0.5-2) and `mobius_knee` (0.1-0.9) (group CURVE SHAPE: libplacebo's
+knee_default, knee_minimum / knee_maximum, slope_tuning, slope_offset,
+knee_offset and linear_knee; each shown for its curves only), `shadow_lift`
+(0-1 EV below 1 nit, none from 5), `highlight_colour` (`hue`: tone mapped by
+max(R,G,B); `luminance`; `balanced`: by luminance with the curve's peak half
+way between the two), `peak_limit` (`off` / `maxcll` / `mastering`: caps the
+measured peak), `lookahead_cut` (0.2-1: how much of a scene-change blend
+starts a new scene for the look-ahead; 1 = full cuts only), `mode` (dynamic / fixed source
 peak), `fixed_source_peak`, `peak_percentile`, `smoothing` (frames),
 `scene_cut` (off/low/medium/high), `measure` (group MEASUREMENT: `bars`,
 the default, the picture without black bars, found automatically; `bars_subs`,
@@ -184,7 +191,9 @@ picture x stops those pixels may be compressed in all: 0.1 (default), 0.25,
 the light comes down; it always rises at once), `light_delay` (ms after a
 report before the compensation starts: 0 to 600 in steps of 50, default 150),
 `light_ramp` (ms the compensation takes to reach the new level: 0, 100, 200,
-300, 400 (default), 600, 800). While HDR is tone mapped the box publishes the
+300, 400 (default), 600, 800), `light_min` (% of full light: the least the
+projector can give; 0, the default, unknown: the box then allows down to 20
+nits of white; a controller that knows its device's range can set it). While HDR is tone mapped the box publishes the
 wanted share (`GET /api/light`); a controller sets the projector's laser or
 iris and reports the share it reached (`PUT /api/light`), and each frame is
 tone mapped for that light. A controller maps shares to device values with a

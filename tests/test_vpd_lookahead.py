@@ -41,13 +41,18 @@ def recording(path):
 @unittest.skipUnless(shutil.which('docker') and os.path.exists(os.path.join(OUT, 'bin', 'vpd')),
                      'needs Docker and src/vpd/build')
 class LookaheadTest(unittest.TestCase):
-    def replay(self, lookahead):
+    def replay(self, lookahead, frames=None, **settings):
         with tempfile.TemporaryDirectory() as d:
             shutil.copy(os.path.join(OUT, 'bin', 'vpd'), d)
             shutil.copytree(os.path.join(OUT, 'lib'), os.path.join(d, 'lib'))
-            recording(os.path.join(d, 'rec.jsonl'))
+            if frames is None:
+                recording(os.path.join(d, 'rec.jsonl'))
+            else:
+                with open(os.path.join(d, 'rec.jsonl'), 'w') as f:
+                    f.write(''.join(json.dumps(x) + '\n' for x in frames))
             with open(os.path.join(d, 'e.conf'), 'w') as f:
                 f.write(f'smoothing=20\nscene_low=1\nscene_high=3\nlookahead={lookahead}\n')
+                f.write(''.join(f'{k}={v}\n' for k, v in settings.items()))
             r = subprocess.run(['docker', 'run', '--rm', '--platform', 'linux/arm64', '-v', f'{d}:/w', '-w', '/w',
                                 'debian:bookworm-slim', 'sh', '-c',
                                 'LD_LIBRARY_PATH=/w/lib ./vpd --replay rec.jsonl --config e.conf'],
@@ -69,6 +74,50 @@ class LookaheadTest(unittest.TestCase):
         fall = [sp[i] - sp[i + 1] for i in range(59, 100)]
         self.assertTrue(all(f >= -0.5 for f in fall) and max(fall) < 0.12 * sp[59], 'falls without a step')
         self.assertEqual((la[110]['cut'], round(la[110]['sp'])), (1, round(react[110]['sp'])), 'the cut on its frame')
+
+    @staticmethod
+    def hist(**bins):
+        h = [0] * 128
+        for b, n in bins.items():
+            h[int(b[1:])] = n
+        return h
+
+    def test_scene_break_threshold(self):
+        # a change of brightness that is not a full cut (2.3 % PQ of average), with a brighter highlight after it
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, b74=3000) if i < 60
+                   else self.hist(b33=1000000, b96=3000)} for i in range(100)]
+        whole = self.replay(12, frames)                 # la_cut 1: one scene, the curve rises to the highlight
+        self.assertEqual(sum(whole[i]['cut'] for i in range(100)), 0, 'not a full cut')
+        self.assertGreater(whole[57]['sp'], whole[40]['sp'] * 1.3)
+        broken = self.replay(12, frames, la_cut=0.5)    # a new scene: nothing before it, all of it on its frame
+        self.assertAlmostEqual(broken[57]['sp'], broken[40]['sp'], delta=1)
+        self.assertGreater(broken[60]['sp'], broken[59]['sp'] * 2)
+        self.assertAlmostEqual(broken[60]['sp'], whole[60]['sp'], delta=0.02 * whole[60]['sp'])
+
+    def test_source_peak_limit(self):
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b100=3000), 'cll': 600, 'mmax': 1000}
+                  for i in range(30)]
+        for la in (0, 6):
+            free = self.replay(la, frames)[20]['sp']
+            self.assertGreater(free, 1200, 'the measured peak (bin 100: about 1300 nits)')
+            self.assertAlmostEqual(self.replay(la, frames, peak_limit=1)[20]['sp'], 600, delta=2)
+            self.assertAlmostEqual(self.replay(la, frames, peak_limit=2)[20]['sp'], 1000, delta=2)
+        absurd = [dict(x, cll=20) for x in frames]      # a figure nobody believes is ignored
+        self.assertGreater(self.replay(0, absurd, peak_limit=1)[20]['sp'], 1200)
+
+    def test_luminance_statistics(self):
+        # a saturated highlight: its largest channel in bin 100, its luminance in bin 84
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b100=3000),
+                   'lh': self.hist(b36=250000, b84=750)} for i in range(30)]
+        hue = self.replay(6, frames)[20]['sp']
+        luma = self.replay(6, frames, index_luma=1, peak_mix=0)[20]['sp']
+        mid = self.replay(6, frames, index_luma=1, peak_mix=0.5)[20]['sp']
+        self.assertGreater(hue, 1200)
+        self.assertTrue(350 < luma < 520, f'the luminance peak (bin 84: about 430 nits): {luma}')
+        self.assertTrue(luma * 1.2 < mid < hue / 1.2, f'between the two: {mid}')
+        # frames with no luminance histogram (shown frames, an older module): as Preserve hue
+        plain = [{k: v for k, v in x.items() if k != 'lh'} for x in frames]
+        self.assertAlmostEqual(self.replay(6, plain, index_luma=1, peak_mix=0)[20]['sp'], hue, delta=1)
 
 
 if __name__ == '__main__':

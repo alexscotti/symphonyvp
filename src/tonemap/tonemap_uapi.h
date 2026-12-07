@@ -27,6 +27,11 @@
  *   being half the light at gamma 2.2). The kernel's own algorithm stops at
  *   64. Applied to R, G and B alike, indexed by max(R,G,B).
  * The histogram: 128 bins of max(R,G,B) over the active picture.
+ * lhist (captured frames only; all zero when not measured): the same bins of
+ * the pixels' luminance (BT.2020, PQ of the linear Y), for a gain indexed by
+ * luminance (the module's index_mode 1).
+ * max_cll, max_fall, master_max, master_min: the input's HDR static metadata
+ * as the receiver gives it with the frame (0: none).
  */
 #ifndef SYMPHONYVP_TONEMAP_UAPI_H
 #define SYMPHONYVP_TONEMAP_UAPI_H
@@ -34,7 +39,7 @@
 #include <linux/types.h>
 
 #define VP_TM_DEVICE "/dev/symphonyvp_tm"
-#define VP_TM_VERSION 2
+#define VP_TM_VERSION 3
 #define VP_TM_QUEUE 128
 #define VP_TM_SHOWN 0
 #define VP_TM_CAPTURED 1
@@ -55,6 +60,8 @@ struct vp_tm_frame {
 	__u32 kind;             /* VP_TM_SHOWN or VP_TM_CAPTURED */
 	__u32 seq;              /* the captured frame (the hold's count from 1); 0: unknown */
 	__u32 hist[VP_TM_BINS];
+	__u32 lhist[VP_TM_BINS]; /* CAPTURED: luminance; all 0: not measured */
+	__u32 max_cll, max_fall, master_max, master_min;
 };
 
 struct vp_tm_curve {

@@ -7,14 +7,26 @@
  * to the compressed frame the video layer shows, a small uncompressed copy of
  * it (its "double write": 960x540, 4:2:2, 8 bits, one plane; measured on the
  * Cube 2026-12-05 with vf_info). As a frame enters the look-ahead hold, a
- * kernel thread samples that copy (every other pixel pair, every other line),
- * converts each pixel from BT.2020 limited-range Y'CbCr to R'G'B' (still PQ)
- * and counts max(R',G',B') into 128 bins of PQ: the same histogram the HDR2
- * block makes when the frame is shown. The black bars the display-side search
- * found are left out. The result goes to the daemon as a VP_TM_CAPTURED
- * record, N frames before the frame is shown.
+ * kernel thread reads that copy (capture_step 2, the default: every other
+ * pixel pair of every other line; 1: every pixel), converts each pixel from
+ * BT.2020 limited-range Y'CbCr to R'G'B' (still PQ) and counts max(R',G',B')
+ * into 128 bins of PQ: the same histogram the HDR2 block makes when the frame
+ * is shown. With capture_luma, a quarter of the pixels (every other pair of
+ * every other line) also go into a second histogram, of luminance: R'G'B' to
+ * light (pq_tables.h), Y = 0.2627 R + 0.6780 G + 0.0593 B, and the PQ bin of
+ * Y, for a gain indexed by luminance. The black bars the display-side search
+ * found are left out.
+ *
+ * Measured on the Cube 2026-12-07 (4K24 HDR10 in, a paused frame of 2568
+ * nits): a frame takes 2.6 ms at step 2 and 9.1 ms at step 1, and the
+ * luminance histogram 3.2 ms more. The 99.995 % peak against the HDR2
+ * block's of the same picture: 0.959 at step 2, 0.977 at step 1.
+ * The result goes to the daemon as a VP_TM_CAPTURED record, N frames before
+ * the frame is shown.
  *
  *   /sys/module/tonemap/parameters/capture_hist   1 (default): measure; 0: off
+ *   /sys/module/tonemap/parameters/capture_step   2 (default) or 1, above
+ *   /sys/module/tonemap/parameters/capture_luma   1: the luminance histogram too
  *   /sys/module/tonemap/parameters/capture_state  frames measured, skipped, ms
  *   /sys/module/tonemap/parameters/dw_order       byte order of the 4:2:2
  *       copy: 0 Y U Y V, 1 U Y V Y, 2 V Y U Y (default: measured on the Cube
@@ -40,7 +52,14 @@
 
 #include "tonemap_uapi.h"
 #include "hold.h"
+#include "pq_tables.h"
 
+static uint capture_step = 2;
+module_param(capture_step, uint, 0644);
+MODULE_PARM_DESC(capture_step, "max(R,G,B) from 1: every pixel, 2: every other pixel pair of every other line");
+static uint capture_luma;
+module_param(capture_luma, uint, 0644);
+MODULE_PARM_DESC(capture_luma, "the luminance histogram too: 1 on, 0 off (default)");
 static uint capture_hist = 1;
 module_param(capture_hist, uint, 0644);
 MODULE_PARM_DESC(capture_hist, "measure frames when captured (look-ahead): 1 on, 0 off");
@@ -105,16 +124,38 @@ void capture_frame(struct vframe_s *vf, u32 seq)
 	wake_up(&p_wait);
 }
 
-/* BT.2020 limited range, 8 bits, in 1/65536: max(R',G',B') -> PQ bin 0-127. */
-static inline unsigned int bin_of(int y, int u, int v)
+/* BT.2020 limited range, 8 bits, to R'G'B' in 1/65536 (PQ signal). */
+static inline void rgb_of(int y, int u, int v, int *r, int *g, int *b)
 {
 	int Y = (y - 16) * 299, Cb = (u - 128) * 293, Cr = (v - 128) * 293;
-	int r = Y + ((Cr * 96639) >> 16);
-	int g = Y - ((Cb * 10784) >> 16) - ((Cr * 37444) >> 16);
-	int b = Y + ((Cb * 123299) >> 16);
-	int m = max(r, max(g, b));
 
-	return clamp(m, 0, 65535) >> 9;
+	*r = Y + ((Cr * 96639) >> 16);
+	*g = Y - ((Cb * 10784) >> 16) - ((Cr * 37444) >> 16);
+	*b = Y + ((Cb * 123299) >> 16);
+}
+
+/* max(R',G',B') -> PQ bin 0-127. */
+static inline unsigned int bin_of(int r, int g, int b)
+{
+	return clamp(max(r, max(g, b)), 0, 65535) >> 9;
+}
+
+/* The PQ bin of the pixel's luminance (BT.2020: 0.2627 R + 0.6780 G +
+ * 0.0593 B, here in 1/65536). The bin is looked up by the light's bit length
+ * and its next 4 bits, then stepped to the exact one. */
+static inline unsigned int lbin_of(int r, int g, int b)
+{
+	u32 light = (u32)(((u64)pq_lin[clamp(r, 0, 65535) >> 8] * 17216 + (u64)pq_lin[clamp(g, 0, 65535) >> 8] * 44433 +
+			   (u64)pq_lin[clamp(b, 0, 65535) >> 8] * 3887) >> 16);
+	unsigned int e, bin;
+
+	if (!light)
+		return 0;
+	e = fls(light);
+	bin = pq_cell_bin[e * 16 + ((e >= 5 ? light >> (e - 5) : light << (5 - e)) & 15)];
+	while (bin < VP_TM_BINS - 1 && pq_bin_floor[bin + 1] <= light)
+		bin++;
+	return bin;
 }
 
 static void measure(const struct pend *p)
@@ -123,6 +164,8 @@ static void measure(const struct pend *p)
 	u8 *base;
 	u32 t, l, bot, rt, fw, fh, y0, y1, x0, x1, x, y, pixels = 0;
 	u64 lane[4] = { 0 }, lanes_n = 0, t0 = ktime_get_ns();
+	u32 step = READ_ONCE(capture_step) == 2 ? 2 : 1;
+	bool luma = READ_ONCE(capture_luma);
 	const u8 *ln = lanes_of[min_t(uint, READ_ONCE(dw_order), 3)];
 	int yi = ln[0], ui = ln[1], y2 = ln[2], vi = ln[3];
 
@@ -150,14 +193,22 @@ static void measure(const struct pend *p)
 	if (y1 <= y0 + 8 || x1 <= x0 + 8) {
 		y0 = 0; y1 = p->h; x0 = 0; x1 = p->w;
 	}
-	for (y = y0; y < y1; y += 2) {
+	for (y = y0; y < y1; y += step) {
 		const u8 *row = base + (size_t)y * p->stride;
+		bool luma_row = luma && !((y - y0) & 1);
 
-		for (x = x0; x + 1 < x1; x += 4) {	/* every other pixel pair */
+		for (x = x0; x + 1 < x1; x += 2 * step) {	/* a pixel pair: Y0 Y1 with one Cb Cr */
 			const u8 *m = row + x * 2;
+			int cr, cg, cb;
 
-			r->hist[bin_of(m[yi], m[ui], m[vi])]++;
-			r->hist[bin_of(m[y2], m[ui], m[vi])]++;
+			rgb_of(m[yi], m[ui], m[vi], &cr, &cg, &cb);
+			r->hist[bin_of(cr, cg, cb)]++;
+			if (luma_row && !((x - x0) & 2))
+				r->lhist[lbin_of(cr, cg, cb)]++;
+			rgb_of(m[y2], m[ui], m[vi], &cr, &cg, &cb);
+			r->hist[bin_of(cr, cg, cb)]++;
+			if (luma_row && !((x - x0) & 2))
+				r->lhist[lbin_of(cr, cg, cb)]++;
 			pixels += 2;
 			if ((y & 31) == 0) {
 				lane[0] += m[0]; lane[1] += m[1]; lane[2] += m[2]; lane[3] += m[3];
@@ -179,6 +230,7 @@ static void measure(const struct pend *p)
 	r->kind = VP_TM_CAPTURED;
 	r->seq = p->seq;
 	r->pixels = pixels;
+	tm_meta(&r->max_cll);
 	tm_queue_captured(r);
 	kfree(r);
 	n_done++;
@@ -187,8 +239,8 @@ static void measure(const struct pend *p)
 		scnprintf(dw_lanes, sizeof(dw_lanes), "%llu %llu %llu %llu",
 			  div64_u64(lane[0], lanes_n), div64_u64(lane[1], lanes_n),
 			  div64_u64(lane[2], lanes_n), div64_u64(lane[3], lanes_n));
-	scnprintf(capture_state, sizeof(capture_state), "measured %lu skipped %lu avg %llu us %ux%u",
-		  n_done, n_skip, div64_u64(ns_total, n_done * 1000), p->w, p->h);
+	scnprintf(capture_state, sizeof(capture_state), "measured %lu skipped %lu avg %llu us last %llu us %ux%u",
+		  n_done, n_skip, div64_u64(ns_total, n_done * 1000), div64_u64(ktime_get_ns() - t0, 1000), p->w, p->h);
 }
 
 static int capture_thread(void *arg)

@@ -151,6 +151,35 @@ class CurveTest(unittest.TestCase):
         steep = [p['nits'] for p in self.dump(1000, 20, display_peak=200, slope_tuning=3)[1]]
         self.assertNotEqual(base, steep)
 
+    def test_shadow_lift(self):
+        _, flat = self.dump(1000, 20, display_peak=200, display_black=0)
+        _, up = self.dump(1000, 20, display_peak=200, display_black=0, shadow_lift=1)
+        for nits in (0.05, 0.3, 0.9):     # in full below 1 nit
+            self.assertAlmostEqual(self.at(up, nits) / self.at(flat, nits), 2, delta=0.08, msg=f'at {nits} nits')
+        mid = self.at(up, 2.2) / self.at(flat, 2.2)
+        self.assertTrue(1.1 < mid < 1.9, f'tapering between 1 and 5 nits: {mid}')
+        for nits in (6, 50, 900):         # none from 5 nits
+            self.assertAlmostEqual(self.at(up, nits), self.at(flat, nits), delta=0.01 * self.at(flat, nits))
+        out = [p['nits'] for p in up]
+        self.assertTrue(all(b >= a * 0.995 - 1e-4 for a, b in zip(out, out[1:])), 'still increasing')
+        # on a dim display too: the output curve's headroom grows with the setting
+        _, dflat = self.dump(60, 5, display_peak=60, display_black=0)
+        _, dup = self.dump(60, 5, display_peak=60, display_black=0, shadow_lift=1)
+        self.assertAlmostEqual(self.at(dup, 0.5) / self.at(dflat, 0.5), 2, delta=0.08)
+
+    def test_curve_knobs_reach_their_curves(self):
+        def curve(**settings):
+            return [p['nits'] for p in self.dump(1000, 20, display_peak=200, **settings)[1]]
+        for name, knob, a, b in (('reinhard', 'contrast', 0.2, 0.8), ('bt2390', 'knee_offset', 0.6, 1.6),
+                                 ('mobius', 'linear_knee', 0.15, 0.6), ('spline', 'slope_offset', 0.05, 0.8)):
+            lo, hi = curve(curve=name, **{knob: a}), curve(curve=name, **{knob: b})
+            self.assertNotEqual(lo, hi, f'{name}: {knob} changes the curve')
+            for out in (lo, hi):
+                self.assertTrue(all(y >= x * 0.995 - 1e-3 for x, y in zip(out, out[1:])), f'{name} {knob}')
+                self.assertAlmostEqual(out[-1], 200, delta=2, msg=f'{name} {knob}')
+        for name in ('st2094-10', 'mobius'):
+            self.assertAlmostEqual(curve(curve=name)[-1], 200, delta=2, msg=name)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)

@@ -78,6 +78,23 @@ class StoreTest(unittest.TestCase):
         self.assertEqual((e['knee_default'], e['knee_min'], e['knee_max'], e['slope_tuning'], e['dark_boost']),
                          ('0.3', '0.05', '0.9', '2.5', '0.5'))
 
+    def test_picture_and_dynamics_settings_reach_the_engine_and_the_module(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        keys = ('shadow_lift', 'index_luma', 'peak_mix', 'peak_limit', 'la_cut', 'knee_offset', 'linear_knee',
+                'slope_offset', 'light_min')
+        e = engine(self.run)
+        self.assertEqual([e[k] for k in keys], ['0', '0', '1', '0', '1.0', '1.0', '0.3', '0.2', '0.0'])
+        s.change(lambda d: (d['profiles'][0].update(shadow_lift=0.5, highlight_colour='balanced',
+                                                    peak_limit='maxcll', lookahead_cut=0.6, curve='bt2390',
+                                                    bt2390_knee=1.4),
+                            d['processor'].update(light_mode='on', light_min=35)))
+        e = engine(self.run)
+        self.assertEqual([e[k] for k in keys], ['0.5', '1', '0.5', '1', '0.6', '1.4', '0.3', '0.2', '0.35'])
+        self.assertEqual(e['curve'], 'bt2390')
+        s.change(lambda d: d['profiles'][0].update(highlight_colour='luminance', curve='mobius'))
+        e = engine(self.run)
+        self.assertEqual((e['index_luma'], e['peak_mix'], e['curve']), ('1', '0', 'mobius'))
+
     def test_a_profile_saved_before_a_setting_existed_gets_its_default(self):
         os.makedirs(os.path.dirname(self.settings))
         with open(self.settings, 'w') as f:

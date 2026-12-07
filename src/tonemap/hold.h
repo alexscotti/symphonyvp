@@ -29,5 +29,8 @@ void capture_exit(void);
  * display-side search found (frame pixels: top left bottom right, frame W H). */
 void tm_queue_captured(const struct vp_tm_frame *r);
 void tm_bars(u32 *t, u32 *l, u32 *b, u32 *r, u32 *fw, u32 *fh);
+/* tonemap_main.c: the input's HDR static metadata now, into four u32
+ * (max_cll, max_fall, master_max, master_min of struct vp_tm_frame). */
+void tm_meta(u32 *four);
 
 #endif

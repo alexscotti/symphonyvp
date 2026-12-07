@@ -57,15 +57,22 @@ picture at once.
 | Curve | The tone mapping function, from libplacebo: Spline (default), BT.2390, BT.2446a, ST 2094-40, Reinhard, Hable, Clip. |
 | Brightness | Exposure before the curve, in quarter stops (EV, as on a camera). 0 shows the film as mastered; +1 doubles the light going into the curve (brighter midtones and shadows, highlights compressed harder); -1 halves it. For taste or the room, such as a dark film on a dim screen; Display Peak should stay at your display's measured value. |
 | Scene Adaptation | How far the curve's knee follows the scene's average brightness. |
-| Contrast | Spline only: higher keeps midtone contrast, lower keeps highlight detail. |
+| Contrast | Spline and Reinhard: higher keeps midtone contrast, lower keeps highlight detail. |
+| Shadow Lift | Raises the darkest part of the picture, in quarter stops up to one: in full below 1 nit, less up to 5 nits, nothing above. For a room or screen that swallows shadow detail. |
+| Highlight Colour | What each pixel is tone mapped by. Preserve hue (the default): its brightest colour channel, so no colour ever clips and saturated colours come out darker. Luminance: its brightness as the eye sees it, so saturated colours keep their brightness; a very bright saturated colour can reach the top of a channel and lose some saturation there. Balanced: by luminance, with the curve made for a peak half way between the two, so fewer colours reach the top. Luminance and Balanced measure the picture in the look-ahead; with Look-ahead off the curve is made from Preserve hue's measurements, which is safe but darker than it need be. |
 | Dark Scene Boost | Brightens scenes whose brightest part is below Display Peak, the more the darker the scene: Low, Medium and High give a quarter, a half and three quarters of the stops the scene sits below Display Peak, counting at most two (so at most half a stop, one stop, one and a half). The scene keeps its shape and stays below Display Peak, so nothing clips; scenes at or above Display Peak are not changed. For a dim display, such as a projector, where dark films look too dark. Off shows every scene as mastered. |
 | Knee Position | Where the curve's knee sits between black and the scene's peak when the scene's average does not place it. Lower gives the highlights more of the range. |
 | Knee Range | How far the knee may follow the scene's average brightness: Narrow, Normal or Wide. |
 | Highlight Slope | Spline only: how fast the curve goes from straight, for a scene barely above Display Peak, to fully curved, for one far above it. |
+| Slope Offset | Spline only: the least the curve bends, for a scene barely above Display Peak. |
+| BT.2390 Knee | BT.2390 only: moves the point where the roll-off starts; 1.0 is the recommendation's. |
+| Mobius Knee | Mobius only: the share of the range below which the picture is left as it is. |
 | Mode | Dynamic: the curve follows each scene's measured peak. Static: a fixed source peak (1000 to 10000 nits). |
 | Peak Percentile | Which share of the brightest pixels count as the peak (99.995 by default). |
 | Smoothing | Over how many frames the measured peak is smoothed. |
 | Scene Cut | How readily a jump in brightness counts as a new scene. |
+| Source Peak Limit | Off (the default), MaxCLL or Mastering peak: the measured peak is never taken above the film's own figure, as the source sends it (the Dashboard shows both). The figures are missing or wrong on many discs, so Off trusts the measurement alone. |
+| Look-ahead Scene Break | With Look-ahead: how strong a change of brightness must be for the frames after it to count as a new scene, which the curve neither prepares for nor carries over. 1.0 (the default): a full scene cut only. Lower: smaller changes break the scene too, so the curve follows them on their frame and stops easing across them. |
 
 The measured peak follows libplacebo's own peak detection; letterbox bars do
 not count towards the average.
@@ -159,6 +166,7 @@ controller drives it.
 | Light Speed | How readily the light comes down. Slow (the default) waits for a clearly darker picture and dims gently, so changes are hardest to see; Fast follows the picture closely. The light always rises at once, so highlights are never held back. |
 | Light Delay | How long after the controller reports a new level the picture's compensation starts (0 to 600 ms, default 150), for a projector that reaches the level a moment after it reports it. |
 | Light Ramp | How long the compensation takes to move to the new level (0 to 800 ms, default 400), to follow an iris that travels rather than jumps. 0: at once. |
+| Lowest Light | The least light the projector can give, in % of full: its iris closed as far as it goes, or its lowest laser level. The box never asks for less, and it keeps for the highlights the precision it would spend on levels the projector cannot reach. Unknown (the default): down to 20 nits of white. |
 
 The defaults were set by eye on a JVC RS540 (a lamp projector with a
 mechanical iris). Tune Light Delay and Light Ramp on your projector until a

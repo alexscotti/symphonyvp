@@ -89,9 +89,41 @@ static char vf_info[200] = "";
 module_param_string(vf_info, vf_info, sizeof(vf_info), 0444);
 static bool vf_described;
 
+/* The input's HDR static metadata, as vdin puts the receiver's on each
+ * frame (vdin_set_drm_data): MaxCLL, MaxFALL, the mastering display's
+ * luminance pair. 0: none. */
+static u32 meta[4];
+static char hdr_meta[80] = "";
+module_param_string(hdr_meta, hdr_meta, sizeof(hdr_meta), 0444);
+MODULE_PARM_DESC(hdr_meta, "the input's HDR metadata: max_cll max_fall master[0] master[1]");
+
+void tm_meta(u32 *four)
+{
+	int i;
+
+	for (i = 0; i < 4; i++)
+		four[i] = READ_ONCE(meta[i]);
+}
+
 void hold_frame_in(struct vframe_s *vf, u32 seq)
 {
 	const struct canvas_config_s *c = &vf->canvas0_config[0];
+	const struct vframe_master_display_colour_s *md = &vf->prop.master_display_colour;
+	u32 m[4] = { 0 };
+
+	if (md->present_flag) {
+		m[0] = md->content_light_level.max_content;
+		m[1] = md->content_light_level.max_pic_average;
+		m[2] = md->luminance[0];
+		m[3] = md->luminance[1];
+	}
+	if (memcmp(m, meta, sizeof(m))) {
+		int i;
+
+		for (i = 0; i < 4; i++)
+			WRITE_ONCE(meta[i], m[i]);
+		scnprintf(hdr_meta, sizeof(hdr_meta), "%u %u %u %u", m[0], m[1], m[2], m[3]);
+	}
 
 	capture_frame(vf, seq);
 	if (vf_described)
@@ -125,6 +157,55 @@ int get_video_mute(void);
 #define RX_MUTE_BLACK ((0x0 << 20) | (0x200 << 10) | 0x200)   /* rx_mute_vpp's YUV black */
 #define CLIP_MAX_OPEN 0x3fffffff
 #define CLIP_MIN_OPEN 0x0
+
+/* What the gain is indexed by (the HDR2 block's adaptive scale, set_hdr2_v0.c
+ * "0: adaptive scaler mode(Ys); 1: max linear(RGB max)"). The kernel sets 1
+ * for HDR to SDR with coefficients of 1.0 each; index_mode 1 makes it 0 with
+ * the kernel's own luminance coefficients (ys_coef 269 694 61 of 1024, its
+ * x shift 10). Measured on the Cube 2026-12-07 (a paused fire frame, the
+ * output pictured before, during and after): the same curve gives saturated
+ * colours more gain (28369 of 129600 pixels brighter, none darker), a channel
+ * taken past white stops at white (no wrap), and 1 again gives back the same
+ * picture. The kernel writes its own values whenever it sets the HDR mode up
+ * again, so the hook looks every frame. */
+#define VD1_HDR2_ADPS_CTRL  0x3828
+#define VD1_HDR2_ADPS_COEF0 0x382e
+#define VD1_HDR2_ADPS_COEF1 0x382f
+#define ADPS_MODE_MASK 0x3
+#define ADPS_YS_COEF0 ((694 << 16) | 269)
+#define ADPS_YS_COEF1 61
+static uint index_mode;
+module_param(index_mode, uint, 0644);
+MODULE_PARM_DESC(index_mode, "the gain is indexed by 0: max(R,G,B) (the kernel's), 1: luminance");
+static uint index_now;
+module_param(index_now, uint, 0444);
+MODULE_PARM_DESC(index_now, "what the hardware is set to: 0 max(R,G,B), 1 luminance");
+static u32 max_coef0, max_coef1;		/* the kernel's coefficients for max(R,G,B) */
+static bool max_coef_known;
+
+static void index_apply(bool luma)
+{
+	u32 ctrl = aml_read_vcbus(VD1_HDR2_ADPS_CTRL);
+	bool is_luma = (ctrl & ADPS_MODE_MASK) == 0;
+
+	if (!is_luma && (ctrl & ADPS_MODE_MASK) != 1)
+		return;				/* neither of the two modes: not ours to touch */
+	if (!is_luma && !max_coef_known) {	/* the kernel's own, to put back */
+		max_coef0 = aml_read_vcbus(VD1_HDR2_ADPS_COEF0);
+		max_coef1 = aml_read_vcbus(VD1_HDR2_ADPS_COEF1);
+		max_coef_known = true;
+	}
+	if (luma && !is_luma) {
+		aml_write_vcbus(VD1_HDR2_ADPS_COEF0, ADPS_YS_COEF0);
+		aml_write_vcbus(VD1_HDR2_ADPS_COEF1, ADPS_YS_COEF1);
+		aml_write_vcbus(VD1_HDR2_ADPS_CTRL, ctrl & ~ADPS_MODE_MASK);
+	} else if (!luma && is_luma && max_coef_known) {
+		aml_write_vcbus(VD1_HDR2_ADPS_COEF0, max_coef0);
+		aml_write_vcbus(VD1_HDR2_ADPS_COEF1, max_coef1);
+		aml_write_vcbus(VD1_HDR2_ADPS_CTRL, (ctrl & ~ADPS_MODE_MASK) | 1);
+	}
+	WRITE_ONCE(index_now, luma ? 1 : 0);
+}
 
 /* Starts as the kernel's static HDR->SDR curve (oo_y_lut_hdr_sdr_def). */
 static int lut[VP_TM_POINTS] = {
@@ -584,6 +665,7 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 	u32 shown = hold_shown_seq();
 	int i;
 
+	index_apply(READ_ONCE(index_mode) == 1);
 	spin_lock_irqsave(&state_lock, flags);
 	use_client = client_valid &&
 		time_before(jiffies, client_at + msecs_to_jiffies(VP_TM_CLIENT_TIMEOUT_MS));
@@ -619,6 +701,8 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 		r->seq = shown;
 		for (i = 0; i < VP_TM_BINS; i++)
 			r->hist[i] = hist && hist[i] > 0 ? hist[i] : 0;
+		memset(r->lhist, 0, sizeof(r->lhist));
+		tm_meta(&r->max_cll);
 		r->pixels = total;
 		queue_wr++;
 	}
@@ -783,6 +867,7 @@ static void __exit tonemap_exit(void)
 	capture_exit();
 	WRITE_ONCE(tmo->pre_hdr10_tmo_alg, NULL);
 	vp_hdr_hist_window_set(0, 0, 0, 0, 0);	/* the whole frame again */
+	index_apply(false);			/* and the kernel's index */
 	/* Let a vsync already inside the hook finish before the code goes away. */
 	msleep(200);
 	misc_deregister(&tm_dev);

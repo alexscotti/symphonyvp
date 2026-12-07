@@ -51,8 +51,9 @@ LOOKAHEAD_RATE = 24                    # the rate assumed before any input is se
 # remote-style UIs).
 
 CURVES = [('spline', 'Spline'), ('bt2390', 'BT.2390'), ('bt2446a', 'BT.2446a'),
-          ('st2094-40', 'ST 2094-40'), ('reinhard', 'Reinhard'), ('hable', 'Hable'),
-          ('clip', 'Clip')]
+          ('st2094-40', 'ST 2094-40'), ('st2094-10', 'ST 2094-10'), ('reinhard', 'Reinhard'),
+          ('mobius', 'Mobius'), ('hable', 'Hable'), ('clip', 'Clip')]
+KNEE_CURVES = ['spline', 'st2094-40', 'st2094-10']     # the curves whose knee follows the scene (libplacebo)
 PEAK_STOPS = [20, 30, 40, 48, 60, 70, 80, 90, 100, 120, 150, 200, 250, 300, 400, 500, 600, 800, 1000, 1500, 2000, 4000]
 
 PROFILE_SCHEMA = [
@@ -76,25 +77,52 @@ PROFILE_SCHEMA = [
      'choices': [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], 'default': 'medium',
      'help': "How far the curve's knee follows the scene's average brightness (libplacebo knee adaptation)."},
     {'key': 'contrast', 'group': 'PICTURE', 'label': 'Contrast', 'type': 'number',
-     'min': 0, 'max': 1, 'step': 0.1, 'default': 0.5,
-     'help': 'Spline curve only: higher keeps midtone contrast, lower keeps highlight detail.'},
+     'min': 0, 'max': 1, 'step': 0.1, 'default': 0.5, 'when': {'curve': ['spline', 'reinhard']},
+     'help': 'Spline and Reinhard curves: higher keeps midtone contrast, lower keeps highlight detail.'},
+    {'key': 'shadow_lift', 'group': 'PICTURE', 'label': 'Shadow Lift', 'type': 'number',
+     'unit': 'EV', 'min': 0, 'max': 1, 'step': 0.25, 'default': 0,
+     'help': 'Raises the darkest part of the picture, in stops: in full below 1 nit, less up to 5 nits, '
+             'nothing above. For a room or screen that swallows shadow detail.'},
+    {'key': 'highlight_colour', 'group': 'PICTURE', 'label': 'Highlight Colour', 'type': 'choice',
+     'choices': [['hue', 'Preserve hue'], ['balanced', 'Balanced'], ['luminance', 'Luminance']],
+     'default': 'hue',
+     'help': 'What a pixel is tone mapped by. Preserve hue: its brightest colour channel, so no colour '
+             'ever clips, and saturated colours come out darker. Luminance: its brightness as the eye '
+             'sees it, so saturated colours keep their brightness; a very bright saturated colour can '
+             'reach the top of a channel and lose saturation there. Balanced: luminance, with the curve '
+             'made for a peak half way between the two. Luminance and Balanced measure the picture '
+             'in the look-ahead: with Look-ahead off they are tone mapped by luminance with the '
+             'measurements of Preserve hue.'},
     {'key': 'dark_boost', 'group': 'PICTURE', 'label': 'Dark Scene Boost', 'type': 'choice',
      'choices': [['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], 'default': 'off',
      'help': 'Brightens scenes whose brightest part is below Display Peak, the more the darker the scene '
              '(at most half a stop, one stop, one and a half stops). The scene keeps its shape and never '
              'reaches Display Peak, so nothing clips. Scenes at or above Display Peak are not changed.'},
     {'key': 'knee_position', 'group': 'CURVE SHAPE', 'label': 'Knee Position', 'type': 'number',
-     'min': 0.2, 'max': 0.6, 'step': 0.05, 'default': 0.4,
+     'min': 0.2, 'max': 0.6, 'step': 0.05, 'default': 0.4, 'when': {'curve': KNEE_CURVES},
      'help': "Where the curve's knee sits between black and the scene's peak when the scene's average "
              'does not place it (libplacebo knee_default). Lower: the highlights get more of the range.'},
     {'key': 'knee_range', 'group': 'CURVE SHAPE', 'label': 'Knee Range', 'type': 'choice',
      'choices': [['narrow', 'Narrow'], ['normal', 'Normal'], ['wide', 'Wide']], 'default': 'normal',
+     'when': {'curve': KNEE_CURVES},
      'help': "How far the knee may follow the scene's average brightness (libplacebo knee_minimum and "
              'knee_maximum: 0.2-0.7, 0.1-0.8, 0.05-0.9 of the range).'},
     {'key': 'highlight_slope', 'group': 'CURVE SHAPE', 'label': 'Highlight Slope', 'type': 'number',
-     'min': 0.5, 'max': 3, 'step': 0.25, 'default': 1.5,
+     'min': 0.5, 'max': 3, 'step': 0.25, 'default': 1.5, 'when': {'curve': 'spline'},
      'help': 'Spline curve only: how fast the curve moves from straight (a scene barely above Display Peak) '
              'to fully curved (far above it) (libplacebo slope_tuning).'},
+    {'key': 'slope_offset', 'group': 'CURVE SHAPE', 'label': 'Slope Offset', 'type': 'number',
+     'min': 0, 'max': 1, 'step': 0.05, 'default': 0.2, 'when': {'curve': 'spline'},
+     'help': 'Spline curve only: the least the curve bends, for a scene barely above Display Peak '
+             '(libplacebo slope_offset).'},
+    {'key': 'bt2390_knee', 'group': 'CURVE SHAPE', 'label': 'BT.2390 Knee', 'type': 'number',
+     'min': 0.5, 'max': 2, 'step': 0.1, 'default': 1.0, 'when': {'curve': 'bt2390'},
+     'help': 'BT.2390 curve only: moves the point where the roll-off starts; 1.0 is the '
+             'recommendation\'s (libplacebo knee_offset).'},
+    {'key': 'mobius_knee', 'group': 'CURVE SHAPE', 'label': 'Mobius Knee', 'type': 'number',
+     'min': 0.1, 'max': 0.9, 'step': 0.05, 'default': 0.3, 'when': {'curve': 'mobius'},
+     'help': 'Mobius curve only: the share of the range below which the picture is left as it is '
+             '(libplacebo linear_knee).'},
     {'key': 'mode', 'group': 'DYNAMICS', 'label': 'Mode', 'type': 'choice',
      'choices': [['dynamic', 'Dynamic'], ['fixed', 'Static (fixed source peak)']], 'default': 'dynamic'},
     {'key': 'fixed_source_peak', 'group': 'DYNAMICS', 'label': 'Fixed Source Peak', 'type': 'choice',
@@ -109,6 +137,18 @@ PROFILE_SCHEMA = [
      'choices': [['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']],
      'default': 'medium', 'when': {'mode': 'dynamic'},
      'help': 'How readily a jump in scene brightness resets the smoothing.'},
+    {'key': 'peak_limit', 'group': 'DYNAMICS', 'label': 'Source Peak Limit', 'type': 'choice',
+     'choices': [['off', 'Off'], ['maxcll', 'MaxCLL'], ['mastering', 'Mastering peak']], 'default': 'off',
+     'when': {'mode': 'dynamic'},
+     'help': "The measured peak is never taken above the film's own figure: MaxCLL (its brightest "
+             'pixel) or the peak of the display it was mastered on, as the source sends them. Off '
+             'trusts the measurement alone: the figures are missing or wrong on many discs.'},
+    {'key': 'lookahead_cut', 'group': 'DYNAMICS', 'label': 'Look-ahead Scene Break', 'type': 'number',
+     'min': 0.2, 'max': 1, 'step': 0.1, 'default': 1.0, 'when': {'mode': 'dynamic'},
+     'help': 'With Look-ahead: how strong a change of brightness must be for the frames after it to '
+             'count as a new scene, which the curve does not prepare for or carry over. 1.0: a full '
+             'scene cut only (as Scene Cut decides it). Lower: smaller changes break the scene too, so '
+             'the curve follows them at once and stops easing across them.'},
     {'key': 'measure', 'group': 'MEASUREMENT', 'label': 'Measure', 'type': 'choice',
      'choices': [['bars', 'Picture (without black bars)'], ['bars_subs', 'Picture, without the subtitle band'],
                  ['frame', 'Whole frame']], 'default': 'bars',
@@ -229,6 +269,13 @@ PROCESSOR_SCHEMA = [
      'when': {'light_mode': 'on'},
      'help': 'How long the compensation takes to move to the new level, to follow an iris that '
              'travels rather than jumps. 0: at once.'},
+    {'key': 'light_min', 'group': 'LIGHT', 'label': 'Lowest Light', 'type': 'choice', 'unit': '%',
+     'choices': [[n, str(n) if n else 'Unknown'] for n in (0, 15, 20, 25, 30, 35, 40, 50, 60, 70, 80)],
+     'default': 0, 'when': {'light_mode': 'on'},
+     'help': "The least light the projector can give, in % of full (its iris closed as far as it "
+             'goes, or its lowest laser level). The box never asks for less, and it keeps the '
+             'precision it would spend on levels the projector cannot reach for the highlights. '
+             'Unknown: down to 20 nits of white.'},
     {'key': 'stereo', 'group': '3D', 'label': '3D Input', 'type': 'choice',
      'choices': [['auto', '3D (frame packing)'], ['2d', '2D (left eye)']], 'default': 'auto',
      'help': '3D from the source (Blu-ray 3D, frame packing): passed on as 3D when the display '
@@ -246,6 +293,8 @@ PROCESSOR_SCHEMA = [
 ]
 KNEE = {'low': 0.2, 'medium': 0.4, 'high': 0.7}
 KNEE_RANGE = {'narrow': (0.2, 0.7), 'normal': (0.1, 0.8), 'wide': (0.05, 0.9)}
+HIGHLIGHT = {'hue': (0, 1), 'balanced': (1, 0.5), 'luminance': (1, 0)}   # vpd index_luma, peak_mix
+PEAK_LIMIT = {'off': 0, 'maxcll': 1, 'mastering': 2}
 DARK_BOOST = {'off': 0, 'low': 0.25, 'medium': 0.5, 'high': 0.75}   # share of the stops below Display Peak (at most 2)
 COMPARE_S = 30
 def lookahead_frames_of(proc, rate):
@@ -458,6 +507,12 @@ class Store:
                  f"knee_default={p['knee_position']}",
                  f"knee_min={KNEE_RANGE[p['knee_range']][0]}", f"knee_max={KNEE_RANGE[p['knee_range']][1]}",
                  f"slope_tuning={p['highlight_slope']}", f"dark_boost={DARK_BOOST[p['dark_boost']]}",
+                 f"slope_offset={p['slope_offset']}", f"knee_offset={p['bt2390_knee']}",
+                 f"linear_knee={p['mobius_knee']}", f"shadow_lift={p['shadow_lift']}",
+                 f"index_luma={HIGHLIGHT[p['highlight_colour']][0]}",
+                 f"peak_mix={HIGHLIGHT[p['highlight_colour']][1]}",
+                 f"peak_limit={PEAK_LIMIT[p['peak_limit']]}", f"la_cut={p['lookahead_cut']}",
+                 f"light_min={self.data['processor'].get('light_min', 0) / 100}",
                  f"light={1 if self.data['processor'].get('light_mode') == 'on' else 0}",
                  f"light_max_area={self.data['processor'].get('light_max_area', 1)}",
                  f"light_strength={self.data['processor'].get('light_strength', 0.1)}",
@@ -503,6 +558,10 @@ class Store:
                           str(self.lookahead_frames()), 'lookahead')
         self._write_param(os.path.join(self.tonemap_params, 'window_mode'),
                           str(WINDOW_MODE[p['measure']]), 'measure')
+        # the gain indexed by luminance, and the captured frames' luminance measured for it
+        for name in ('capture_luma', 'index_mode'):
+            self._write_param(os.path.join(self.tonemap_params, name),
+                              str(HIGHLIGHT[p['highlight_colour']][0]), 'highlight_colour')
         h, v = SCALERS[proc.get('scaling', 'auto')]
         changed = self._write_param(os.path.join(self.kernel_params, 'horz_scaler_filter_8tap'),
                                     str(h), 'scaling')
@@ -615,6 +674,22 @@ def read_text(path):
 FRAME_PACKED_LINES = (2205, 1470, 1201, 1005)
 
 
+def hdr_metadata(path='/sys/module/tonemap/parameters/hdr_meta'):
+    """The input's HDR static metadata as tonemap.ko has it from the frames:
+    MaxCLL, MaxFALL and the mastering display's peak (nits) and black (nits).
+    Absent when the source sends none."""
+    try:
+        cll, fall, mmax, mmin = (int(v) for v in (read_text(path) or '').split())
+    except ValueError:
+        return {}
+    out = {}
+    if cll:
+        out.update(max_cll=cll, max_fall=fall)
+    if mmax:
+        out.update(mastering_peak=mmax, mastering_black=mmin / 10000)
+    return out
+
+
 def input_signal():
     """The HDMI input as the receiver reports it (absent fields: unknown)."""
     t = read_text('/sys/class/hdmirx/hdmirx0/info') or ''
@@ -637,6 +712,7 @@ def input_signal():
             # LLDV is PQ video with no HDR infoframe (the kernel's vp_lldv labels it so)
             'eotf': 'PQ' if lldv or '2048' in eotf or '2084' in eotf else ('HLG' if 'HLG' in eotf else 'SDR'),
             'dolby_vision': (field('Dolby Vision') or '0') != '0',
+            **hdr_metadata(),
             'lldv': lldv,
             # frame packed 3D: two eyes and the space between them (1080p, 720p, 576p, 480p)
             'frame_packed': height in FRAME_PACKED_LINES}

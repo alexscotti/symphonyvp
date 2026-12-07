@@ -217,6 +217,8 @@ struct opts {
 	double light_fall;	/* the light falls at most this many stops a second */
 	double light_headroom;	/* a frame needs its level times this */
 	double light_hold;	/* the light falls only when the need is this share lower */
+	double light_delay_ms;	/* compensation starts this long after a reached level is reported */
+	double light_ramp_ms;	/* ... and moves to it over this long (the iris travels) */
 	char curve[32];
 	char gamma[16];		/* display gamma: 2.2, 2.4, bt1886 */
 };
@@ -262,6 +264,8 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "light_fall", &o->light_fall, 0.05, 10 },
 		{ "light_headroom", &o->light_headroom, 1, 2 },
 		{ "light_hold", &o->light_hold, 0, 0.9 },
+		{ "light_delay_ms", &o->light_delay_ms, 0, 2000 },
+		{ "light_ramp_ms", &o->light_ramp_ms, 0, 4000 },
 	};
 	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		if (strcmp(k, t[i].name))
@@ -372,7 +376,9 @@ static struct {
 	double wanted, applied, floor;	/* shares of full light */
 	double t, published, published_t;
 	double shown_at;		/* monotonic s of the last frame the curve was applied to */
-} light = { .wanted = 1, .applied = 1, .floor = 1, .published = -1 };
+	double tgt, prev, t_change;	/* reached level reported, the one before, when (realtime s) */
+	double frame_s;			/* the input's frame period (look-ahead: when a frame is shown) */
+} light = { .wanted = 1, .applied = 1, .floor = 1, .published = -1, .tgt = 1, .prev = 1, .frame_s = 1 / 24.0 };
 
 static int la_active;		/* the look-ahead is making the curves now */
 
@@ -859,13 +865,38 @@ static double light_out_scale(const struct opts *o)
 	return light.on ? output_scale(o->display_peak * light.floor) : output_scale(o->display_peak);
 }
 
-/* The settings the curves are made with: the display at the applied share. */
-static struct opts light_opts(const struct opts *o)
+static double now_real(void)
+{
+	struct timespec rt;
+	clock_gettime(CLOCK_REALTIME, &rt);
+	return rt.tv_sec + rt.tv_nsec / 1e9;
+}
+
+/* The share the projector gives at time t (realtime s): the reached level
+ * reported, from light_delay_ms after the report, moved to over
+ * light_ramp_ms (the iris travels): tuned by eye so the compensation lands
+ * with the light (user 2026-12-06, RS540). */
+static double light_applied_at(const struct opts *o, double t)
+{
+	double start = light.t_change + o->light_delay_ms / 1000;
+	double f;
+	if (t <= start)
+		return light.prev;
+	if (o->light_ramp_ms <= 0)
+		return light.tgt;
+	f = fmin(1, (t - start) / (o->light_ramp_ms / 1000));
+	return light.prev + (light.tgt - light.prev) * f;
+}
+
+/* The settings the curves are made with: the display at the share it will
+ * have when this frame is shown (t_show, realtime s). */
+static struct opts light_opts(const struct opts *o, double t_show)
 {
 	struct opts e = *o;
 	if (light.on) {
-		e.display_peak = o->display_peak * light.applied;
-		e.display_black = o->display_black * light.applied;
+		double a = fmax(light.floor, light_applied_at(o, t_show));
+		e.display_peak = o->display_peak * a;
+		e.display_black = o->display_black * a;
 	}
 	return e;
 }
@@ -914,21 +945,28 @@ static void light_step(const struct opts *o, double need, double mono)
 	}
 }
 
-/* The applied share vpapi last wrote (1 when none is fresh). */
-static double light_read_applied(void)
+/* The reached level vpapi last wrote (each frame): a new one starts a
+ * change at its report time; none fresh for LIGHT_APPLIED_MAX_AGE: full
+ * light, at once. */
+static void light_poll_applied(const struct opts *o)
 {
 	FILE *a = fopen(LIGHT_APPLIED, "r");
-	double share = 1, when = 0;
-	struct timespec rt;
-	if (!a)
-		return 1;
-	if (fscanf(a, "%lf %lf", &share, &when) != 2)
+	double share = 1, when = 0, now = now_real();
+	if (a) {
+		if (fscanf(a, "%lf %lf", &share, &when) != 2)
+			share = 1, when = 0;
+		fclose(a);
+	}
+	if (now - when > LIGHT_APPLIED_MAX_AGE || !(share > 0 && share <= 1)) {
 		share = 1;
-	fclose(a);
-	clock_gettime(CLOCK_REALTIME, &rt);
-	if (rt.tv_sec + rt.tv_nsec / 1e9 - when > LIGHT_APPLIED_MAX_AGE || !(share > 0 && share <= 1))
-		return 1;
-	return share;
+		when = now - 10;		/* no delay: the picture is right for full light now */
+	}
+	if (fabs(share - light.tgt) > 1e-4) {
+		light.prev = light_applied_at(o, now);
+		light.tgt = share;
+		light.t_change = when;
+	}
+	light.applied = light_applied_at(o, now);
 }
 
 /* Light modulation on or off (from the config): the floor and the output curve. */
@@ -956,7 +994,7 @@ int main(int argc, char **argv)
 		.display_peak = 200, .display_black = 0.005, .percentile = 99.995,
 		.smoothing = 20, .scene_low = 1.0, .scene_high = 3.0, .fixed_peak = 0,
 		.log_s = 60, .brightness_ev = 0, .contrast = 0.5, .knee = 0.4, .curve = "spline", .gamma = "2.2",
-		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0,
+		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL;
 	for (int a = 1; a < argc; a++) {
@@ -1041,7 +1079,11 @@ int main(int argc, char **argv)
 		if (f.kind == VP_TM_CAPTURED) {
 			/* Look-ahead: measured when captured; the frames leaving the
 			 * window get their curves, tagged, before they are shown. */
+			if (captured_at > 0 && mono - captured_at < 0.2)	/* the frame period, smoothed */
+				light.frame_s += 0.05 * ((mono - captured_at) - light.frame_s);
 			captured_at = mono;
+			if (light.on)
+				light_poll_applied(&o);
 			if (o.lookahead > 0 && la_push(&la, &o, &f)) {
 				struct la_frame x;
 				double pk, avg;
@@ -1062,7 +1104,7 @@ int main(int argc, char **argv)
 							need = fmax(need, la.w[(la.head + q) % LA_MAX].lvl);
 						light_step(&o, need, mono);
 					}
-					struct opts oc = light_opts(&o);
+					struct opts oc = light_opts(&o, now_real() + la.count * light.frame_s);
 					make_curve(&oc, fn, out_scale, pk, avg, x.f.frame, &tc);
 					tc.seq = x.f.seq;
 					tc.flags = VP_TM_CURVE_SEQ;
@@ -1103,7 +1145,9 @@ int main(int argc, char **argv)
 
 		struct vp_tm_curve c;
 		struct step st;
-		struct opts oc = light_opts(&o);
+		if (light.on)
+			light_poll_applied(&o);
+		struct opts oc = light_opts(&o, now_real());
 		if (!engine_frame(&eng, &oc, fn, out_scale, &f, &c, &st))
 			continue;
 		if (light.on && !ahead)		/* reacting: this frame alone decides */
@@ -1168,7 +1212,8 @@ int main(int argc, char **argv)
 				printf("vpd: recording stopped\n");
 			}
 			/* The share the projector reached (vpapi, from the controller). */
-			light.applied = light.on ? fmax(light.floor, light_read_applied()) : 1;
+			if (!light.on)
+				light.applied = 1;
 			/* A changed config file applies from the next frame. */
 			time_t m;
 			if (config && (m = mtime_of(config)) != config_mtime) {

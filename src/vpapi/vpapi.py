@@ -202,6 +202,15 @@ PROCESSOR_SCHEMA = [
      'help': 'How readily the light comes down: Slow waits for a clearly darker picture and '
              'dims gently (changes are hardest to see); Fast follows the picture closely. '
              'The light always rises at once, so highlights are never held back.'},
+    {'key': 'light_delay', 'group': 'LIGHT', 'label': 'Light Delay', 'type': 'choice', 'unit': 'ms',
+     'choices': [[n, str(n)] for n in range(0, 650, 50)], 'default': 0, 'when': {'light_mode': 'on'},
+     'help': "How long after the projector reports a new light level the picture's compensation "
+             'starts: set it so the change does not show (a mechanical iris takes a moment to move).'},
+    {'key': 'light_ramp', 'group': 'LIGHT', 'label': 'Light Ramp', 'type': 'choice', 'unit': 'ms',
+     'choices': [[n, str(n)] for n in (0, 100, 200, 300, 400, 600, 800)], 'default': 0,
+     'when': {'light_mode': 'on'},
+     'help': 'How long the compensation takes to move to the new level, to follow an iris that '
+             'travels rather than jumps. 0: at once.'},
     {'key': 'stereo', 'group': '3D', 'label': '3D Input', 'type': 'choice',
      'choices': [['auto', '3D (frame packing)'], ['2d', '2D (left eye)']], 'default': 'auto',
      'help': '3D from the source (Blu-ray 3D, frame packing): passed on as 3D when the display '
@@ -431,6 +440,8 @@ class Store:
                  f"light_strength={self.data['processor'].get('light_strength', 0.25)}",
                  f"light_fall={LIGHT_SPEED[self.data['processor'].get('light_speed', 'medium')][0]}",
                  f"light_hold={LIGHT_SPEED[self.data['processor'].get('light_speed', 'medium')][1]}",
+                 f"light_delay_ms={self.data['processor'].get('light_delay', 0)}",
+                 f"light_ramp_ms={self.data['processor'].get('light_ramp', 0)}",
                  f"lookahead={self.lookahead_frames()}"]
         os.makedirs(self.run_dir, exist_ok=True)
         path = os.path.join(self.run_dir, 'engine.conf')

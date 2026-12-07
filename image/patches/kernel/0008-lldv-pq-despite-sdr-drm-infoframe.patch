@@ -1,9 +1,11 @@
 SymphonyVP: LLDV input is PQ even with a DRM infoframe that says SDR
 
 Patch 0002 labels an LLDV input PQ / BT.2020 when it carries no DRM
-infoframe (the Dune, 2026-12-04). The CoreELEC AM9, sending LLDV through an
-HDFury Vertex2, also sends a DRM infoframe with EOTF SDR (measured
-2026-12-06: vdin dv:1 LL:1, hdr state 1, eotf 0), so vdin took that branch
+infoframe (the Dune, 2026-12-04). An LLDV input can also arrive with a DRM
+infoframe whose EOTF is SDR: seen when an HDFury Vertex2's LLDV strip
+(lldvdisable) is turned off during playback, after which the SDR infoframe
+stays (measured 2026-12-06: vdin dv:1 LL:1, hdr state 1, eotf 0; the player
+itself sent no DRM infoframe with LLDV). vdin took that branch
 and labelled the frames BT.709 SDR: the HDR10 path never saw them and the
 tone mapper got no frames. LLDV video is PQ whatever the infoframe says:
 with vp_lldv it is labelled PQ / BT.2020 there too, and the infoframe's
@@ -20,9 +22,9 @@ mastering data (which does not describe the video) is not passed on.
 +					(vf->signal_type & (~0xFF)));
 +			} else if (vdin_vp_lldv(devp)) {
 +				/* SymphonyVP: LLDV is PQ whatever a DRM
-+				 * infoframe says: the AM9 (through an HDFury)
-+				 * sends one with EOTF SDR (2026-12-06). Its
-+				 * mastering data does not describe the video.
++				 * infoframe says: after an HDFury's LLDV strip
++				 * is turned off mid-play one with EOTF SDR
++				 * stays. Its mastering data is not the video's.
 +				 */
 +				vf_dp->present_flag = false;
 +				vf_dp->content_light_level.present_flag = 0;

@@ -1,0 +1,90 @@
+SymphonyVP: force_sdr_out 3, BT.2020 processing labelled BT.709
+
+force_sdr_out 2 (the stock HDR->SDR conversion to BT.709) takes BT.2020 to
+BT.709 in a 3x3 matrix: every colour outside BT.709 is cut off at the
+channel. force_sdr_out 3 processes the picture as 1 does (no gamut
+conversion, BT.2020 output matrix) and labels the output plain SDR BT.709
+(AVI colorimetry, no DRM infoframe): SymphonyVP's 3D LUT (tonemap.ko), which
+sits after the layer, maps the colours into BT.709 and encodes them with the
+BT.709 matrix. Without a table loaded the picture is BT.2020 values shown
+as BT.709: pale, never garbled.
+
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-07 08:50:31
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-07 08:50:48
+@@ -569,7 +569,7 @@
+ static uint cur_vp_oe_seq;
+ #endif
+ module_param(force_sdr_out, uint, 0664);
+-MODULE_PARM_DESC(force_sdr_out, "\n hdr->sdr always: 0 off, 1 bt2020 container, 2 bt709\n");
++MODULE_PARM_DESC(force_sdr_out, "\n hdr->sdr always: 0 off, 1 bt2020 container, 2 bt709, 3 bt2020 processing labelled bt709\n");
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
+ int boot_hdr_policy(char *str)
+ {
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-07 08:50:31
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-07 08:50:48
+@@ -51,12 +51,16 @@
+ module_param(prime_mode, uint, 0664);
+ MODULE_PARM_DESC(prime_mode, "\n prime_mode\n");
+ 
+-/* SymphonyVP (force_sdr_out 1): the layer's output is SDR in a BT.2020 container */
++/* SymphonyVP (force_sdr_out 1 or 3): the layer's output is SDR in BT.2020.
++ * 3 is 1 with the output labelled BT.709: a 3D LUT after the layer (SymphonyVP's
++ * tonemap.ko) maps the colours into BT.709 and encodes them so, where the
++ * stock conversion (2) clips them in a matrix.
++ */
+ bool sdr_bt2020_layer(enum hdr_module_sel module_sel)
+ {
+ 	enum vd_path_e p;
+ 
+-	if (force_sdr_out != 1)
++	if (force_sdr_out != 1 && force_sdr_out != 3)
+ 		return false;
+ 	switch (module_sel) {
+ 	case VD1_HDR:
+@@ -79,7 +83,8 @@
+ 
+ static enum dest_hdr_type_e sdr_bt2020_dest(enum vd_path_e vd_path)
+ {
+-	return force_sdr_out == 1 && target_format[vd_path] == BT2020 ? DEST_HDR10 : DEST_NONE;
++	return (force_sdr_out == 1 || force_sdr_out == 3) && target_format[vd_path] == BT2020 ?
++		DEST_HDR10 : DEST_NONE;
+ }
+ 
+ #define INORM	50000
+@@ -2288,13 +2293,13 @@
+ 		}
+ 	}
+ 
+-	/* SymphonyVP: force_sdr_out, HDR->SDR in a BT.2020 (1) or BT.709 (2) container */
+-	if ((force_sdr_out == 1 || force_sdr_out == 2) &&
++	/* SymphonyVP: force_sdr_out, HDR->SDR in a BT.2020 (1, 3) or BT.709 (2) container */
++	if ((force_sdr_out >= 1 && force_sdr_out <= 3) &&
+ 	    cur_hdr_policy != 2 && !is_amdv_on() &&
+ 	    get_hdr_module_status(vd_path, vpp_index) == HDR_MODULE_ON &&
+ 	    (vd_path == VD1_PATH ||
+ 	     (vd_path == VD2_PATH && !is_video_layer_on(VD1_PATH)))) {
+-		enum output_format_e sdr = force_sdr_out == 1 ? BT2020 : BT709;
++		enum output_format_e sdr = force_sdr_out == 2 ? BT709 : BT2020;
+ 
+ 		switch (source_format[vd_path]) {
+ 		case HDRTYPE_HDR10:
+diff -ru a/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c b/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c
+--- a/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c	2026-12-07 08:50:31
++++ b/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c	2026-12-07 08:50:48
+@@ -894,6 +894,14 @@
+ 		sdr2020 = force_sdr_out == 1 && colormetry &&
+ 			hdr_transfer_feature == T_BT709 &&
+ 			hdr_color_feature == C_BT2020;
++		/* SymphonyVP (force_sdr_out 3): the same picture, which a 3D LUT
++		 * after the layer has made BT.709: it is labelled plain SDR.
++		 */
++		if (force_sdr_out == 3 && hdr_transfer_feature == T_BT709 &&
++		    hdr_color_feature == C_BT2020) {
++			hdr_color_feature = C_BT709;
++			colormetry = 0;
++		}
+ 	} else {
+ 		memset(&drm_config_data, 0, sizeof(struct master_display_info_s));
+ 	}

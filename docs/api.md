@@ -23,7 +23,7 @@ controller can browse for that service instead of using the name.
 | `GET /api/schema` | every setting a UI may show: `processor` and `profile` lists, `groups` (order). Each entry: `key`, `label`, `group`, `type` (`number`, `choice`, `text`), `default`, and `min`/`max`/`step` (+ `stops` for button UIs) or `choices` (`[value, label]`), optional `unit`, `help`, `when` (`{key: value}`: shown only then) |
 | `GET /api/light` | Light Modulation (see LIGHT below): `mode` (`on`/`off`), `wanted` (the share of full light the box wants, 0 to 1), `wanted_age_s`, `applied` (the share last reported, or null when no report came in the last 5 s), `applied_age_s` |
 | `GET /api/settings` | `processor`, `profiles` (each: `id`, `name` + every profile key), `active_profile`, `can_undo` |
-| `GET /api/status` | `api_version`, `version`, `processing`, `setting` and `compare_s` (see PROCESSING below), `lookahead` (`frames`, `ms`), `geometry` (as `GET /api/geometry`), `input` (`present`, `width`, `height`, `rate`, `colour_format`, `depth`, `eotf` PQ/HLG/SDR, `dolby_vision`, `lldv` (Dolby Vision low latency: PQ video the source mapped to the target in the EDID's Dolby Vision block, `lldv_target_nits`), and when the source sends HDR static metadata `max_cll`, `max_fall`, `mastering_peak`, `mastering_black` (nits)), `output` (`mode`, `colour_format`, `depth`, `signal`), `engine_running`, and while it runs `engine`: `frame`, `fps`, `lost`, `scene_cuts`, `curve_applied` (share of frames that got the engine's curve), `frame_peak_nits`, `frame_avg_nits` (above black), `smoothed_peak_nits`, `source_peak_nits`, `picture_share` (non-black share), `curve`, `display_peak`, `display_black`, `display_gamma` (the gamma the display is set to: `2.2`, the default, `2.4` or `bt1886`, which uses `display_peak` and `display_black`; the output curve follows it from the next frame), `output_curve` (`normal`/`scaled`), `output_scale`, `dark_boost_ev` (the Dark Scene Boost on the frame now, stops), `hist` (128 bins of max(R,G,B), PQ-uniform: bin i = PQ [i/128, (i+1)/128)), `lut_in_nits` and `lut_out` (the curve's 149 points: input nits, output as a share of display white) |
+| `GET /api/status` | `api_version`, `version`, `processing`, `setting` and `compare_s` (see PROCESSING below), `lookahead` (`frames`, `ms`), `geometry` (as `GET /api/geometry`), `input` (`present`, `width`, `height`, `rate`, `colour_format`, `depth`, `eotf` PQ/HLG/SDR, `dolby_vision`, `lldv` (Dolby Vision low latency: PQ video the source mapped to the target in the EDID's Dolby Vision block, `lldv_target_nits`), and when the source sends HDR static metadata `max_cll`, `max_fall`, `mastering_peak`, `mastering_black` (nits)), `output` (`mode`, `colour_format`, `depth`, `signal`), `engine_running`, and while it runs `engine`: `frame`, `fps`, `lost`, `scene_cuts`, `curve_applied` (share of frames that got the engine's curve), `frame_peak_nits`, `frame_avg_nits` (above black), `smoothed_peak_nits`, `source_peak_nits`, `picture_share` (non-black share), `curve`, `display_peak`, `display_black`, `display_gamma` (the gamma the display is set to: `2.2`, the default, `2.4` or `bt1886`, which uses `display_peak` and `display_black`; the output curve follows it from the next frame), `output_curve` (`normal`/`scaled`), `output_scale`, `gamut` (`bt2020`, `p3`, `bt709`: what the 3D table maps the colours into; `bt2020`: no table) and `gamut_map`, `dark_boost_ev` (the Dark Scene Boost on the frame now, stops), `hist` (128 bins of max(R,G,B), PQ-uniform: bin i = PQ [i/128, (i+1)/128)), `lut_in_nits` and `lut_out` (the curve's 149 points: input nits, output as a share of display white) |
 | | `measured`: the part of the frame the brightness is measured in (`left`, `right`, `top`, `bottom` in frame pixels, `width`, `height`) and the black `bars` found (`top`, `bottom`, `left`, `right`), when the processor reports them |
 | `GET /api/live` | Server-Sent Events: the status, four times a second, while connected |
 | `GET /api/export` | the whole settings file (a download) |
@@ -104,10 +104,16 @@ peak), `fixed_source_peak`, `peak_percentile`, `smoothing` (frames),
 `scene_cut` (off/low/medium/high), `measure` (group MEASUREMENT: `bars`,
 the default, the picture without black bars, found automatically; `bars_subs`,
 also without the bottom 15 % of the picture; `frame`, the whole frame),
-`output_mode` (group OUTPUT: `sdr2020`,
-the default, or `sdr709`; the output is SDR whatever the display accepts,
-`sdr2020` keeping HDR video's BT.2020 colours and labelling the output
-BT.2020; applied from the next frame). Processor settings, in groups `INPUT`,
+`output_mode` (group OUTPUT, the target colour space; the output is SDR
+whatever the display accepts: `sdr2020`, the default, HDR video's BT.2020
+colours as they are in a signal labelled BT.2020; `sdr2020_p3`, the colours
+mapped into P3 and sent in the same BT.2020 signal; `sdr709`, mapped into
+BT.709 and sent as BT.709) and `gamut_mapping` (for the last two: libplacebo's
+`perceptual`, the default, `softclip`, `relative`, `saturation`,
+`desaturate`, `darken`, `clip`, applied through the output's 3D table, 17
+points an axis, which is on only while frames are tone mapped; or `matrix`,
+for `sdr709` only: the chip's own conversion without the table, exact inside
+BT.709 and cut off outside); applied within a second. Processor settings, in groups `INPUT`,
 `SCREEN`, `SCALING` and `3D`, after `PROCESSING` (`processor_groups` in the
 schema).
 

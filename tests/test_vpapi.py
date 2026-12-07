@@ -114,9 +114,24 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(s.active()['output_mode'], 'sdr2020')        # the default
         with open(path) as f:
             self.assertEqual(f.read().strip(), '1')
+        self.assertEqual((engine(self.run)['gamut'], engine(self.run)['gamut_map']), ('bt2020', 'perceptual'))
+        # BT.709: BT.2020 processing labelled BT.709, the 3D table making it BT.709
         s.change(lambda d: d['profiles'][0].update(output_mode='sdr709'))
         with open(path) as f:
+            self.assertEqual(f.read().strip(), '3')
+        self.assertEqual((engine(self.run)['gamut'], engine(self.run)['gamut_map']), ('bt709', 'perceptual'))
+        # ... or the kernel's own matrix, and no table
+        s.change(lambda d: d['profiles'][0].update(gamut_mapping='matrix'))
+        with open(path) as f:
             self.assertEqual(f.read().strip(), '2')
+        self.assertEqual(engine(self.run)['gamut'], 'bt2020')
+        # P3 inside the BT.2020 signal (Matrix has no meaning there: Clip)
+        s.change(lambda d: d['profiles'][0].update(output_mode='sdr2020_p3'))
+        with open(path) as f:
+            self.assertEqual(f.read().strip(), '1')
+        self.assertEqual((engine(self.run)['gamut'], engine(self.run)['gamut_map']), ('p3', 'clip'))
+        s.change(lambda d: d['profiles'][0].update(gamut_mapping='relative'))
+        self.assertEqual((engine(self.run)['gamut'], engine(self.run)['gamut_map']), ('p3', 'relative'))
         self.assertRaises(ValueError, vpapi.check_value, vpapi.SCHEMA_BY_KEY['output_mode'], 'hdr')
 
     def test_display_gamma_reaches_the_engine(self):

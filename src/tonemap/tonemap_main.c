@@ -721,6 +721,11 @@ static DECLARE_DELAYED_WORK(clip_work, clip_check);
 
 static void clip_check(struct work_struct *w)
 {
+	static unsigned int frames_seen;
+	unsigned int f = READ_ONCE(frames);
+
+	lut3d_tick(f != frames_seen);		/* the hook ran since the last look: tone mapping */
+	frames_seen = f;
 	if (!get_video_mute_val(HDMI_RX_MUTE_SET) && get_video_mute() == VIDEO_MUTE_OFF &&
 	    (u32)aml_read_vcbus(VPP_VD1_CLIP_MISC0) == RX_MUTE_BLACK &&
 	    (u32)aml_read_vcbus(VPP_VD1_CLIP_MISC1) == RX_MUTE_BLACK) {
@@ -782,6 +787,16 @@ static ssize_t tm_write(struct file *file, const char __user *buf, size_t len, l
 	unsigned long flags;
 	int i;
 
+	if (len == sizeof(struct vp_tm_lut3d)) {	/* the output's 3D LUT */
+		struct vp_tm_lut3d *l = memdup_user(buf, len);
+		int ret;
+
+		if (IS_ERR(l))
+			return PTR_ERR(l);
+		ret = l->version == VP_TM_VERSION ? lut3d_set(l) : -EINVAL;
+		kfree(l);
+		return ret ? ret : len;
+	}
 	if (len != sizeof(*c))
 		return -EINVAL;
 	c = memdup_user(buf, sizeof(*c));
@@ -863,6 +878,7 @@ static int __init tonemap_init(void)
 static void __exit tonemap_exit(void)
 {
 	cancel_delayed_work_sync(&clip_work);
+	lut3d_exit();
 	hold_exit();
 	capture_exit();
 	WRITE_ONCE(tmo->pre_hdr10_tmo_alg, NULL);

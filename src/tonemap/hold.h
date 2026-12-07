@@ -33,4 +33,10 @@ void tm_bars(u32 *t, u32 *l, u32 *b, u32 *r, u32 *fw, u32 *fh);
  * (max_cll, max_fall, master_max, master_min of struct vp_tm_frame). */
 void tm_meta(u32 *four);
 
+struct vp_tm_lut3d;
+/* lut3d.c: the output's 3D LUT. */
+int lut3d_set(const struct vp_tm_lut3d *l);
+void lut3d_tick(bool tone_mapping);
+void lut3d_exit(void);
+
 #endif

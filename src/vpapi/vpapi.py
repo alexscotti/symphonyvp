@@ -156,11 +156,28 @@ PROFILE_SCHEMA = [
             'automatically (top, bottom, left, right); subtitles in a bar are never measured. '
             'Without the subtitle band also leaves out the bottom of the picture, where '
             'subtitles inside the picture appear.'},
-    {'key': 'output_mode', 'group': 'OUTPUT', 'label': 'Output Mode', 'type': 'choice',
-     'choices': [['sdr709', 'SDR BT.709'], ['sdr2020', 'SDR BT.2020']], 'default': 'sdr2020',
-     'help': 'The output is always SDR, whatever the display accepts. SDR BT.2020 keeps '
-             "HDR video's BT.2020 colours and tells the display BT.2020 (for a display with a "
-             'BT.2020 SDR mode, such as a projector); SDR BT.709 converts the colours to BT.709.'},
+    {'key': 'output_mode', 'group': 'OUTPUT', 'label': 'Target Colour Space', 'type': 'choice',
+     'choices': [['sdr2020', 'BT.2020'], ['sdr2020_p3', 'DCI-P3 (BT.2020 signal)'], ['sdr709', 'BT.709']],
+     'default': 'sdr2020',
+     'help': "The colours the display can show. The output is always SDR. BT.2020: HDR video's "
+             'colours as they are, in a signal labelled BT.2020 (for a display with a BT.2020 SDR mode '
+             'that maps them itself). DCI-P3: the colours are mapped into P3 by the box and sent in the '
+             'same BT.2020 signal, for a display that takes BT.2020 but shows about P3, such as most '
+             'projectors. BT.709: mapped into BT.709 and sent as BT.709, for a display with no BT.2020 '
+             'SDR mode.'},
+    {'key': 'gamut_mapping', 'group': 'OUTPUT', 'label': 'Gamut Mapping', 'type': 'choice',
+     'choices': [['perceptual', 'Perceptual'], ['softclip', 'Soft clip'], ['relative', 'Relative'],
+                 ['saturation', 'Saturation'], ['desaturate', 'Desaturate'], ['darken', 'Darken'],
+                 ['clip', 'Clip'], ['matrix', 'Matrix (BT.709 only)']],
+     'default': 'perceptual', 'when': {'output_mode': ['sdr2020_p3', 'sdr709']},
+     'help': "How colours outside the target are brought into it (libplacebo's functions, through the "
+             "output's 3D table). Perceptual: all colours move a little so the saturated ones keep "
+             'their differences. Soft clip and Relative: colours inside stay, the ones outside are '
+             'brought to the edge with their hue kept. Saturation: stretched to the edge, vivid. '
+             'Desaturate and Darken: toward white or toward black. Clip: each channel cut off. Matrix: '
+             "the chip's own conversion to BT.709 without the table, exact for every colour inside "
+             'BT.709 and cut off outside; the table is approximate for the most saturated colours '
+             '(17 points an axis).'},
 ]
 PROCESSOR_SCHEMA = [
     {'key': 'processing', 'group': 'PROCESSING', 'label': 'Processing', 'type': 'choice',
@@ -321,7 +338,19 @@ VIDEO_CLASS = '/sys/class/video'
 # Settings the kernel applies: aml_media parameters (our kernel's patch
 # image/patches/kernel/0001-force-sdr-out-bt2020-container.patch).
 KERNEL_PARAMS = '/sys/module/aml_media/parameters'
-FORCE_SDR_OUT = {'sdr2020': 1, 'sdr709': 2}
+# aml_media force_sdr_out: 1 BT.2020 signal; 2 the kernel's matrix to BT.709; 3 BT.2020 processing labelled
+# BT.709 (kernel patch 0009), the 3D table making it BT.709
+def force_sdr_out_of(p):
+    if p['output_mode'] != 'sdr709':
+        return 1
+    return 2 if p['gamut_mapping'] == 'matrix' else 3
+
+
+def gamut_of(p):
+    """vpd's gamut and gamut_map: what its 3D table maps the colours into, and how."""
+    table = p['gamut_mapping'] != 'matrix'
+    gamut = {'sdr2020': 'bt2020', 'sdr2020_p3': 'p3', 'sdr709': 'bt709' if table else 'bt2020'}[p['output_mode']]
+    return gamut, (p['gamut_mapping'] if table else 'clip')
 WINDOW_MODE = {'frame': 0, 'bars': 1, 'bars_subs': 2}     # tonemap.ko window_mode
 TONEMAP_PARAMS = '/sys/module/tonemap/parameters'
 SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1.5)}
@@ -504,6 +533,7 @@ class Store:
                  f"smoothing={p['smoothing']}", f"scene_low={low}", f"scene_high={high}",
                  f"fixed_peak={p['fixed_source_peak'] if p['mode'] == 'fixed' else 0}",
                  f"gamma={p['display_gamma']}",
+                 f"gamut={gamut_of(p)[0]}", f"gamut_map={gamut_of(p)[1]}",
                  f"knee_default={p['knee_position']}",
                  f"knee_min={KNEE_RANGE[p['knee_range']][0]}", f"knee_max={KNEE_RANGE[p['knee_range']][1]}",
                  f"slope_tuning={p['highlight_slope']}", f"dark_boost={DARK_BOOST[p['dark_boost']]}",
@@ -551,7 +581,7 @@ class Store:
         # Bypass: the stock HDR handling (force_sdr_out 0) and the chip's own
         # curve (hdr10_tm_sel 1) instead of ours (2, the tonemap.ko hook).
         self._write_param(os.path.join(self.kernel_params, 'force_sdr_out'),
-                          '0' if bypass else str(FORCE_SDR_OUT[p['output_mode']]), 'output_mode')
+                          '0' if bypass else str(force_sdr_out_of(p)), 'output_mode')
         self._write_param(os.path.join(self.kernel_params, 'hdr10_tm_sel'),
                           '1' if bypass else '2', 'processing')
         self._write_param(os.path.join(self.tonemap_params, 'lookahead'),

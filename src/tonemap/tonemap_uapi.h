@@ -16,6 +16,19 @@
  *          arrives for VP_TM_CLIENT_TIMEOUT_MS, the module falls back to its
  *          fixed curve (module parameter `lut`) until one does.
  *
+ *          A write of one struct vp_tm_lut3d instead sets the output's 3D
+ *          LUT (below).
+ *
+ * The 3D LUT (measured on the Cube 2026-12-07: a table of one colour
+ * replaced the whole picture, the identity table gave back the same picture
+ * byte for byte): 17 x 17 x 17 points on the output signal after the HDR
+ * block, which is Y'CbCr, 12 bits, limited range; point k of an axis is code
+ * 256 k (the last one 4095). data[] holds, for the point (y, cb, cr) at index
+ * (y * 17 + cb) * 17 + cr, the three output codes Y' Cb Cr. It covers the
+ * whole output, graphics included, so the module keeps it on only while
+ * frames are being tone mapped, and off for SDR passed through. vpd fills it
+ * to map BT.2020 into a smaller gamut.
+ *
  * The curve format (measured on the T7, see the plan's Q-B4):
  *   point i sits at linear light x_i, 10000 nits = 2^32 (the kernel's
  *   gen_oe_x_val(): 0, 2^4..2^10, then 4 points per octave to 2^19, 8 per
@@ -62,6 +75,16 @@ struct vp_tm_frame {
 	__u32 hist[VP_TM_BINS];
 	__u32 lhist[VP_TM_BINS]; /* CAPTURED: luminance; all 0: not measured */
 	__u32 max_cll, max_fall, master_max, master_min;
+};
+
+#define VP_TM_LUT3D_SIDE 17
+#define VP_TM_LUT3D_POINTS (VP_TM_LUT3D_SIDE * VP_TM_LUT3D_SIDE * VP_TM_LUT3D_SIDE)
+#define VP_TM_LUT3D_ON 1
+
+struct vp_tm_lut3d {
+	__u32 version;          /* VP_TM_VERSION */
+	__u32 flags;            /* VP_TM_LUT3D_ON: use the table; 0: no table (data ignored) */
+	__u16 data[VP_TM_LUT3D_POINTS * 3];
 };
 
 struct vp_tm_curve {

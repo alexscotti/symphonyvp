@@ -58,6 +58,11 @@
  * --light-min: the lowest share of light the projector reaches; the output
  * curve is scaled for it rather than for 20 nits of white.
  *
+ * --gamut bt2020 / p3 / bt709 and --gamut-map (a libplacebo gamut mapping
+ * function): the tone mapped BT.2020 picture mapped into the display's
+ * gamut through the output's 3D LUT (see build_lut3d).
+ *   vpd --dump-lut3d 1 [settings]   (the table, for tests)
+ *
  * --gain-min: the lowest gain written, 1 by default (64 is 1.0: no
  * attenuation, where the kernel's own curve stops). With the output curve
  * scaled (a display below 157 nits, or light modulation: white at
@@ -81,6 +86,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include <libplacebo/colorspace.h>
+#include <libplacebo/gamut_mapping.h>
 #include <libplacebo/tone_mapping.h>
 
 #include "../tonemap/tonemap_uapi.h"
@@ -285,6 +292,8 @@ struct opts {
 	double ref_peak;	/* not a setting: the display peak the boost is measured against (0: display_peak) */
 	char curve[32];
 	char gamma[16];		/* display gamma: 2.2, 2.4, bt1886 */
+	char gamut[16];		/* the colours are mapped into: bt2020 (no mapping), p3, bt709 */
+	char gamut_map[16];	/* how: libplacebo's gamut mapping function */
 };
 
 /* One setting by its name (command line without "--", or config file key).
@@ -299,6 +308,18 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		if (strcmp(v, "2.2") && strcmp(v, "2.4") && strcmp(v, "bt1886"))
 			return -1;
 		snprintf(o->gamma, sizeof(o->gamma), "%s", v);
+		return 1;
+	}
+	if (!strcmp(k, "gamut")) {
+		if (strcmp(v, "bt2020") && strcmp(v, "p3") && strcmp(v, "bt709"))
+			return -1;
+		snprintf(o->gamut, sizeof(o->gamut), "%s", v);
+		return 1;
+	}
+	if (!strcmp(k, "gamut_map")) {
+		if (!pl_find_gamut_map_function(v))
+			return -1;
+		snprintf(o->gamut_map, sizeof(o->gamut_map), "%s", v);
 		return 1;
 	}
 	if (!strcmp(k, "curve")) {
@@ -531,12 +552,12 @@ static void write_status(const char *path, const struct opts *o, const struct vp
 		"\"smoothed_peak_nits\":%.1f,\"source_peak_nits\":%.1f,\"picture_share\":%.3f,"
 		"\"curve\":\"%s\",\"display_peak\":%.1f,\"display_black\":%.4f,"
 		"\"output_curve\":\"%s\",\"output_scale\":%.3f,\"display_gamma\":\"%s\","
-		"\"lookahead\":%g,\"lookahead_active\":%d,\"dark_boost_ev\":%.3f,"
+		"\"lookahead\":%g,\"lookahead_active\":%d,\"dark_boost_ev\":%.3f,\"gamut\":\"%s\",\"gamut_map\":\"%s\","
 		"\"light\":{\"on\":%d,\"wanted\":%.4f,\"applied\":%.4f,\"floor\":%.4f},\"hist\":[",
 		now.tv_sec + now.tv_nsec / 1e9, f->frame, fps, lost, cuts, applied,
 		pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak), src_peak, active,
 		o->curve, o->display_peak, o->display_black, out_scale > 1 ? "scaled" : "normal",
-		out_scale, o->gamma, o->lookahead, la_active, boost_ev, light.on, light.wanted, light.applied, light.floor);
+		out_scale, o->gamma, o->lookahead, la_active, boost_ev, o->gamut, o->gamut_map, light.on, light.wanted, light.applied, light.floor);
 	for (int i = 0; i < VP_TM_BINS; i++)
 		fprintf(j, "%s%u", i ? "," : "", f->hist[i]);
 	fprintf(j, "],\"lut_in_nits\":[");
@@ -1224,6 +1245,276 @@ static void light_configure(const struct opts *o)
 	}
 }
 
+/* The display as the output curve takes it (build_oe): the light (nits) a
+ * signal of 0-1 makes, and the signal for a light. */
+static double disp_light(const struct opts *o, double v)
+{
+	double g = strcmp(o->gamma, "2.2") ? 2.4 : 2.2;
+	double white = o->display_peak, black = fmin(fmax(o->display_black, 0), white / 2);
+
+	v = fmin(1, fmax(0, v));
+	if (!strcmp(o->gamma, "bt1886")) {
+		double rw = pow(white, 1 / g), rb = pow(black, 1 / g);
+		return pow(rw - rb, g) * pow(fmax(v + rb / (rw - rb), 0), g);
+	}
+	return black + (white - black) * pow(v, g);
+}
+
+static double disp_signal(const struct opts *o, double nits)
+{
+	double g = strcmp(o->gamma, "2.2") ? 2.4 : 2.2;
+	double white = o->display_peak, black = fmin(fmax(o->display_black, 0), white / 2);
+	double v;
+
+	if (!strcmp(o->gamma, "bt1886")) {
+		double rw = pow(white, 1 / g), rb = pow(black, 1 / g);
+		v = pow(fmax(nits, 0) / pow(rw - rb, g), 1 / g) - rb / (rw - rb);
+	} else {
+		v = pow(fmax(0, (nits - black) / (white - black)), 1 / g);
+	}
+	return fmin(1, fmax(0, v));
+}
+
+/* ---- the output's 3D LUT: BT.2020 into the display's gamut ---------------------
+ *
+ * The tone mapped picture is BT.2020. For a display that shows less (gamut
+ * p3 or bt709) every point of the output's 3D LUT (tonemap_uapi.h: the
+ * signal's Y'CbCr, 17 points an axis) is taken to light (the BT.2020 Y'CbCr
+ * matrix, the display's gamma), mapped into the display's gamut by
+ * libplacebo's gamut mapping function in its IPT space, and encoded again:
+ *   p3:    as BT.2020, which the signal stays (no SDR signal is labelled P3);
+ *   bt709: as BT.709, matrix and primaries, for a signal labelled BT.709
+ *          (the kernel's force_sdr_out 3, set by vpapi).
+ * bt2020: no table. */
+#define YC_Y0 256.0		/* 12 bits, limited range */
+#define YC_YS 3504.0
+#define YC_C0 2048.0
+#define YC_CS 3584.0
+
+static void mat3(const pl_matrix3x3 *m, const double in[3], double out[3])
+{
+	for (int i = 0; i < 3; i++)
+		out[i] = m->m[i][0] * in[0] + m->m[i][1] * in[1] + m->m[i][2] * in[2];
+}
+
+/* What the table is made from: the gamut mapping and both encodings. */
+struct lut_ctx {
+	const struct opts *o;
+	struct pl_gamut_map_params gp;
+	pl_matrix3x3 rgb2lms, lms2rgb, back;
+	double kr_out, kb_out, white, black;
+	int to709;
+};
+
+#define KR_IN 0.2627		/* the signal in: BT.2020 */
+#define KB_IN 0.0593
+
+static void lut_ctx_init(struct lut_ctx *x, const struct opts *o)
+{
+	const struct pl_raw_primaries *src = pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
+
+	x->o = o;
+	x->to709 = !strcmp(o->gamut, "bt709");
+	const struct pl_raw_primaries *dst =
+		pl_raw_primaries_get(x->to709 ? PL_COLOR_PRIM_BT_709 : PL_COLOR_PRIM_DISPLAY_P3);
+	x->white = o->display_peak;
+	x->black = fmin(fmax(o->display_black, 0), x->white / 2);
+	x->gp = (struct pl_gamut_map_params) {
+		.function = pl_find_gamut_map_function(o->gamut_map),
+		.input_gamut = *src,
+		.output_gamut = *dst,
+		.min_luma = (float)nits_to_pq(x->black),
+		.max_luma = (float)nits_to_pq(x->white),
+		.constants = { PL_GAMUT_MAP_CONSTANTS },
+	};
+	x->rgb2lms = pl_ipt_rgb2lms(src);
+	x->lms2rgb = pl_ipt_lms2rgb(dst);
+	/* p3: the mapped colour back in BT.2020 primaries, which the signal keeps */
+	x->back = pl_get_color_mapping_matrix(dst, src, PL_INTENT_RELATIVE_COLORIMETRIC);
+	x->kr_out = x->to709 ? 0.2126 : KR_IN;
+	x->kb_out = x->to709 ? 0.0722 : KB_IN;
+}
+
+/* A BT.2020 R'G'B' signal (any value: see below) to the output's Y'CbCr codes. */
+static void lut_map(const struct lut_ctx *x, const double in[3], double code[3])
+{
+	double sig[3], over[3], lin[3], lms[3], ipt[3], out[3];
+
+	/* Most points of the Y'CbCr grid are outside the R'G'B' cube (no picture
+	 * has them), but the picture's colours near the cube's faces, white among
+	 * them, are interpolated from them. Such a point continues the mapping of
+	 * the nearest colour of the cube in a straight line: that colour's result
+	 * plus what the point is beyond it. */
+	for (int c = 0; c < 3; c++) {
+		sig[c] = fmin(1, fmax(0, in[c]));
+		over[c] = in[c] - sig[c];
+		lin[c] = disp_light(x->o, sig[c]) / 10000;
+	}
+	mat3(&x->rgb2lms, lin, lms);
+	for (int c = 0; c < 3; c++)
+		lms[c] = nits_to_pq(fmax(lms[c], 0) * 10000);
+	mat3(&pl_ipt_lms2ipt, lms, ipt);
+	float v[3] = { (float)ipt[0], (float)ipt[1], (float)ipt[2] };
+	pl_gamut_map_sample(v, &x->gp);
+	for (int c = 0; c < 3; c++)
+		ipt[c] = v[c];
+	mat3(&pl_ipt_ipt2lms, ipt, lms);
+	for (int c = 0; c < 3; c++)
+		lms[c] = pq_to_nits(lms[c]) / 10000;
+	mat3(&x->lms2rgb, lms, out);
+	for (int c = 0; c < 3; c++)	/* inside the display's gamut now, up to rounding */
+		out[c] = fmin(x->white, fmax(x->black, out[c] * 10000)) / 10000;
+	if (!x->to709) {
+		double t[3] = { out[0], out[1], out[2] };
+		mat3(&x->back, t, out);
+	}
+	for (int c = 0; c < 3; c++)
+		sig[c] = disp_signal(x->o, out[c] * 10000) + over[c];
+	double yo = x->kr_out * sig[0] + (1 - x->kr_out - x->kb_out) * sig[1] + x->kb_out * sig[2];
+	code[0] = YC_Y0 + YC_YS * yo;
+	code[1] = YC_C0 + YC_CS * (sig[2] - yo) / (2 * (1 - x->kb_out));
+	code[2] = YC_C0 + YC_CS * (sig[0] - yo) / (2 * (1 - x->kr_out));
+}
+
+/* The grid's 8 points around a Y'CbCr code and their weights (trilinear). */
+static void lut_cell(const double code[3], int k[8], double w[8])
+{
+	int i0[3];
+	double f[3];
+
+	for (int c = 0; c < 3; c++) {
+		double p = fmin(VP_TM_LUT3D_SIDE - 1 - 1e-9, fmax(0, code[c] / 256));
+		i0[c] = (int)p;
+		f[c] = p - i0[c];
+	}
+	for (int n = 0; n < 8; n++) {
+		int dy = n >> 2, db = (n >> 1) & 1, dr = n & 1;
+		k[n] = ((i0[0] + dy) * VP_TM_LUT3D_SIDE + i0[1] + db) * VP_TM_LUT3D_SIDE + i0[2] + dr;
+		w[n] = (dy ? f[0] : 1 - f[0]) * (db ? f[1] : 1 - f[1]) * (dr ? f[2] : 1 - f[2]);
+	}
+}
+
+/* The table. Each point starts as the mapping of its own colour; the points
+ * are then fitted (LUT_FIT_PASSES least-squares passes) to the mapping of
+ * LUT_FIT_SAMPLES colours of the R'G'B' cube, a third of them dark and a
+ * third near white, since a picture's colours are read between the points:
+ * 17 points an axis is coarse for a gamma-encoded Y'CbCr signal, and the
+ * points outside the cube are free to serve the ones inside.
+ * 0: no table wanted (gamut bt2020). */
+#define LUT_FIT_SAMPLES 120000
+#define LUT_FIT_PASSES 12
+static int build_lut3d(const struct opts *o, struct vp_tm_lut3d *l)
+{
+	const int N = VP_TM_LUT3D_SIDE, P = VP_TM_LUT3D_POINTS;
+	struct lut_ctx x;
+
+	memset(l, 0, sizeof(*l));
+	l->version = VP_TM_VERSION;
+	if (!strcmp(o->gamut, "bt2020"))
+		return 0;
+	lut_ctx_init(&x, o);
+	double (*t)[3] = malloc(sizeof(*t) * P);
+	struct fit { int k[8]; float w[8]; float want[3]; } *fs = malloc(sizeof(*fs) * LUT_FIT_SAMPLES);
+	double (*num)[3] = malloc(sizeof(*num) * P), *den = malloc(sizeof(*den) * P);
+	if (!t || !fs || !num || !den) {
+		free(t); free(fs); free(num); free(den);
+		return 0;
+	}
+	for (int iy = 0; iy < N; iy++)
+		for (int ib = 0; ib < N; ib++)
+			for (int ir = 0; ir < N; ir++) {
+				double y = (fmin(4095, iy * 256.0) - YC_Y0) / YC_YS;
+				double cb = (fmin(4095, ib * 256.0) - YC_C0) / YC_CS, cr = (fmin(4095, ir * 256.0) - YC_C0) / YC_CS;
+				double sig[3];
+
+				sig[0] = y + 2 * (1 - KR_IN) * cr;
+				sig[2] = y + 2 * (1 - KB_IN) * cb;
+				sig[1] = (y - KR_IN * sig[0] - KB_IN * sig[2]) / (1 - KR_IN - KB_IN);
+				lut_map(&x, sig, t[(iy * N + ib) * N + ir]);
+			}
+	uint32_t seed = 12345;
+	for (int i = 0; i < LUT_FIT_SAMPLES; i++) {
+		double sig[3], code[3], want[3], w[8];
+
+		for (int c = 0; c < 3; c++) {
+			seed = seed * 1664525u + 1013904223u;
+			double u = (seed >> 8) / 16777216.0;
+			sig[c] = i % 3 == 0 ? u : i % 3 == 1 ? u * u : 1 - u * u;
+		}
+		double yi = KR_IN * sig[0] + (1 - KR_IN - KB_IN) * sig[1] + KB_IN * sig[2];
+		code[0] = YC_Y0 + YC_YS * yi;
+		code[1] = YC_C0 + YC_CS * (sig[2] - yi) / (2 * (1 - KB_IN));
+		code[2] = YC_C0 + YC_CS * (sig[0] - yi) / (2 * (1 - KR_IN));
+		lut_cell(code, fs[i].k, w);
+		lut_map(&x, sig, want);
+		for (int n = 0; n < 8; n++)
+			fs[i].w[n] = (float)w[n];
+		for (int c = 0; c < 3; c++)
+			fs[i].want[c] = (float)want[c];
+	}
+	for (int pass = 0; pass < LUT_FIT_PASSES; pass++) {
+		memset(num, 0, sizeof(*num) * P);
+		memset(den, 0, sizeof(*den) * P);
+		for (int i = 0; i < LUT_FIT_SAMPLES; i++) {
+			double got[3] = { 0, 0, 0 };
+			for (int n = 0; n < 8; n++)
+				for (int c = 0; c < 3; c++)
+					got[c] += fs[i].w[n] * t[fs[i].k[n]][c];
+			for (int n = 0; n < 8; n++) {
+				for (int c = 0; c < 3; c++)
+					num[fs[i].k[n]][c] += fs[i].w[n] * (fs[i].want[c] - got[c]);
+				den[fs[i].k[n]] += fs[i].w[n];
+			}
+		}
+		for (int k = 0; k < P; k++)
+			if (den[k] > 0)
+				for (int c = 0; c < 3; c++)
+					t[k][c] += num[k][c] / den[k];
+	}
+	/* Grey is exact without a fit (it lies on the grid's own points and the
+	 * mapping keeps it); the fit must not move it: the grey axis is put back. */
+	for (int iy = 0; iy < N; iy++) {
+		double g = (fmin(4095, iy * 256.0) - YC_Y0) / YC_YS, sig[3] = { g, g, g };
+		lut_map(&x, sig, t[(iy * N + N / 2) * N + N / 2]);
+	}
+	for (int k = 0; k < P; k++)
+		for (int c = 0; c < 3; c++)
+			l->data[k * 3 + c] = (__u16)fmin(4095, fmax(0, lround(t[k][c])));
+	l->flags = VP_TM_LUT3D_ON;
+	free(t); free(fs); free(num); free(den);
+	return 1;
+}
+
+/* The table for these settings to the module, when it differs from the last one sent. */
+static void send_lut3d(int fd, const struct opts *o)
+{
+	static struct vp_tm_lut3d last, now;
+	static int have;
+
+	build_lut3d(o, &now);
+	if (have && !memcmp(&now, &last, sizeof(now)))
+		return;
+	if (write(fd, &now, sizeof(now)) != sizeof(now)) {
+		printf("vpd: 3D LUT: %s\n", strerror(errno));
+		return;
+	}
+	last = now;
+	have = 1;
+	printf("vpd: colours %s\n", now.flags ? "mapped into the display's gamut (3D LUT)" : "as BT.2020 (no 3D LUT)");
+}
+
+/* --dump-lut3d 1: the table, one JSON line: {"on":0|1,"data":[...]} (for tests). */
+static int dump_lut3d(const struct opts *o)
+{
+	static struct vp_tm_lut3d l;
+
+	printf("{\"on\":%d,\"gamut\":\"%s\",\"data\":[", build_lut3d(o, &l), o->gamut);
+	for (int i = 0; i < VP_TM_LUT3D_POINTS * 3; i++)
+		printf("%s%u", i ? "," : "", l.data[i]);
+	printf("]}\n");
+	return 0;
+}
+
 /* --dump-curve "peak_nits,avg_nits": the curve these settings give for that
  * source peak and average, one JSON line per LUT point: the input (nits),
  * the gain written, the output curve's input there (share of its axis), the
@@ -1282,12 +1573,13 @@ int main(int argc, char **argv)
 		.display_peak = 200, .display_black = 0.005, .percentile = 99.995,
 		.smoothing = 20, .scene_low = 1.0, .scene_high = 3.0, .fixed_peak = 0,
 		.log_s = 60, .brightness_ev = 0, .contrast = 0.5, .knee = 0.4, .curve = "spline", .gamma = "2.2",
+		.gamut = "bt2020", .gamut_map = "perceptual",
 		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
 		.gain_min = VP_TM_GAIN_MIN,
 		.knee_default = 0.4, .knee_min = 0.1, .knee_max = 0.8, .slope_tuning = 1.5,
 		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0,
 	};
-	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL;
+	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL, *dump_lut = NULL;
 	for (int a = 1; a < argc; a++) {
 		const char *k = argv[a], *v = a + 1 < argc ? argv[a + 1] : NULL;
 		if (!v || strncmp(k, "--", 2))
@@ -1300,6 +1592,8 @@ int main(int argc, char **argv)
 			replay_in = v;
 		else if (!strcmp(k, "--dump-curve"))
 			dump = v;
+		else if (!strcmp(k, "--dump-lut3d"))
+			dump_lut = v;
 		else {
 			char name[32];
 			snprintf(name, sizeof(name), "%s", k + 2);
@@ -1323,6 +1617,8 @@ int main(int argc, char **argv)
 		return replay(replay_in, &o);
 	if (dump)
 		return dump_curve(dump, &o);
+	if (dump_lut)
+		return dump_lut3d(&o);
 	/* set_opt checked every value; the curve name is known to libplacebo. */
 	const struct pl_tone_map_function *fn = pl_find_tone_map_function(o.curve);
 	signal(SIGTERM, on_signal);
@@ -1340,6 +1636,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	describe_opts(&o, out_scale);
+	send_lut3d(fd, &o);
 
 	struct engine eng = { .s_peak = -1 };
 	static struct la la;                  /* look-ahead window (captured frames) */
@@ -1535,6 +1832,7 @@ int main(int argc, char **argv)
 				if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
 					printf("vpd: cannot set the output curve: %s\n", strerror(errno));
 				describe_opts(&o, out_scale);
+				send_lut3d(fd, &o);
 			}
 		}
 		double dt = (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) / 1e9;
@@ -1547,6 +1845,8 @@ int main(int argc, char **argv)
 			t0 = t;
 		}
 	}
+	snprintf(o.gamut, sizeof(o.gamut), "bt2020");		/* no 3D LUT without us */
+	send_lut3d(fd, &o);
 	close(fd);
 	set_oe("2.2", 1, o.display_peak, o.display_black);	/* the kernel's own curve again */
 	printf("vpd: stopped (tonemap.ko returns to its fixed curve)\n");

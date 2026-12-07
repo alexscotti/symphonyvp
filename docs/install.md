@@ -87,7 +87,7 @@ The [user guide](user-guide.md) describes each page.
 
 Work through these once, in this order.
 
-1. **Input EDID** (System > Input EDID). This decides what your source sends.
+1. **Input EDID** (Setup > Input EDID). This decides what your source sends.
    The default, Follow Display, tells the source exactly what your display
    accepts. If your display or projector takes HDR, keep it. If it takes only
    SDR, choose **Built-in**, so the source still sends HDR for the box to tone
@@ -102,12 +102,12 @@ Work through these once, in this order.
      or BT.1886 for a display calibrated for a dark room).
 3. **The Cube's remote**: it works by infrared at once; pair it for
    Bluetooth (next section).
-4. **Look-ahead** (System > Processing). Off by default. With it on, the box
+4. **Look-ahead** (Setup > Processing). Off by default. With it on, the box
    sees scene changes before it shows them, which keeps bright scenes from
    pumping, but the picture is delayed by the time you choose (50 to 150 ms,
    the same at every frame rate). Set your AV receiver's audio delay (lip
    sync) to that time once.
-5. **Back up your settings** (System > Settings backup > Download settings) once you
+5. **Back up your settings** (Setup > Settings backup > Download settings) once you
    are happy with them.
 
 Play an HDR film and compare: **Compare** on the Dashboard (or Play/Pause on
@@ -130,7 +130,7 @@ The Cube's remote reaches the box in two ways:
 3. Hold the remote's **Home** button for 10 seconds, close to the Cube. The
    screen shows "Remote paired." Press **Back** to close it.
 
-You can also start the search from the web page: **System > Remote > Find
+You can also start the search from the web page: **Setup > Remote > Find
 remote**, then hold Home for 10 seconds. A remote that is not an Amazon one
 is listed there under the remotes found: press **Pair** beside it.
 
@@ -151,7 +151,7 @@ hold Home for the full 10 seconds.
 | The Cube's logo keeps coming back, or the screen stays black after it | Switch off, write the stick again with Etcher (validation on), and start again. |
 | The remote does nothing, by infrared or Bluetooth | It still counts itself paired with a box that no longer has it. Reset it: hold Left, Menu and Back together for 12 seconds. It then works by infrared, and you can pair it again. |
 | The web page does not open | Check the Ethernet cable and that your phone or computer is on the same network. Try the address from your router instead of the name. Wait two full minutes after power-on. |
-| No picture from the source | Make sure the source is on and playing. The Dashboard shows whether the box sees a signal on its input. On System > Input EDID, try Built-in. |
+| No picture from the source | Make sure the source is on and playing. The Dashboard shows whether the box sees a signal on its input. On Setup > Input EDID, try Built-in. |
 | The picture is there but looks wrong | Check Display Peak and Display Gamma. Compare shows the picture without SymphonyVP. |
 | The sound is ahead of the picture | Look-ahead delays the picture: set your AV receiver's audio delay to the time the Dashboard shows, or turn Look-ahead off. |
 

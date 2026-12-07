@@ -254,16 +254,35 @@ devices) work through it: HDCP 1.4 and 2.2 on the input and the output.
 ## The remote and the on-screen menu
 
 The Cube's own remote opens a small menu over the picture: **Menu** opens and
-closes it, **Up/Down** pick a setting, **Left/Right** change it, **OK** runs
-Compare or opens More settings, **Back** goes back. **Play/Pause** starts or
-ends a Compare from anywhere. The menu changes the active profile, like the
-web page, and closes by itself after the Menu Timeout (Setup > Processing,
-10 s by default). While the picture is bypassed a red BYPASS tag shows in its corner.
+closes it, **Up/Down** pick a row, **Left/Right** change a setting, **OK**
+changes it too, opens a page or runs an action, **Back** goes back a page,
+then closes. **Play/Pause** starts or ends a Compare from anywhere. The menu
+closes by itself after the Menu Timeout (Setup > Processing, 10 s by
+default). While the picture is bypassed a red BYPASS tag shows in its corner.
+
+The menu follows the web page. Its first page has the Dashboard's controls
+(Profile, Processing, Compare), then a page for each tab:
+
+- **Tune**: the active profile's settings, in the web page's sections, and
+  Undo.
+- **Profiles**: choose the active profile, New profile (a copy of the active
+  one, which becomes active), delete the active one, Undo.
+- **Setup**: every Setup setting (Processing, Input EDID, Screen, Scaling,
+  3D, Projector light) and Pair remote.
+- **Display**: the test patterns. Show closes the menu so nothing covers the
+  pattern; Back ends it.
+- **System**: the version, the web page's address, and Restart.
+
+Delete and Restart ask first: press OK a second time. What needs a file or
+typing stays on the web page: profile names, EDID upload and editing,
+software updates, settings backup, the recorder, on-screen message areas,
+logs and factory reset.
 
 The remote works by infrared, with no setup, when pointed at the Cube: Menu,
 the direction keys, OK, Back and Play/Pause.
 Pair it once to use it over Bluetooth from anywhere in the room: while no
-remote is paired the menu has **Pair remote**; press OK, then hold the
+remote is paired the menu's first page has **Pair remote** (it is always
+under Setup); press OK, then hold the
 remote's Home button for 10 seconds (or **Setup > Remote > Find remote** on
 the web page; step by step in [Installing](install.md)).
 

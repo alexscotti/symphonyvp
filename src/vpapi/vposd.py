@@ -9,9 +9,12 @@ page uses: nothing here is private), and draws the menu with Pillow into
 /run/symphonyvp/osd, which vpin copies onto the graphics layer over the video
 ("x y w h\\n" then w*h B G R A pixels; "0 0 0 0" clears it).
 
-Keys: Menu opens and closes the menu; Up/Down move; Left/Right change the
-setting (OK too, and OK runs an action or opens More); Back goes back, then
-closes; Play/Pause starts or ends a Compare. The menu closes by itself after
+The pages follow the web page: the first has the Dashboard's controls and a
+row for each tab (Tune, Profiles, Setup, Display, System), whose rows are the
+web page's, in its sections. Keys: Menu opens and closes the menu; Up/Down
+move; Left/Right change the setting (OK too, and OK opens a page or runs an
+action; Delete and Restart want a second OK); Back goes back, then closes;
+Play/Pause starts or ends a Compare. The menu closes by itself after
 the Menu Timeout setting with no key. Drawn small, at the bottom of the
 picture and inside it (never in its black bars). While the picture is
 bypassed (Processing: Bypass, or a Compare) a BYPASS tag stays in its top
@@ -30,6 +33,7 @@ import select
 import struct
 import sys
 import time
+import urllib.error
 import urllib.request
 
 from PIL import Image, ImageDraw, ImageFont
@@ -49,7 +53,6 @@ EVENT = struct.Struct('llHHi')
 FONTS = ('/usr/share/fonts/liberation/LiberationSans-Regular.ttf',
          '/usr/share/kodi/media/Fonts/DejaVuSans.ttf')
 VISIBLE_ROWS = 8
-MAIN_KEYS = ('brightness', 'display_peak', 'knee', 'curve')
 
 
 # ---- the box's API ------------------------------------------------------------
@@ -151,7 +154,8 @@ def label_of(entry, v):
     if entry['type'] == 'choice':
         for val, lab in entry['choices']:
             if val == v:
-                return lab
+                unit = entry.get('unit')
+                return f'{lab} {unit}' if unit and lab.replace('.', '').replace(',', '').isdigit() else lab
         return str(v)
     if entry['type'] == 'number' and isinstance(v, (int, float)):
         return fmt_number(entry, v)
@@ -172,23 +176,63 @@ def step(entry, v, up):
     return round(min(entry['max'], max(entry['min'], v + (st if up else -st))), 6)
 
 
+# The pages, in the web page's order and with its names. Setup's sections are
+# the web page's Setup cards (processor groups); Tune's are the schema's groups.
+PAGES = (('tune', 'Tune'), ('profiles', 'Profiles'), ('setup', 'Setup'),
+         ('display', 'Display'), ('system', 'System'))
+SETUP_SECTIONS = (('PROCESSING', 'Processing'), ('INPUT', 'Input EDID'), ('SCREEN', 'Screen'),
+                  ('SCALING', 'Scaling'), ('3D', '3D'), ('LIGHT', 'Projector light'))
+PATTERN_KINDS = (('window', 'Window'), ('field', 'Full field'), ('ramp', 'Grey ramp'),
+                 ('bars', 'Colour bars'))
+PATTERN_LEVEL = {'key': 'level', 'type': 'number', 'min': 0, 'max': 100, 'step': 5, 'unit': '%'}
+PATTERN_SIZE = {'key': 'size', 'type': 'choice', 'unit': '%',
+                'choices': [[v, f'{v} %'] for v in (1, 2, 5, 10, 18, 25, 50, 100)]}
+CONFIRM = 'OK again to confirm'
+UNSELECTABLE = ('header', 'info')
+# Kinds Left/Right change; the others only answer OK.
+STEPPED = ('profile', 'processor', 'active', 'pattern')
+
+
+def visible(entry, values):
+    """The schema's `when`: an entry shows only while those settings have those values."""
+    for k, v in (entry.get('when') or {}).items():
+        if (values.get(k) not in v) if isinstance(v, list) else values.get(k) != v:
+            return False
+    return True
+
+
+def local_address():
+    """This box's address on the network (for the web page), or ''."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.connect(('10.255.255.255', 1))       # no packet is sent: picks the route
+            return sk.getsockname()[0]
+    except OSError:
+        return ''
+
+
 class Menu:
     def __init__(self, api):
         self.api = api
         self.open = False
-        self.page = 'main'               # main / more
+        self.page = 'main'               # main, a page of PAGES, or pair
         self.sel = 0
         self.top = 0
+        self.stack = []                  # (page, sel, top) to go back to
         self.schema = None
         self.settings = None
         self.status = {}
         self.message = ''
+        self.armed = None                # the row label waiting for a second OK
+        self.pattern = {'kind': 'window', 'level': 100, 'size': 10}
         self.remote = None               # GET /api/remote, read when the menu opens
         self.pairing = False             # Pair remote started from this menu
         self.by_ir = False               # opened from a remote sending infrared (not on Bluetooth)
 
     def refresh(self, remote=False):
         self.schema = self.schema or self.api.call('GET', '/api/schema')
+        self.address = local_address()
         self.settings = self.api.call('GET', '/api/settings')
         if remote:
             self.read_remote()
@@ -233,84 +277,206 @@ class Menu:
 
     def start_pairing(self):
         self.pairing = True
+        if self.page != 'pair':
+            self.stack.append((self.page, self.sel, self.top))
         self.page, self.sel, self.top = 'pair', 0, 0
         if (self.remote or {}).get('scanning_s'):
             return                       # a search is running: show it
         self.remote = dict(self.remote or {}, **self.api.call('POST', '/api/remote/scan', {'replace': True}))
 
     def show_pair(self):
-        """Pair remote is offered when the menu was opened by infrared (the remote in
-        hand is not on Bluetooth, whatever the box remembers: a remote reset on its own
-        side still shows here as paired, and BlueZ may connect it for a moment), or
-        while no remote is paired at all."""
+        """Pair remote is offered on the first page when the menu was opened by infrared
+        (the remote in hand is not on Bluetooth, whatever the box remembers: a remote
+        reset on its own side still shows here as paired, and BlueZ may connect it for
+        a moment), or while no remote is paired at all. Setup always has it."""
         r = self.remote or {}
         return self.pairing or self.by_ir or not r.get('paired')
 
     def profile(self):
         return next(p for p in self.settings['profiles'] if p['id'] == self.settings['active_profile'])
 
+    def title(self):
+        if self.page == 'main':
+            return f"SymphonyVP: {self.profile()['name']}"
+        name = dict(PAGES).get(self.page, '')
+        return f"{name}: {self.profile()['name']}" if self.page == 'tune' else name
+
+    def armed_value(self, label, value):
+        return CONFIRM if self.armed == label else value
+
+    # Rows: (label, value label, kind, data). Kinds: header and info (not
+    # selectable); profile / processor / pattern (a setting: Left/Right or OK
+    # step it); active (the active profile); page (opens one); and actions.
     def rows(self):
-        """[(label, value label, kind, data)] for the page."""
         prof = self.profile()
-        by_key = {e['key']: e for e in self.schema['profile']}
+        proc = self.settings['processor']
         proc_by_key = {e['key']: e for e in self.schema['processor']}
         if self.page == 'pair':
             return []
-        if self.page == 'more':
-            return [(e['label'], label_of(e, prof.get(e['key'])), 'profile', e)
-                    for e in self.schema['profile'] if e['type'] in ('choice', 'number')]
-        rows = [('Profile', prof['name'], 'active', None)]
-        rows += [(by_key[k]['label'], label_of(by_key[k], prof.get(k)), 'profile', by_key[k])
-                 for k in MAIN_KEYS if k in by_key]
-        pe = proc_by_key.get('processing')
-        if pe:
-            rows.append((pe['label'], label_of(pe, self.settings['processor'].get('processing')), 'processor', pe))
-        left = self.status.get('compare_s') or 0
-        rows.append(('Compare', f'bypass {int(left + 0.99)} s' if left > 0 else 'start', 'compare', None))
-        if self.show_pair():
+        if self.page == 'main':
+            rows = [('Profile', prof['name'], 'active', None)]
+            pe = proc_by_key.get('processing')
+            if pe:
+                rows.append((pe['label'], label_of(pe, proc.get('processing')), 'processor', pe))
+            left = self.status.get('compare_s') or 0
+            rows.append(('Compare', f'bypass {int(left + 0.99)} s' if left > 0 else 'start', 'compare', None))
+            rows += [(name, '>', 'page', key) for key, name in PAGES]
+            if self.show_pair():
+                rows.append(('Pair remote', self.pair_label(), 'pair', None))
+            return rows
+        if self.page == 'tune':
+            rows = [('Undo', '' if self.settings.get('can_undo') else 'nothing to undo', 'undo', None)]
+            groups = self.schema.get('groups') or sorted({e['group'] for e in self.schema['profile']})
+            for g in groups:
+                es = [e for e in self.schema['profile'] if e['group'] == g
+                      and e['type'] in ('choice', 'number') and visible(e, prof)]
+                if es:
+                    rows.append((g.title(), '', 'header', None))
+                    rows += [(e['label'], label_of(e, prof.get(e['key'])), 'profile', e) for e in es]
+            return rows
+        if self.page == 'profiles':
+            rows = [(p['name'], 'active' if p['id'] == prof['id'] else 'use', 'use', p['id'])
+                    for p in self.settings['profiles']]
+            rows.append(('New profile', f"copy of {prof['name']}", 'new', None))
+            if len(self.settings['profiles']) > 1:
+                rows.append((f"Delete {prof['name']}", self.armed_value('delete', ''), 'delete', None))
+            rows.append(('Undo', '' if self.settings.get('can_undo') else 'nothing to undo', 'undo', None))
+            return rows
+        if self.page == 'setup':
+            rows = []
+            for g, name in SETUP_SECTIONS:
+                es = [e for e in self.schema['processor'] if e['group'] == g
+                      and e['type'] in ('choice', 'number') and visible(e, proc)]
+                if es:
+                    rows.append((name, '', 'header', None))
+                    rows += [(e['label'], label_of(e, proc.get(e['key'])), 'processor', e) for e in es]
+            rows.append(('Remote', '', 'header', None))
             rows.append(('Pair remote', self.pair_label(), 'pair', None))
-        rows.append(('More settings', '', 'more', None))
-        return rows
+            return rows
+        if self.page == 'display':
+            pt = self.pattern
+            kind = {'key': 'kind', 'type': 'choice', 'choices': [list(c) for c in PATTERN_KINDS]}
+            rows = [('Test patterns', '', 'header', None),
+                    ('Pattern', label_of(kind, pt['kind']), 'pattern', kind)]
+            if pt['kind'] in ('window', 'field'):
+                rows.append(('Level', label_of(PATTERN_LEVEL, pt['level']), 'pattern', PATTERN_LEVEL))
+            if pt['kind'] == 'window':
+                rows.append(('Window size', label_of(PATTERN_SIZE, pt['size']), 'pattern', PATTERN_SIZE))
+            rows.append(('Show', 'Back ends it', 'show', None))
+            rows.append(('Black field', '', 'black', None))
+            return rows
+        if self.page == 'system':
+            addr = getattr(self, 'address', '')
+            return [('Box', '', 'header', None),
+                    ('Version', str(self.status.get('version') or 'unknown'), 'info', None),
+                    ('Web page', f'http://{addr}' if addr else 'no network', 'info', None),
+                    ('Maintenance', '', 'header', None),
+                    ('Restart', self.armed_value('restart', ''), 'restart', None)]
+        return []
 
-    def change(self, up):
-        label, _, kind, entry = self.rows()[self.sel]
+    def call(self, method, path, body=None):
+        """An API call whose refusal (e.g. Custom EDID with none uploaded) is shown
+        in the menu's title line instead of ending the key press."""
+        try:
+            return self.api.call(method, path, body)
+        except urllib.error.HTTPError as e:
+            try:
+                self.message = json.loads(e.read() or b'{}').get('error') or f'refused ({e.code})'
+            except ValueError:
+                self.message = f'refused ({e.code})'
+            return None
+
+    def change(self, up, ok=True):
+        """Left/Right (ok False) step a setting; OK steps it too, and runs an action."""
+        rows = self.rows()
+        if not rows:
+            return
+        label, _, kind, data = rows[self.sel]
         prof = self.profile()
+        armed, self.armed = self.armed, None
+        r = None
         if kind == 'profile':
-            self.settings = self.api.call('PATCH', f"/api/profiles/{prof['id']}",
-                                          {entry['key']: step(entry, prof.get(entry['key']), up)})
+            r = self.call('PATCH', f"/api/profiles/{prof['id']}",
+                          {data['key']: step(data, prof.get(data['key']), up)})
         elif kind == 'processor':
-            cur = self.settings['processor'].get(entry['key'])
-            self.settings = self.api.call('PATCH', '/api/processor', {entry['key']: step(entry, cur, up)})
+            cur = self.settings['processor'].get(data['key'])
+            r = self.call('PATCH', '/api/processor', {data['key']: step(data, cur, up)})
         elif kind == 'active':
             ids = [p['id'] for p in self.settings['profiles']]
             i = ids.index(prof['id'])
-            self.settings = self.api.call('POST', '/api/active', {'id': ids[(i + (1 if up else -1)) % len(ids)]})
+            r = self.call('POST', '/api/active', {'id': ids[(i + (1 if up else -1)) % len(ids)]})
+        elif kind == 'pattern':
+            self.pattern[data['key']] = step(data, self.pattern[data['key']], up)
+        elif not ok:
+            return                       # actions answer OK only
         elif kind == 'compare':
             self.compare()
-        elif kind == 'pair' and up:
+        elif kind == 'pair':
             self.start_pairing()
-        elif kind == 'more':
-            self.page, self.sel, self.top = 'more', 0, 0
+        elif kind == 'page':
+            self.stack.append((self.page, self.sel, self.top))
+            self.page, self.sel, self.top = data, 0, 0
+            self.sel = self.first_selectable()
+        elif kind == 'undo':
+            r = self.call('POST', '/api/undo', {})
+        elif kind == 'use':
+            r = self.call('POST', '/api/active', {'id': data})
+        elif kind == 'new':
+            r = self.call('POST', '/api/profiles', {'copy_from': prof['id']})
+            if r and r.get('created'):
+                r = self.call('POST', '/api/active', {'id': r['created']}) or r
+        elif kind in ('delete', 'restart'):
+            if armed != kind:
+                self.armed = kind        # a second OK does it
+            elif kind == 'delete':
+                r = self.call('DELETE', f"/api/profiles/{prof['id']}")
+                self.sel = 0
+            else:
+                self.call('POST', '/api/reboot', {})
+                self.message = 'restarting'
+        elif kind in ('show', 'black'):
+            body = dict(self.pattern) if kind == 'show' else {'kind': 'field', 'level': 0}
+            if self.call('PUT', '/api/pattern', body) is not None:
+                self.open = False        # nothing over the pattern; Back ends it
+        if isinstance(r, dict) and 'profiles' in r:
+            self.settings = r
+        self.sel = min(self.sel, max(0, len(self.rows()) - 1))
 
     def compare(self):
         on = (self.status.get('compare_s') or 0) > 0
         self.status.update(self.api.call('POST', '/api/compare', {'seconds': 0 if on else 30}))
 
+    def first_selectable(self):
+        rows = self.rows()
+        return next((i for i, r in enumerate(rows) if r[2] not in UNSELECTABLE), 0)
+
     def move(self, down):
-        n = len(self.rows())
-        if not n:
+        rows = self.rows()
+        n = len(rows)
+        if not n or all(r[2] in UNSELECTABLE for r in rows):
             return
-        self.sel = (self.sel + (1 if down else -1)) % n
-        if self.sel < self.top:
-            self.top = self.sel
+        self.armed = None
+        while True:
+            self.sel = (self.sel + (1 if down else -1)) % n
+            if rows[self.sel][2] not in UNSELECTABLE:
+                break
+        # Scroll to keep the row in view, with its section's header when it is the first.
+        want = self.sel - 1 if self.sel > 0 and rows[self.sel - 1][2] == 'header' else self.sel
+        if self.sel == self.first_selectable():
+            self.top = 0
+        elif want < self.top:
+            self.top = want
         elif self.sel >= self.top + VISIBLE_ROWS:
             self.top = self.sel - VISIBLE_ROWS + 1
 
     def back(self):
+        self.armed = None
         if self.page == 'pair':
-            self.open = False
-        elif self.page != 'main':
-            self.page, self.sel, self.top = 'main', 0, 0
+            self.open = False            # the instructions page closes the menu
+            if self.stack:
+                self.page, self.sel, self.top = self.stack.pop()
+        elif self.stack:
+            self.page, self.sel, self.top = self.stack.pop()
         else:
             self.open = False
 
@@ -559,23 +725,35 @@ class Painter:
         x = int((px0 + px1 - width) / 2)
         y = int(py1 - 40 * u - height)
         d.rounded_rectangle([x, y, x + width, y + height], radius=int(14 * u), fill=(16, 18, 24, 215))
-        prof = menu.profile()['name']
-        title = 'SymphonyVP' + (': more settings' if menu.page == 'more' else f': {prof}')
-        d.text((x + pad, y + int(10 * u)), title, font=fs, fill=(170, 176, 190, 255))
+        d.text((x + pad, y + int(10 * u)), menu.title(), font=fs, fill=(170, 176, 190, 255))
         if menu.message:
             mw = d.textlength(menu.message, font=fs)
             d.text((x + width - pad - mw, y + int(10 * u)), menu.message, font=fs, fill=(240, 170, 90, 255))
         for i, (label, value, kind, _) in enumerate(vis):
             ry = y + title_h + i * row_h
+            if kind == 'header':                       # a section, as the web page's card titles
+                d.text((x + pad, ry + int(14 * u)), label.upper(), font=fs, fill=(140, 170, 230, 255))
+                continue
             if menu.top + i == menu.sel:
                 d.rounded_rectangle([x + 6 * u, ry, x + width - 6 * u, ry + row_h - 4 * u],
                                     radius=int(8 * u), fill=(60, 110, 200, 235))
             d.text((x + pad, ry + int(6 * u)), label, font=f, fill=(255, 255, 255, 255))
             if value:
-                arrows = kind in ('profile', 'processor', 'active') and menu.top + i == menu.sel
-                v = f'< {value} >' if arrows else value
+                arrows = kind in STEPPED and menu.top + i == menu.sel
+                room = width - 2 * pad - d.textlength(label, font=f) - 24 * u
+                v = fit(f'< {value} >' if arrows else value, f, room, d)
                 vw = d.textlength(v, font=f)
-                d.text((x + width - pad - vw, ry + int(6 * u)), v, font=f, fill=(230, 232, 238, 255))
+                colour = (160, 166, 180, 255) if kind == 'info' else (230, 232, 238, 255)
+                d.text((x + width - pad - vw, ry + int(6 * u)), v, font=f, fill=colour)
+
+
+def fit(text, font, room, d):
+    """`text` cut to `room` pixels, ending in "..." when cut."""
+    if d.textlength(text, font=font) <= room:
+        return text
+    while text and d.textlength(text + '...', font=font) > room:
+        text = text[:-1]
+    return text.rstrip() + '...'
 
 
 # ---- main loop ------------------------------------------------------------------
@@ -611,8 +789,8 @@ def main():
                     menu.open = not menu.open
                     if menu.open:
                         menu.refresh(remote=True)
-                        menu.page, menu.sel, menu.top = 'main', 0, 0
-                        menu.pairing = False
+                        menu.page, menu.sel, menu.top, menu.stack = 'main', 0, 0, []
+                        menu.pairing, menu.armed = False, None
                         menu.by_ir = keys.menu_by_ir
                         print(f'vposd: menu rows {[r[0] for r in menu.rows()]}', flush=True)
                 elif code in KEY_PLAYPAUSE and not repeat:
@@ -630,8 +808,7 @@ def main():
                 elif code == KEY_DOWN:
                     menu.move(True)
                 elif code in (KEY_LEFT, KEY_RIGHT):
-                    if menu.rows()[menu.sel][2] not in ('compare', 'more', 'pair'):
-                        menu.change(code == KEY_RIGHT)
+                    menu.change(code == KEY_RIGHT, ok=False)
                 elif code in KEY_OK and not repeat:
                     menu.change(True)
                 elif code in KEY_BACK and not repeat:

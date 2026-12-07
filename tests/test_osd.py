@@ -228,6 +228,131 @@ class PairFromMenuTest(unittest.TestCase):
 
 
 @unittest.skipIf(vposd is None, 'Pillow not installed')
+class MenuPagesTest(unittest.TestCase):
+    """The menu's pages against a real vpapi (run as on a box, without the EDID)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import socket
+        import subprocess
+        cls.tmp = tempfile.TemporaryDirectory()
+        with socket.socket() as sk:
+            sk.bind(('127.0.0.1', 0))
+            port = sk.getsockname()[1]
+        cls.proc = subprocess.Popen(
+            [sys.executable, os.path.join(HERE, '..', 'src', 'vpapi', 'vpapi.py'), '--port', str(port),
+             '--settings', os.path.join(cls.tmp.name, 'st', 'settings.json'),
+             '--run-dir', os.path.join(cls.tmp.name, 'run'), '--no-edid'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cls.api = vposd.Api(f'http://127.0.0.1:{port}')
+        for _ in range(50):
+            try:
+                cls.api.call('GET', '/api/status')
+                break
+            except OSError:
+                time.sleep(0.1)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.m = vposd.Menu(self.api)
+        self.m.refresh(remote=True)
+        self.m.open = True
+
+    def labels(self):
+        return [r[0] for r in self.m.rows()]
+
+    def go(self, label):
+        self.m.sel = self.labels().index(label)
+        self.m.change(True)
+
+    def test_first_page_mirrors_the_web_page(self):
+        self.assertEqual(self.labels()[:8], ['Profile', 'Processing', 'Compare', 'Tune', 'Profiles',
+                                             'Setup', 'Display', 'System'])
+        self.go('Setup')
+        self.assertEqual(self.m.page, 'setup')
+        heads = [r[0] for r in self.m.rows() if r[2] == 'header']
+        self.assertEqual(heads, ['Processing', 'Input EDID', 'Screen', 'Scaling', '3D', 'Projector light', 'Remote'])
+        self.m.back()
+        self.assertEqual((self.m.page, self.labels()[self.m.sel]), ('main', 'Setup'), 'Back returns to the row')
+        self.m.back()
+        self.assertFalse(self.m.open)
+
+    def test_tune_follows_the_schema_and_its_when(self):
+        self.go('Tune')
+        rows = self.m.rows()
+        heads = [r[0] for r in rows if r[2] == 'header']
+        self.assertEqual(heads[0], 'Display')
+        self.assertNotEqual(rows[self.m.sel][2], 'header', 'starts on a setting, not a header')
+        self.m.sel = self.labels().index('Mode')       # Dynamics: dynamic shows its own settings
+        before = set(self.labels())
+        while self.m.profile()['mode'] != 'fixed':
+            self.m.change(True, ok=False)
+        after = set(self.labels())
+        self.assertIn('Fixed Source Peak', after - before)
+        self.assertIn('Smoothing', before - after)
+
+    def test_move_skips_headers_and_scrolls(self):
+        self.go('Setup')
+        rows = self.m.rows()
+        for _ in range(len(rows) + 2):
+            self.m.move(True)
+            self.assertNotIn(self.m.rows()[self.m.sel][2], ('header', 'info'))
+            self.assertTrue(self.m.top <= self.m.sel < self.m.top + vposd.VISIBLE_ROWS)
+
+    def test_profiles_new_use_delete(self):
+        self.go('Profiles')
+        first = self.m.profile()['name']
+        self.go('New profile')
+        self.assertEqual(self.m.profile()['name'], f'{first} copy', 'the copy becomes active')
+        self.go(first)
+        self.assertEqual(self.m.profile()['name'], first)
+        self.go(f'{first} copy')
+        self.go(f'Delete {first} copy')
+        self.assertEqual(len(self.m.settings['profiles']), 2, 'one OK only asks')
+        self.assertEqual(self.m.rows()[self.m.sel][1], vposd.CONFIRM)
+        self.m.change(True)
+        self.assertEqual([p['name'] for p in self.m.settings['profiles']], [first])
+
+    def test_setup_changes_a_box_setting(self):
+        self.go('Setup')
+        rows = self.m.rows()
+        self.m.sel = next(i for i, r in enumerate(rows) if r[2] == 'processor' and r[3]['key'] == 'edid_mode')
+        self.m.change(True, ok=False)
+        self.assertEqual(self.m.settings['processor']['edid_mode'], 'builtin')
+        self.m.change(False, ok=False)
+        self.assertEqual(self.m.settings['processor']['edid_mode'], 'follow')
+
+    def test_refusal_shows_in_the_menu(self):
+        self.assertIsNone(self.m.call('PATCH', '/api/processor', {'edid_mode': 'nonsense'}))
+        self.assertTrue(self.m.message, 'the box says why, in the title line')
+
+    def test_test_pattern(self):
+        self.go('Display')
+        self.m.sel = self.labels().index('Level')
+        self.m.change(False, ok=False)
+        self.assertEqual(self.m.pattern['level'], 95)
+        self.go('Show')
+        self.assertFalse(self.m.open, 'the menu closes over a pattern')
+        p = self.api.call('GET', '/api/pattern')
+        self.assertEqual((p['kind'], p['level'], p['size']), ('window', 95, 10))
+        self.api.call('DELETE', '/api/pattern')
+
+    def test_system(self):
+        self.go('System')
+        rows = self.m.rows()
+        self.assertIn(('Version', 'info'), [(r[0], r[2]) for r in rows])
+        self.go('Restart')
+        self.assertEqual(self.m.rows()[self.m.sel][1], vposd.CONFIRM, 'asks; the second OK would restart')
+        self.m.move(True)
+        self.assertIsNone(self.m.armed, 'moving away disarms it')
+
+
+@unittest.skipIf(vposd is None, 'Pillow not installed')
 class LayoutTest(unittest.TestCase):
     """message_box, with a font where every character is 10 px wide."""
     measure = staticmethod(lambda t, font: 10 * len(t))

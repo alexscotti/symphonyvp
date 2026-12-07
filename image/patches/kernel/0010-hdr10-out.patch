@@ -8,7 +8,10 @@ gamma one, and the output is labelled SMPTE ST 2084, BT.2020, with a DRM
 infoframe carrying the static metadata in the new parameter vp_hdr10_out
 (the display's peak and black, MaxCLL, MaxFALL), at any colour depth
 (the stock 8-bit refusal of HDR is skipped: the depth is the user's choice).
-A change of the metadata sends the packet again.
+A change of the metadata sends the packet again, and so does a bump of
+vp_oe_seq: a mode set puts the transmitter's label back to its default
+(seen on the Cube: after one the output read BT.709), so the client bumps
+it after each.
 
 diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
 --- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-07 10:10:34
@@ -40,13 +43,14 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c b/common_driv
  {
 diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c
 --- a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-07 10:10:34
-+++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-07 10:11:02
-@@ -51,7 +51,14 @@
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-07 10:43:34
+@@ -51,7 +51,15 @@
  module_param(prime_mode, uint, 0664);
  MODULE_PARM_DESC(prime_mode, "\n prime_mode\n");
  
 -/* SymphonyVP (force_sdr_out 1 or 3): the layer's output is SDR in BT.2020.
 +extern uint vp_hdr10_out[4];	/* amcsc.c */
++extern uint vp_oe_seq;
 +
 +/* SymphonyVP (force_sdr_out 1, 3 or 4): the layer's output is in BT.2020,
 + * processed as HDR->SDR with the client's own output curve. 4 is 1 with the
@@ -57,7 +61,7 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
   * 3 is 1 with the output labelled BT.709: a 3D LUT after the layer (SymphonyVP's
   * tonemap.ko) maps the colours into BT.709 and encodes them so, where the
   * stock conversion (2) clips them in a matrix.
-@@ -60,7 +67,7 @@
+@@ -60,7 +68,7 @@
  {
  	enum vd_path_e p;
  
@@ -66,7 +70,7 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
  		return false;
  	switch (module_sel) {
  	case VD1_HDR:
-@@ -83,7 +90,8 @@
+@@ -83,7 +91,8 @@
  
  static enum dest_hdr_type_e sdr_bt2020_dest(enum vd_path_e vd_path)
  {
@@ -76,7 +80,7 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
  		DEST_HDR10 : DEST_NONE;
  }
  
-@@ -2294,7 +2302,7 @@
+@@ -2294,7 +2303,7 @@
  	}
  
  	/* SymphonyVP: force_sdr_out, HDR->SDR in a BT.2020 (1, 3) or BT.709 (2) container */
@@ -85,19 +89,25 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
  	    cur_hdr_policy != 2 && !is_amdv_on() &&
  	    get_hdr_module_status(vd_path, vpp_index) == HDR_MODULE_ON &&
  	    (vd_path == VD1_PATH ||
-@@ -2797,17 +2805,20 @@
+@@ -2797,17 +2806,27 @@
  	/* none hdr+ and cuva*/
  	if (f_h) {
  		static u32 last_sdr_features;
 -		static uint last_sdr_out;	/* SymphonyVP: 1 and 3 differ only in the label */
 +		static uint last_sdr_out;	/* SymphonyVP: 1, 3 and 4 differ only in the label */
 +		static uint last_hdr10_out[4];	/* ... and 4's metadata is part of it */
++		/* a mode set puts the transmitter's label back to its default: the
++		 * client bumps vp_oe_seq after one (and after a new output curve),
++		 * and the label is sent again
++		 */
++		static uint last_oe_seq;
  
  		if (vd_signal.signal_type == SIGNAL_SDR &&
  			last_signal_type == SIGNAL_SDR &&
  			(!force_sdr_out || (send_info.features == last_sdr_features &&
 -					    force_sdr_out == last_sdr_out))) {
 +					    force_sdr_out == last_sdr_out &&
++					    vp_oe_seq == last_oe_seq &&
 +					    !memcmp(vp_hdr10_out, last_hdr10_out, sizeof(last_hdr10_out))))) {
  			return;
  		}
@@ -105,6 +115,7 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
  		last_sdr_features = send_info.features;
  		last_sdr_out = force_sdr_out;
 +		memcpy(last_hdr10_out, vp_hdr10_out, sizeof(last_hdr10_out));
++		last_oe_seq = vp_oe_seq;
  		f_h(&send_info);
  		notify_vd_signal_to_amvideo(&vd_signal, vpp_index);
  	}

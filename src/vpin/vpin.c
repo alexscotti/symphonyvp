@@ -209,6 +209,8 @@ static int display_has(const char *caps, int h, int rate)
 
 static int drm_fd = -1;
 static uint32_t drm_fb_id, drm_fb_w, drm_fb_h, drm_fb_pitch;
+static uint32_t drm_fb_handle;		/* its buffer: destroyed with it (it is codec CMA,
+					 * the pool the capture buffers come from) */
 static uint8_t *drm_fb_map;		/* the graphics layer's pixels (ARGB8888) */
 static size_t drm_fb_size;
 static void osd_apply(int force);
@@ -237,9 +239,14 @@ static int drm_transparent_fb(uint32_t w, uint32_t h)
 		.pixel_format = 'A' | ('R' << 8) | ('2' << 16) | ((uint32_t)'4' << 24) };   /* ARGB8888 */
 	fb.handles[0] = cd.handle;
 	fb.pitches[0] = cd.pitch;
-	if (ioctl(drm_fd, DRM_IOCTL_MODE_ADDFB2, &fb) < 0)
+	if (ioctl(drm_fd, DRM_IOCTL_MODE_ADDFB2, &fb) < 0) {
+		if (p != MAP_FAILED)
+			munmap(p, cd.size);
+		struct drm_mode_destroy_dumb dd = { .handle = cd.handle };
+		ioctl(drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
 		return -1;
-	uint32_t old = drm_fb_id;
+	}
+	uint32_t old = drm_fb_id, old_handle = drm_fb_handle;
 	if (drm_fb_map)
 		munmap(drm_fb_map, drm_fb_size);
 	drm_fb_map = p != MAP_FAILED ? p : NULL;	/* kept: the on-screen menu draws here */
@@ -248,8 +255,16 @@ static int drm_transparent_fb(uint32_t w, uint32_t h)
 	drm_fb_id = fb.fb_id;
 	drm_fb_w = w;
 	drm_fb_h = h;
+	drm_fb_handle = cd.handle;
 	if (old)
 		ioctl(drm_fd, DRM_IOCTL_MODE_RMFB, &old);
+	if (old_handle) {
+		/* RMFB alone leaves the buffer: each output size change leaked one
+		 * (33 MB at 4K) until capture got 7 buffers, not 16, and look-ahead
+		 * starved it (2 of 3 frames dropped). */
+		struct drm_mode_destroy_dumb dd = { .handle = old_handle };
+		ioctl(drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
+	}
 	{
 		char sz[32];
 		/* frame packing: vposd draws for one eye; osd_apply puts it in both */

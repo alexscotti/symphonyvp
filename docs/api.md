@@ -184,8 +184,9 @@ INPUT, the input EDID, `edid_mode`:
   that EDID, whichever mode: a Dolby Vision v2 block with the low-latency
   interface only and BT.2020 primaries (so the player leaves the colours to
   the processor), at the target `lldv_mode` gives: `shared` (the default:
-  1037 nits, the player's Dolby mapping to about 1000 and the processor's
-  from there), `player` (the active profile's `display_peak`, the nearest
+  the player's Dolby mapping to `lldv_shared`, 300, 500, 700, 1000 (default)
+  or 1500 nits, held in the block as 320, 499, 669, 1037, 1604, and the
+  processor's from there), `player` (the active profile's `display_peak`, the nearest
   storable value at or below it: the player maps all of it), `processor`
   (9434: the player hardly maps) or `custom` (`edid_lldv_nits`, any of the 32
   values the block can store, 93 to 9434; default 3857). Any Dolby Vision

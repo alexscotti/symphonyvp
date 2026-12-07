@@ -308,12 +308,19 @@ PROCESSOR_SCHEMA = [
      'default': 'shared', 'when': {'edid_lldv': 'on'},
      'help': 'Who tone maps a Dolby Vision low latency picture: the player maps it to the peak the '
              'EDID names, and the processor maps what arrives to the display. Shared: the player '
-             f'brings it to about 1000 nits ({edidedit.LLDV_SHARED:,}) with Dolby\'s own mapping and the '
+             'brings it to Shared Level with Dolby\'s own mapping and the '
              'processor does the rest. Player maps: the EDID names the active profile\'s Display Peak '
              '(the nearest value below it the block can hold), so the player does all of it. Processor '
              f'maps: the highest value ({edidedit.LLDV_ALL[-1]:,} nits), so the player hardly maps. Custom: '
              'the value below. The processor never takes the picture to be brighter than the target. '
              'Changing it makes the player read the EDID again.'},
+    {'key': 'lldv_shared', 'group': 'INPUT', 'label': 'Shared Level', 'type': 'choice', 'unit': 'nits',
+     'choices': [[n, f'{n:,}'] for n in edidedit.LLDV_SHARED], 'default': edidedit.LLDV_SHARED_DEFAULT,
+     'when': {'edid_lldv': 'on', 'lldv_mode': 'shared'},
+     'help': 'Shared: the peak the player maps the picture to, before the processor maps it to the '
+             'display. Lower: more of the work is the player\'s Dolby mapping, and the highlights are '
+             'compressed twice over a wider range. The EDID holds the nearest value it can: '
+             + ', '.join(f'{v:,}' for v in edidedit.LLDV_SHARED.values()) + ' nits.'},
     {'key': 'edid_lldv_nits', 'group': 'INPUT', 'label': 'LLDV Target', 'type': 'choice',
      'unit': 'nits', 'choices': [[n, f'{n:,}'] for n in edidedit.LLDV_ALL], 'default': 3857,
      'when': {'edid_lldv': 'on', 'lldv_mode': 'custom'},
@@ -640,7 +647,9 @@ class Store:
         mode = proc.get('lldv_mode', 'shared')
         if mode == 'player':
             return edidedit.lldv_at_or_below(self.active()['display_peak'])
-        return {'shared': edidedit.LLDV_SHARED, 'processor': edidedit.LLDV_ALL[-1]}.get(mode, proc['edid_lldv_nits'])
+        if mode == 'shared':
+            return edidedit.LLDV_SHARED[proc.get('lldv_shared', edidedit.LLDV_SHARED_DEFAULT)]
+        return edidedit.LLDV_ALL[-1] if mode == 'processor' else proc['edid_lldv_nits']
 
     def follow_lldv(self, lldv):
         """Is the input Dolby Vision low latency now? The engine then knows the

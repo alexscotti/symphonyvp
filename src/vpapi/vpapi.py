@@ -191,23 +191,24 @@ PROCESSOR_SCHEMA = [
              'compressed (tone mapped into the dimmer light), never clipped. A large bright area '
              'keeps the light up.'},
     {'key': 'light_strength', 'group': 'LIGHT', 'label': 'Strength', 'type': 'choice',
-     'choices': [[v, str(v)] for v in (0.1, 0.25, 0.5, 1, 2)], 'default': 0.25,
+     'choices': [[v, str(v)] for v in (0.1, 0.25, 0.5, 1, 2)], 'default': 0.1,
      'when': {'light_mode': 'on'},
      'help': 'How much those pixels may be compressed in all, in % of the picture x stops: 0.5 '
              'lets 0.5% of the picture lose a stop, or 0.05% ten. Higher: deeper blacks, dimmer '
              'small highlights.'},
     {'key': 'light_speed', 'group': 'LIGHT', 'label': 'Light Speed', 'type': 'choice',
-     'choices': [['slow', 'Slow'], ['medium', 'Medium'], ['fast', 'Fast']], 'default': 'medium',
+     'choices': [['slow', 'Slow'], ['medium', 'Medium'], ['fast', 'Fast']], 'default': 'slow',
      'when': {'light_mode': 'on'},
      'help': 'How readily the light comes down: Slow waits for a clearly darker picture and '
              'dims gently (changes are hardest to see); Fast follows the picture closely. '
              'The light always rises at once, so highlights are never held back.'},
     {'key': 'light_delay', 'group': 'LIGHT', 'label': 'Light Delay', 'type': 'choice', 'unit': 'ms',
-     'choices': [[n, str(n)] for n in range(0, 650, 50)], 'default': 0, 'when': {'light_mode': 'on'},
+     'choices': [[n, str(n)] for n in range(0, 650, 50)], 'default': 150, 'when': {'light_mode': 'on'},
      'help': "How long after the projector reports a new light level the picture's compensation "
-             'starts: set it so the change does not show (a mechanical iris takes a moment to move).'},
+             'starts: set it so the change does not show (a mechanical iris takes a moment to move; '
+             '150 ms suits a JVC RS540 lamp iris).'},
     {'key': 'light_ramp', 'group': 'LIGHT', 'label': 'Light Ramp', 'type': 'choice', 'unit': 'ms',
-     'choices': [[n, str(n)] for n in (0, 100, 200, 300, 400, 600, 800)], 'default': 0,
+     'choices': [[n, str(n)] for n in (0, 100, 200, 300, 400, 600, 800)], 'default': 400,
      'when': {'light_mode': 'on'},
      'help': 'How long the compensation takes to move to the new level, to follow an iris that '
              'travels rather than jumps. 0: at once.'},
@@ -437,11 +438,11 @@ class Store:
                  f"gamma={p['display_gamma']}",
                  f"light={1 if self.data['processor'].get('light_mode') == 'on' else 0}",
                  f"light_max_area={self.data['processor'].get('light_max_area', 1)}",
-                 f"light_strength={self.data['processor'].get('light_strength', 0.25)}",
-                 f"light_fall={LIGHT_SPEED[self.data['processor'].get('light_speed', 'medium')][0]}",
-                 f"light_hold={LIGHT_SPEED[self.data['processor'].get('light_speed', 'medium')][1]}",
-                 f"light_delay_ms={self.data['processor'].get('light_delay', 0)}",
-                 f"light_ramp_ms={self.data['processor'].get('light_ramp', 0)}",
+                 f"light_strength={self.data['processor'].get('light_strength', 0.1)}",
+                 f"light_fall={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][0]}",
+                 f"light_hold={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][1]}",
+                 f"light_delay_ms={self.data['processor'].get('light_delay', 150)}",
+                 f"light_ramp_ms={self.data['processor'].get('light_ramp', 400)}",
                  f"lookahead={self.lookahead_frames()}"]
         os.makedirs(self.run_dir, exist_ok=True)
         path = os.path.join(self.run_dir, 'engine.conf')

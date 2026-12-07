@@ -138,9 +138,10 @@ class StoreTest(unittest.TestCase):
         s.change(lambda d: d['processor'].update(light_mode='on', light_max_area=2, light_strength=1))
         e = engine(self.run)
         self.assertEqual((e['light'], e['light_max_area'], e['light_strength']), ('1', '2', '1'))
-        self.assertEqual((e['light_fall'], e['light_hold']), ('0.25', '0.15'), 'Light Speed medium')
-        s.change(lambda d: d['processor'].update(light_speed='slow'))
-        self.assertEqual((engine(self.run)['light_fall'], engine(self.run)['light_hold']), ('0.15', '0.25'))
+        self.assertEqual((e['light_fall'], e['light_hold']), ('0.15', '0.25'), 'Light Speed slow by default')
+        self.assertEqual((e['light_delay_ms'], e['light_ramp_ms']), ('150', '400'), 'RS540-tuned defaults')
+        s.change(lambda d: d['processor'].update(light_speed='fast'))
+        self.assertEqual((engine(self.run)['light_fall'], engine(self.run)['light_hold']), ('0.5', '0.05'))
         s.change(lambda d: d['processor'].update(light_delay=200, light_ramp=300))
         self.assertEqual((engine(self.run)['light_delay_ms'], engine(self.run)['light_ramp_ms']), ('200', '300'))
 

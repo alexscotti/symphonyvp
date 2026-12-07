@@ -43,9 +43,14 @@ class CurveTest(unittest.TestCase):
         return rows[0], [p for p in rows[1:] if 'x' in p]
 
     @staticmethod
-    def at(points, nits):
+    def point(points, nits):
+        """The LUT point nearest `nits` of input."""
+        return min(points, key=lambda p: abs(p['x'] - nits))
+
+    @classmethod
+    def at(cls, points, nits):
         """The display's light at the LUT point nearest `nits` of input."""
-        return min(points, key=lambda p: abs(p['x'] - nits))['nits']
+        return cls.point(points, nits)['nits']
 
     def test_monotonic(self):
         for settings in ({}, {'brightness': 1}, {'brightness': -1}, {'gamma': '2.4'}, {'gamma': 'bt1886'},
@@ -84,10 +89,10 @@ class CurveTest(unittest.TestCase):
         self.assertLess(self.at(pts, 0.01), 0.02)
 
     def test_gain_floor(self):
-        # light modulation on: the output curve is scaled for the 20-nit floor (out_scale 7.85),
-        # so white sits at 1274 nits of its input: the highlights above it need gains below 64
+        # light modulation on: the output curve is scaled for the 20-nit floor (out_scale 8),
+        # so white sits at 1250 nits of its input: the highlights above it need gains below 64
         head, pts = self.dump(4000, 50, display_peak=100, light=1)
-        self.assertAlmostEqual(head['out_scale'], 7.85, delta=0.01)
+        self.assertAlmostEqual(head['out_scale'], 8, delta=0.01)   # 156.25 / 20, on a point of the curve
         self.assertLess(self.at(pts, 1500), self.at(pts, 2500) - 1)
         self.assertLess(self.at(pts, 2500), self.at(pts, 4000) - 1)
         self.assertAlmostEqual(self.at(pts, 4000), 100, delta=3)   # a gain near 20: steps of 2.5 %
@@ -98,6 +103,54 @@ class CurveTest(unittest.TestCase):
         _, a = self.dump(4000, 50, display_peak=200)
         _, b = self.dump(4000, 50, display_peak=200, gain_min=64)
         self.assertEqual([p['gain'] for p in a], [p['gain'] for p in b])
+    def test_white_is_exact_on_a_dim_display(self):
+        # white sits on a point of the output curve: the peak comes out at the display's peak
+        for peak in (40, 60, 100, 140):
+            head, pts = self.dump(1000, 20, display_peak=peak, display_black=0)
+            self.assertAlmostEqual(self.at(pts, 1000), peak, delta=0.004 * peak, msg=f'display {peak}')
+            self.assertGreaterEqual(head['out_scale'], 156.25 / peak - 1e-3)
+
+    def test_shadow_headroom(self):
+        # a display at or below 157 nits could show no shadow brighter than its input; Brightness asks for more
+        _, flat = self.dump(1000, 20, display_peak=100, display_black=0)
+        _, up = self.dump(1000, 20, display_peak=100, display_black=0, brightness=1)
+        for nits in (0.5, 2, 5):
+            self.assertGreater(self.at(up, nits), 1.5 * self.at(flat, nits), f'at {nits} nits')
+
+    def test_peak_floor_on_a_dim_display(self):
+        # a scene that fits a 50-nit display is shown as it is (the 92-nit floor compressed it)
+        _, pts = self.dump(45, 5, display_peak=50, display_black=0)
+        for nits in (1, 10, 30, 44):
+            p = self.point(pts, nits)
+            self.assertAlmostEqual(p['nits'], p['x'], delta=0.03 * p['x'], msg=f'at {nits} nits')
+
+    def test_dark_scene_boost(self):
+        head, off = self.dump(30, 3, display_peak=100, display_black=0)
+        self.assertEqual(head['boost_ev'], 0)
+        head, on = self.dump(30, 3, display_peak=100, display_black=0, dark_boost=0.5)
+        self.assertAlmostEqual(head['boost_ev'], 0.5 * 1.737, delta=0.01)   # half of log2(100 / 30)
+        for nits in (1, 5, 20):
+            self.assertAlmostEqual(self.at(on, nits) / self.at(off, nits), 2 ** head['boost_ev'], delta=0.12,
+                                   msg=f'at {nits} nits')
+        # brighter than its input: only with the output curve's headroom (a 100-nit display showed at most 1x)
+        p = self.point(on, 5)
+        self.assertGreater(p['nits'], 1.7 * p['x'])
+        self.assertLess(self.at(on, 30), 100)
+        out = [p['nits'] for p in on]
+        self.assertTrue(all(b >= a * 0.995 - 1e-3 for a, b in zip(out, out[1:])))
+        # at most 2 stops x the setting; none for a scene at or above the display's peak
+        self.assertAlmostEqual(self.dump(2, 0.5, display_peak=100, dark_boost=0.5)[0]['boost_ev'], 1.0, delta=0.001)
+        self.assertEqual(self.dump(400, 20, display_peak=100, dark_boost=1)[0]['boost_ev'], 0)
+
+    def test_knee_settings(self):
+        base = [p['nits'] for p in self.dump(1000, 20, display_peak=200)[1]]
+        for settings in ({'slope_tuning': 3}, {'knee_min': 0.2, 'knee_max': 0.7}, {'knee_default': 0.6}):
+            out = [p['nits'] for p in self.dump(1000, 20, display_peak=200, **settings)[1]]
+            self.assertTrue(all(b >= a * 0.995 - 1e-3 for a, b in zip(out, out[1:])), settings)
+            self.assertAlmostEqual(out[-1], 200, delta=2, msg=settings)
+        steep = [p['nits'] for p in self.dump(1000, 20, display_peak=200, slope_tuning=3)[1]]
+        self.assertNotEqual(base, steep)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)

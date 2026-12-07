@@ -58,6 +58,10 @@ picture at once.
 | Brightness | Exposure before the curve, in quarter stops (EV, as on a camera). 0 shows the film as mastered; +1 doubles the light going into the curve (brighter midtones and shadows, highlights compressed harder); -1 halves it. For taste or the room, such as a dark film on a dim screen; Display Peak should stay at your display's measured value. |
 | Scene Adaptation | How far the curve's knee follows the scene's average brightness. |
 | Contrast | Spline only: higher keeps midtone contrast, lower keeps highlight detail. |
+| Dark Scene Boost | Brightens scenes whose brightest part is below Display Peak, the more the darker the scene: Low, Medium and High give a quarter, a half and three quarters of the stops the scene sits below Display Peak, counting at most two (so at most half a stop, one stop, one and a half). The scene keeps its shape and stays below Display Peak, so nothing clips; scenes at or above Display Peak are not changed. For a dim display, such as a projector, where dark films look too dark. Off shows every scene as mastered. |
+| Knee Position | Where the curve's knee sits between black and the scene's peak when the scene's average does not place it. Lower gives the highlights more of the range. |
+| Knee Range | How far the knee may follow the scene's average brightness: Narrow, Normal or Wide. |
+| Highlight Slope | Spline only: how fast the curve goes from straight, for a scene barely above Display Peak, to fully curved, for one far above it. |
 | Mode | Dynamic: the curve follows each scene's measured peak. Static: a fixed source peak (1000 to 10000 nits). |
 | Peak Percentile | Which share of the brightest pixels count as the peak (99.995 by default). |
 | Smoothing | Over how many frames the measured peak is smoothed. |

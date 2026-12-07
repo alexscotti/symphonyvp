@@ -36,8 +36,15 @@
  *   vpd [--config file] [--status file] [--display-peak nits] [--display-black nits]
  *       [--curve name] [--brightness ev] [--contrast c] [--knee k] [--percentile p]
  *       [--smoothing frames] [--scene-low pq%] [--scene-high pq%] [--fixed-peak nits]
- *       [--log-s seconds] [--gain-min gain]
+ *       [--log-s seconds] [--gain-min gain] [--knee-default k] [--knee-min k] [--knee-max k]
+ *       [--slope-tuning s] [--dark-boost share]
  *   vpd --dump-curve peak_nits,avg_nits [settings]   (the curve, for tests)
+ *
+ * --knee-default, --knee-min, --knee-max, --slope-tuning: libplacebo's
+ * constants of the same names (0.4, 0.1, 0.8, 1.5).
+ * --dark-boost: Dark Scene Boost. A scene whose own peak is below the
+ * display's is exposed up by this share of the stops between them (at most
+ * 2 counted), so it stays below the display's peak and keeps its shape.
  *
  * --gain-min: the lowest gain written, 1 by default (64 is 1.0: no
  * attenuation, where the kernel's own curve stops). With the output curve
@@ -110,18 +117,32 @@ static int write_oe(const int *t)
  * next frame. */
 #define OE_SEQ "/sys/module/aml_media/parameters/vp_oe_seq"
 
-/* The gain LUT reaches at most 64x on a 10000-nit scale, so display white
- * (the output curve's full input) cannot sit below ~157 nits of that scale;
- * for a dimmer display the output curve takes white at 1/out_scale of its
- * input instead, which the gains then reach. Any display peak down to 20. */
-static double output_scale(double display_peak)
+extern double x_nits[];
+
+/* The gain LUT reaches at most 64x on a 10000-nit scale, so the output can
+ * be at most input x 64 x out_scale x display peak / 10000: with out_scale 1
+ * a display below ~157 nits never reaches white, and no display shows a
+ * shadow brighter than display peak / 156 times its input. So the output
+ * curve takes white at 1/out_scale of its input, for `lift` times the input
+ * in the shadows (1: as mastered; Brightness and Dark Scene Boost ask for
+ * more). Gains below 64 bring the highlights down to it. White is put on a
+ * point of the output curve (the first one at or below 1/out_scale), so the
+ * curve's corner at white is exact, not cut by the interpolation between
+ * two points. Any display peak down to 20. */
+static double output_scale(double display_peak, double lift)
 {
-	return display_peak >= 157 ? 1 : 157 / display_peak;
+	double os = fmax(1, lift) * 156.25 / display_peak;
+
+	if (os <= 1)
+		return 1;
+	for (int i = OE_POINTS - 1; i > 0; i--)
+		if (x_nits[i] / 10000 <= 1 / os)
+			return 10000 / x_nits[i];
+	return os;
 }
 
 static void build_oe(int *t, const char *gamma, double out_scale, double white, double black)
 {
-	extern double x_nits[];
 	double g = 2.4;
 
 	black = fmin(fmax(black, 0), white / 2);
@@ -190,6 +211,12 @@ static double pq_to_nits(double e)
 	return 10000 * pow(n / (C2 - C3 * p), 1 / M1);
 }
 
+static double nits_to_pq(double n)
+{
+	double y = pow(fmax(n, 0) / 10000, M1);
+	return pow((C1 + C2 * y) / (1 + C3 * y), M2);
+}
+
 /* The gain LUT's input points, as the kernel spaces them (gen_oe_x_val),
  * in nits: 10000 nits = 2^32. */
 double x_nits[VP_TM_POINTS];
@@ -232,6 +259,11 @@ struct opts {
 	double light_delay_ms;	/* compensation starts this long after a reached level is reported */
 	double light_ramp_ms;	/* ... and moves to it over this long (the iris travels) */
 	double gain_min;	/* the lowest gain written (64 = 1.0; below it attenuates) */
+	double knee_default, knee_min, knee_max;	/* libplacebo's knee constants */
+	double slope_tuning;	/* libplacebo's slope_tuning (spline) */
+	double dark_boost;	/* Dark Scene Boost: share of the stops a dark scene sits below the display (0: off) */
+	double boost_ev;	/* not a setting: this frame's boost, stops (dark_boost_ev) */
+	double ref_peak;	/* not a setting: the display peak the boost is measured against (0: display_peak) */
 	char curve[32];
 	char gamma[16];		/* display gamma: 2.2, 2.4, bt1886 */
 };
@@ -280,6 +312,11 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "light_delay_ms", &o->light_delay_ms, 0, 2000 },
 		{ "light_ramp_ms", &o->light_ramp_ms, 0, 4000 },
 		{ "gain_min", &o->gain_min, VP_TM_GAIN_MIN, VP_TM_GAIN_ONE },
+		{ "knee_default", &o->knee_default, 0.05, 0.95 },
+		{ "knee_min", &o->knee_min, 0, 0.5 },
+		{ "knee_max", &o->knee_max, 0.5, 1 },
+		{ "slope_tuning", &o->slope_tuning, 0, 10 },
+		{ "dark_boost", &o->dark_boost, 0, 1 },
 	};
 	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		if (strcmp(k, t[i].name))
@@ -324,10 +361,45 @@ static time_t mtime_of(const char *path)
 }
 
 #define PEAK_FLOOR_PQ 0.5
+#define DARK_BOOST_MAX_EV 2.0
+
+/* Exposure before the curve: Brightness and this frame's Dark Scene Boost. */
+static double expo_of(const struct opts *o)
+{
+	return pow(2, o->brightness_ev + o->boost_ev);
+}
+
+/* Dark Scene Boost for a scene whose own peak (not floored) is `raw_nits`:
+ * dark_boost of the stops between it and the display's peak, at most
+ * DARK_BOOST_MAX_EV of them. The boosted peak stays below the display's, so
+ * a boosted scene is still shown 1:1 in shape, only brighter; a scene at or
+ * above the display's peak gets none. */
+static double dark_boost_ev(const struct opts *o, double raw_nits)
+{
+	double ref = o->ref_peak > 0 ? o->ref_peak : o->display_peak;
+
+	if (o->dark_boost <= 0 || raw_nits >= ref)
+		return 0;
+	return o->dark_boost * fmin(DARK_BOOST_MAX_EV, log2(ref / fmax(raw_nits, 0.1)));
+}
+
+/* The most the settings can lift a shadow above its input (output_scale). */
+static double lift_of(const struct opts *o)
+{
+	return pow(2, fmax(0, o->brightness_ev) + o->dark_boost * DARK_BOOST_MAX_EV);
+}
+
+/* The peak never reads below this (PQ): libplacebo's histogram starts at PQ
+ * 0.5 (~92 nits); on a dimmer display, the display's own peak, so a scene
+ * that fits it is not compressed. */
+static double peak_floor(const struct opts *o)
+{
+	return fmin(PEAK_FLOOR_PQ, nits_to_pq(o->ref_peak > 0 ? o->ref_peak : o->display_peak));
+}
 
 /* One frame: the percentile peak (all pixels), the mean PQ above the black
  * cutoff, and the share of pixels above it. False if the frame is empty. */
-static int measure(const struct vp_tm_frame *f, double percentile, double *peak_pq,
+static int measure(const struct vp_tm_frame *f, double percentile, double floor_pq, double *peak_pq,
 		   double *avg_pq, double *active, double *raw_peak_pq)
 {
 	double total = 0, lit = 0, sum = 0, want, cum = 0;
@@ -353,13 +425,13 @@ static int measure(const struct vp_tm_frame *f, double percentile, double *peak_
 		}
 		cum += f->hist[i];
 	}
-	/* libplacebo's histogram starts at PQ 0.5 (~92 nits): its peak never
-	 * reads lower, and its smoothing works from there. The frame's own peak
-	 * (light modulation: the light it really needs) is kept unfloored. */
+	/* The peak never reads below the floor (peak_floor()), and the smoothing
+	 * works from there. The frame's own peak (light modulation: the light it
+	 * really needs; Dark Scene Boost) is kept unfloored. */
 	if (raw_peak_pq)
 		*raw_peak_pq = *peak_pq;
-	if (*peak_pq < PEAK_FLOOR_PQ)
-		*peak_pq = PEAK_FLOOR_PQ;
+	if (*peak_pq < floor_pq)
+		*peak_pq = floor_pq;
 	return 1;
 }
 
@@ -400,7 +472,7 @@ static int la_active;		/* the look-ahead is making the curves now */
 static void write_status(const char *path, const struct opts *o, const struct vp_tm_frame *f,
 			 const struct vp_tm_curve *c, double out_scale, double fps, double peak_pq,
 			 double avg_pq, double s_peak, double src_peak, double active,
-			 uint32_t lost, uint32_t cuts, double applied)
+			 uint32_t lost, uint32_t cuts, double applied, double boost_ev)
 {
 	char tmp[512];
 	struct timespec now;
@@ -415,12 +487,12 @@ static void write_status(const char *path, const struct opts *o, const struct vp
 		"\"smoothed_peak_nits\":%.1f,\"source_peak_nits\":%.1f,\"picture_share\":%.3f,"
 		"\"curve\":\"%s\",\"display_peak\":%.1f,\"display_black\":%.4f,"
 		"\"output_curve\":\"%s\",\"output_scale\":%.3f,\"display_gamma\":\"%s\","
-		"\"lookahead\":%g,\"lookahead_active\":%d,"
+		"\"lookahead\":%g,\"lookahead_active\":%d,\"dark_boost_ev\":%.3f,"
 		"\"light\":{\"on\":%d,\"wanted\":%.4f,\"applied\":%.4f,\"floor\":%.4f},\"hist\":[",
 		now.tv_sec + now.tv_nsec / 1e9, f->frame, fps, lost, cuts, applied,
 		pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak), src_peak, active,
 		o->curve, o->display_peak, o->display_black, out_scale > 1 ? "scaled" : "normal",
-		out_scale, o->gamma, o->lookahead, la_active, light.on, light.wanted, light.applied, light.floor);
+		out_scale, o->gamma, o->lookahead, la_active, boost_ev, light.on, light.wanted, light.applied, light.floor);
 	for (int i = 0; i < VP_TM_BINS; i++)
 		fprintf(j, "%s%u", i ? "," : "", f->hist[i]);
 	fprintf(j, "],\"lut_in_nits\":[");
@@ -439,11 +511,13 @@ static void write_status(const char *path, const struct opts *o, const struct vp
 /* The engine's state across frames, and what one frame gave. */
 struct engine {
 	double s_peak, s_avg;		/* smoothed, PQ; s_peak < 0: no frame yet */
+	double s_raw;			/* the peak not floored, smoothed the same way */
 };
 
 struct step {
 	double peak_pq, avg_pq, active, src_peak;
 	double raw_peak_pq;	/* the frame's peak, not floored at PEAK_FLOOR_PQ */
+	double boost_ev;	/* Dark Scene Boost given to this frame, stops */
 	double omax;		/* the curve's output at the frame's peak, share of white */
 	double olev;		/* the same at light_percentile (-1: not asked) */
 	int cut;
@@ -464,26 +538,31 @@ static int engine_frame(struct engine *e, const struct opts *o,
 {
 	memset(r, 0, sizeof(*r));
 	r->olev = -1;
-	if (!measure(f, o->percentile, &r->peak_pq, &r->avg_pq, &r->active, &r->raw_peak_pq))
+	if (!measure(f, o->percentile, peak_floor(o), &r->peak_pq, &r->avg_pq, &r->active, &r->raw_peak_pq))
 		return 0;
 	if (e->s_peak < 0) {
 		e->s_peak = r->peak_pq;
 		e->s_avg = r->avg_pq;
+		e->s_raw = r->raw_peak_pq;
 	} else {
 		double k = 1 - exp(-1 / o->smoothing);
 		e->s_peak += k * (r->peak_pq - e->s_peak);
 		e->s_avg += k * (r->avg_pq - e->s_avg);
+		e->s_raw += k * (r->raw_peak_pq - e->s_raw);
 		double mix = smoothstep(o->scene_low * 1e-2, o->scene_high * 1e-2,
 					r->active * fabs(r->avg_pq - e->s_avg));
 		e->s_peak += mix * (r->peak_pq - e->s_peak);
 		e->s_avg += mix * (r->avg_pq - e->s_avg);
+		e->s_raw += mix * (r->raw_peak_pq - e->s_raw);
 		r->cut = mix >= 1;
 	}
 	r->src_peak = o->fixed_peak > 0 ? o->fixed_peak : pq_to_nits(e->s_peak);
 	if (fn) {			/* NULL: measure and smooth only (look-ahead) */
-		make_curve(o, fn, out_scale, r->src_peak, e->s_avg, f->frame, c);
-		r->omax = curve_out(o, fn, r->src_peak, e->s_avg, pq_to_nits(r->raw_peak_pq));
-		r->olev = frame_level(o, fn, r->src_peak, e->s_avg, f);
+		struct opts ob = *o;
+		ob.boost_ev = r->boost_ev = dark_boost_ev(o, pq_to_nits(e->s_raw));
+		make_curve(&ob, fn, out_scale, r->src_peak, e->s_avg, f->frame, c);
+		r->omax = curve_out(&ob, fn, r->src_peak, e->s_avg, pq_to_nits(r->raw_peak_pq));
+		r->olev = frame_level(&ob, fn, r->src_peak, e->s_avg, f);
 	}
 	return 1;
 }
@@ -495,16 +574,24 @@ static int engine_frame(struct engine *e, const struct opts *o,
 static void curve_params(const struct opts *o, const struct pl_tone_map_function *fn,
 			 double src_peak, double avg_pq, struct pl_tone_map_params *out)
 {
-	double expo = pow(2, o->brightness_ev);
+	/* The boost never takes the peak above the display's (dark_boost_ev): the
+	 * peak given may be the floor, above the scene's own. */
+	double ref = o->ref_peak > 0 ? o->ref_peak : o->display_peak;
+	double peak = src_peak * pow(2, o->boost_ev);
+	if (o->boost_ev > 0)
+		peak = fmin(peak, fmax(ref, src_peak));
+	peak *= pow(2, o->brightness_ev);
 	struct pl_tone_map_params p = {
 		.function = fn,
 		.constants = { PL_TONE_MAP_CONSTANTS
-			.knee_adaptation = (float)o->knee, .spline_contrast = (float)o->contrast },
+			.knee_adaptation = (float)o->knee, .spline_contrast = (float)o->contrast,
+			.knee_default = (float)o->knee_default, .knee_minimum = (float)o->knee_min,
+			.knee_maximum = (float)o->knee_max, .slope_tuning = (float)o->slope_tuning },
 		.input_scaling = PL_HDR_NITS,
 		.output_scaling = PL_HDR_NITS,
 		.input_min = 0,
-		.input_max = fmax(fmin(src_peak * expo, 10000), o->display_peak),
-		.input_avg = fmin(pq_to_nits(avg_pq) * expo, 10000),
+		.input_max = fmax(fmin(peak, 10000), o->display_peak),
+		.input_avg = fmin(pq_to_nits(avg_pq) * expo_of(o), 10000),
 		.output_min = o->display_black,
 		.output_max = o->display_peak,
 	};
@@ -520,7 +607,7 @@ static double curve_out(const struct opts *o, const struct pl_tone_map_function 
 {
 	struct pl_tone_map_params p;
 	curve_params(o, fn, src_peak, avg_pq, &p);
-	double y = pl_tone_map_sample((float)fmin(nits * pow(2, o->brightness_ev), 10000), &p);
+	double y = pl_tone_map_sample((float)fmin(nits * expo_of(o), 10000), &p);
 	return fmin(1, fmax(0, y / o->display_peak));
 }
 
@@ -539,7 +626,7 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
 		 * over the frame) is at most light_strength % of the frame x stops.
 		 * A few bright pixels may lose a lot; a large bright area is kept. */
 		struct pl_tone_map_params p;
-		double y[VP_TM_BINS], total = 0, expo = pow(2, o->brightness_ev);
+		double y[VP_TM_BINS], total = 0, expo = expo_of(o);
 		curve_params(o, fn, src_peak, avg_pq, &p);
 		for (int i = 0; i < VP_TM_BINS; i++) {
 			total += f->hist[i];
@@ -565,7 +652,7 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
 		}
 		return hi;
 	}
-	if (o->light_percentile <= 0 || !measure(f, o->light_percentile, &pk, &avg, &act, &raw))
+	if (o->light_percentile <= 0 || !measure(f, o->light_percentile, 0, &pk, &avg, &act, &raw))
 		return -1;
 	return curve_out(o, fn, src_peak, avg_pq, pq_to_nits(raw));
 }
@@ -577,7 +664,7 @@ static void frame_bins(FILE *j, const struct opts *o, const struct pl_tone_map_f
 		       double src_peak, double avg_pq, const struct vp_tm_frame *f)
 {
 	struct pl_tone_map_params p;
-	double total = 0, expo = pow(2, o->brightness_ev);
+	double total = 0, expo = expo_of(o);
 	int first = 1;
 	if (o->light_bins <= 0 || !fn)
 		return;
@@ -603,7 +690,7 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
 	curve_params(o, fn, src_peak, avg_pq, &p);
 
 	/* Brightness: the input scaled by 2^EV before the curve (curve_params). */
-	double expo = pow(2, o->brightness_ev);
+	double expo = expo_of(o);
 	c->version = VP_TM_VERSION;
 	c->frame = frame;
 	c->seq = 0;
@@ -611,7 +698,10 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
 	for (int i = 1; i < VP_TM_POINTS; i++) {
 		double y = pl_tone_map_sample((float)fmin(x_nits[i] * expo, 10000), &p);
 		double g = y / o->display_peak / out_scale * 10000 / x_nits[i] * VP_TM_GAIN_ONE;
-		c->gain[i] = (uint32_t)fmin(fmax(lround(g), o->gain_min), VP_TM_GAIN_MAX);
+		/* a whole number: at white, the next one up (the output curve stops at
+		 * white), so every point at white is exactly white */
+		g = y >= o->display_peak * (1 - 1e-3) ? ceil(g) : (double)lround(g);
+		c->gain[i] = (uint32_t)fmin(fmax(g, o->gain_min), VP_TM_GAIN_MAX);
 	}
 	c->gain[0] = c->gain[1];
 }
@@ -681,12 +771,13 @@ static int la_push(struct la *la, const struct opts *o, const struct vp_tm_frame
 /* The oldest frame out of the window when more than `n` are queued (or any,
  * with flush): its peak (nits) and average (PQ) for the curve. */
 static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush,
-		  struct la_frame *out, double *peak_nits, double *avg_pq)
+		  struct la_frame *out, double *peak_nits, double *avg_pq, double *raw_nits)
 {
 	if (!la->count || (!flush && la->count <= n))
 		return 0;
 	*out = la->w[la->head];
 	double slope = LA_RAMP_PQ / o->smoothing, pk = out->st.peak_pq, sum = 0;
+	double rk = out->st.raw_peak_pq;	/* the same envelope on the peaks not floored */
 	unsigned int m = 0;
 
 	for (unsigned int d = 0; d <= n && d < la->count; d++) {	/* ahead (and itself) */
@@ -695,6 +786,7 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 			break;
 		double own = out->st.peak_pq, p = x->st.peak_pq;
 		pk = fmax(pk, own + (p - own) * (1 - d / (n + 1.0)));
+		rk = fmax(rk, out->st.raw_peak_pq + (x->st.raw_peak_pq - out->st.raw_peak_pq) * (1 - d / (n + 1.0)));
 		sum += x->st.avg_pq;
 		m++;
 	}
@@ -703,6 +795,7 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 		if (x->scene != out->scene)
 			break;
 		pk = fmax(pk, x->st.peak_pq - slope * d);
+		rk = fmax(rk, x->st.raw_peak_pq - slope * d);
 		if (d <= n) {
 			sum += x->st.avg_pq;
 			m++;
@@ -710,6 +803,7 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 	}
 	*avg_pq = sum / m;
 	*peak_nits = o->fixed_peak > 0 ? o->fixed_peak : pq_to_nits(pk);
+	*raw_nits = pq_to_nits(rk);
 	memmove(&la->past[1], &la->past[0], sizeof(la->past[0]) * (LA_MAX - 1));
 	la->past[0] = *out;
 	if (la->past_count < LA_MAX)
@@ -724,9 +818,11 @@ static void opts_json(FILE *j, const struct opts *o)
 {
 	fprintf(j, "{\"settings\":{\"curve\":\"%s\",\"display_peak\":%g,\"display_black\":%g,"
 		"\"brightness\":%g,\"contrast\":%g,\"knee\":%g,\"percentile\":%g,\"smoothing\":%g,"
-		"\"scene_low\":%g,\"scene_high\":%g,\"fixed_peak\":%g,\"gamma\":\"%s\",\"lookahead\":%g}}\n",
+		"\"scene_low\":%g,\"scene_high\":%g,\"fixed_peak\":%g,\"gamma\":\"%s\",\"lookahead\":%g,"
+		"\"knee_default\":%g,\"knee_min\":%g,\"knee_max\":%g,\"slope_tuning\":%g,\"dark_boost\":%g}}\n",
 		o->curve, o->display_peak, o->display_black, o->brightness_ev, o->contrast, o->knee,
-		o->percentile, o->smoothing, o->scene_low, o->scene_high, o->fixed_peak, o->gamma, o->lookahead);
+		o->percentile, o->smoothing, o->scene_low, o->scene_high, o->fixed_peak, o->gamma, o->lookahead,
+		o->knee_default, o->knee_min, o->knee_max, o->slope_tuning, o->dark_boost);
 }
 
 /* One frame of a recording or a replay: a JSON line. */
@@ -734,8 +830,8 @@ static void frame_json_fields(FILE *j, uint32_t frame, double t, const struct st
 			      const struct engine *e, const struct vp_tm_frame *f)
 {
 	fprintf(j, "{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
-		"\"act\":%.3f,\"cut\":%d,\"omax\":%.4f", frame, t, pq_to_nits(r->peak_pq), pq_to_nits(r->avg_pq),
-		pq_to_nits(e->s_peak), r->src_peak, r->active, r->cut, r->omax);
+		"\"act\":%.3f,\"cut\":%d,\"boost\":%.3f,\"omax\":%.4f", frame, t, pq_to_nits(r->peak_pq),
+		pq_to_nits(r->avg_pq), pq_to_nits(e->s_peak), r->src_peak, r->active, r->cut, r->boost_ev, r->omax);
 	if (r->olev >= 0)
 		fprintf(j, ",\"olev\":%.4f", r->olev);
 	if (f) {
@@ -777,19 +873,21 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 		       double out_scale, unsigned int n, int flush, unsigned *frames)
 {
 	struct la_frame x;
-	double pk, avg;
+	double pk, avg, raw;
 
-	while (la_pop(la, o, n, flush, &x, &pk, &avg)) {
+	while (la_pop(la, o, n, flush, &x, &pk, &avg, &raw)) {
 		struct vp_tm_curve c;
-		make_curve(o, fn, out_scale, pk, avg, x.f.frame, &c);
+		struct opts ob = *o;
+		ob.boost_ev = dark_boost_ev(o, raw);
+		make_curve(&ob, fn, out_scale, pk, avg, x.f.frame, &c);
 		printf("{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
-		       "\"act\":%.3f,\"cut\":%d,\"omax\":%.4f", x.f.frame, x.f.time_ns / 1e9,
-		       pq_to_nits(x.st.peak_pq), pq_to_nits(x.st.avg_pq), pk, pk, x.st.active, x.st.cut,
-		       curve_out(o, fn, pk, avg, pq_to_nits(x.st.raw_peak_pq)));
-		double lv = frame_level(o, fn, pk, avg, &x.f);
+		       "\"act\":%.3f,\"cut\":%d,\"boost\":%.3f,\"omax\":%.4f", x.f.frame, x.f.time_ns / 1e9,
+		       pq_to_nits(x.st.peak_pq), pq_to_nits(x.st.avg_pq), pk, pk, x.st.active, x.st.cut, ob.boost_ev,
+		       curve_out(&ob, fn, pk, avg, pq_to_nits(x.st.raw_peak_pq)));
+		double lv = frame_level(&ob, fn, pk, avg, &x.f);
 		if (lv >= 0)
 			printf(",\"olev\":%.4f", lv);
-		frame_bins(stdout, o, fn, pk, avg, &x.f);
+		frame_bins(stdout, &ob, fn, pk, avg, &x.f);
 		printf("}\n");
 		(*frames)++;
 	}
@@ -805,7 +903,7 @@ static int replay(const char *path, const struct opts *o)
 		return 1;
 	}
 	const struct pl_tone_map_function *fn = pl_find_tone_map_function(o->curve);
-	double out_scale = output_scale(o->display_peak);
+	double out_scale = output_scale(o->display_peak, lift_of(o));
 	struct engine e = { .s_peak = -1 };
 	static char line[1 << 16];
 	unsigned frames = 0;
@@ -845,7 +943,9 @@ static int replay(const char *path, const struct opts *o)
 		struct step r;
 		if (engine_frame(&e, o, fn, out_scale, &f, &c, &r)) {
 			frame_json_fields(stdout, f.frame, t, &r, &e, NULL);
-			frame_bins(stdout, o, fn, r.src_peak, e.s_avg, &f);
+			struct opts ob = *o;
+			ob.boost_ev = r.boost_ev;
+			frame_bins(stdout, &ob, fn, r.src_peak, e.s_avg, &f);
 			printf("}\n");
 			frames++;
 		}
@@ -879,7 +979,7 @@ static double light_floor(const struct opts *o)
 /* The output curve's scale: for the lowest level while light modulation is on. */
 static double light_out_scale(const struct opts *o)
 {
-	return light.on ? output_scale(o->display_peak * light.floor) : output_scale(o->display_peak);
+	return output_scale(o->display_peak * (light.on ? light.floor : 1), lift_of(o));
 }
 
 static double now_real(void)
@@ -912,6 +1012,7 @@ static struct opts light_opts(const struct opts *o, double t_show)
 	struct opts e = *o;
 	if (light.on) {
 		double a = fmax(light.floor, light_applied_at(o, t_show));
+		e.ref_peak = o->display_peak;	/* the peak floor and the boost: the display at full light */
 		e.display_peak = o->display_peak * a;
 		e.display_black = o->display_black * a;
 	}
@@ -1006,12 +1107,6 @@ static void light_configure(const struct opts *o)
  * the gain written, the output curve's input there (share of its axis), the
  * signal (0-1) and the light a display of this gamma, white and black makes
  * of it (nits). For tests: no device, no kernel. */
-static double nits_to_pq(double n)
-{
-	double y = pow(fmax(n, 0) / 10000, M1);
-	return pow((C1 + C2 * y) / (1 + C3 * y), M2);
-}
-
 static int dump_curve(const char *arg, const struct opts *o)
 {
 	double peak = 0, avg = 0;
@@ -1028,9 +1123,12 @@ static int dump_curve(const char *arg, const struct opts *o)
 	double g = strcmp(o->gamma, "2.2") ? 2.4 : 2.2;
 	double white = o->display_peak, black = fmin(fmax(o->display_black, 0), white / 2);
 
-	make_curve(o, fn, out_scale, peak, nits_to_pq(avg), 0, &c);
+	struct opts ob = *o;
+	ob.boost_ev = dark_boost_ev(o, peak);
+	/* as the engine: the peak not below the floor (the boost is from the peak given) */
+	make_curve(&ob, fn, out_scale, fmax(peak, pq_to_nits(peak_floor(o))), nits_to_pq(avg), 0, &c);
 	build_oe(oe, o->gamma, out_scale, white, black);
-	printf("{\"out_scale\":%.4f,\"gain_min\":%g}\n", out_scale, o->gain_min);
+	printf("{\"out_scale\":%.4f,\"gain_min\":%g,\"boost_ev\":%.3f}\n", out_scale, o->gain_min, ob.boost_ev);
 	for (int i = 1; i < VP_TM_POINTS; i++) {
 		/* the output curve's input: where the gain puts this point on its axis */
 		double ax = fmin(1, c.gain[i] / (double)VP_TM_GAIN_ONE * x_nits[i] / 10000);
@@ -1064,6 +1162,7 @@ int main(int argc, char **argv)
 		.log_s = 60, .brightness_ev = 0, .contrast = 0.5, .knee = 0.4, .curve = "spline", .gamma = "2.2",
 		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
 		.gain_min = VP_TM_GAIN_MIN,
+		.knee_default = 0.4, .knee_min = 0.1, .knee_max = 0.8, .slope_tuning = 1.5,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL;
 	for (int a = 1; a < argc; a++) {
@@ -1159,15 +1258,24 @@ int main(int argc, char **argv)
 				light_poll_applied(&o);
 			if (o.lookahead > 0 && la_push(&la, &o, &f)) {
 				struct la_frame x;
-				double pk, avg;
-				if (light.on) {		/* the level the new frame will need */
+				double pk, avg, raw;
+				if (light.on) {		/* the level the new frame will need, as far as known now */
 					struct la_frame *nf = &la.w[(la.head + la.count - 1) % LA_MAX];
-					nf->lvl = light_need(&o, fn, nf->st.src_peak, la.e.s_avg, &nf->f,
-							     curve_out(&o, fn, nf->st.src_peak, la.e.s_avg,
+					struct opts ob = o;
+					ob.boost_ev = dark_boost_ev(&o, pq_to_nits(la.e.s_raw));
+					nf->lvl = light_need(&ob, fn, nf->st.src_peak, la.e.s_avg, &nf->f,
+							     curve_out(&ob, fn, nf->st.src_peak, la.e.s_avg,
 								       pq_to_nits(nf->st.raw_peak_pq)));
 				}
-				while (la_pop(&la, &o, (unsigned int)o.lookahead, 0, &x, &pk, &avg)) {
+				while (la_pop(&la, &o, (unsigned int)o.lookahead, 0, &x, &pk, &avg, &raw)) {
 					struct vp_tm_curve tc;
+					double boost = dark_boost_ev(&o, raw);
+					if (light.on) {		/* the frame shown: its level with its own curve */
+						struct opts ob = o;
+						ob.boost_ev = boost;
+						x.lvl = light_need(&ob, fn, pk, avg, &x.f,
+								   curve_out(&ob, fn, pk, avg, pq_to_nits(x.st.raw_peak_pq)));
+					}
 					/* Only while frames are tone mapped (HDR): on SDR
 					 * nothing compensates, so nothing is asked for and
 					 * the controller gives the light back. */
@@ -1178,6 +1286,7 @@ int main(int argc, char **argv)
 						light_step(&o, need, mono);
 					}
 					struct opts oc = light_opts(&o, now_real() + la.count * light.frame_s);
+					oc.boost_ev = boost;
 					make_curve(&oc, fn, out_scale, pk, avg, x.f.frame, &tc);
 					tc.seq = x.f.seq;
 					tc.flags = VP_TM_CURVE_SEQ;
@@ -1192,7 +1301,7 @@ int main(int argc, char **argv)
 				struct engine ce = { .s_peak = 0 };
 				struct timespec rt;
 				clock_gettime(CLOCK_REALTIME, &rt);
-				measure(&f, o.percentile, &cs.peak_pq, &cs.avg_pq, &cs.active, NULL);
+				measure(&f, o.percentile, peak_floor(&o), &cs.peak_pq, &cs.avg_pq, &cs.active, NULL);
 				frame_json(rec, f.frame, rt.tv_sec + rt.tv_nsec / 1e9, &cs, &ce, &f);
 			}
 			continue;
@@ -1223,10 +1332,13 @@ int main(int argc, char **argv)
 		struct opts oc = light_opts(&o, now_real());
 		if (!engine_frame(&eng, &oc, fn, out_scale, &f, &c, &st))
 			continue;
-		if (light.on && !ahead)		/* reacting: this frame alone decides */
-			light_step(&o, light_need(&o, fn, st.src_peak, eng.s_avg, &f,
-						  curve_out(&o, fn, st.src_peak, eng.s_avg,
+		if (light.on && !ahead) {	/* reacting: this frame alone decides */
+			struct opts ob = o;
+			ob.boost_ev = st.boost_ev;
+			light_step(&o, light_need(&ob, fn, st.src_peak, eng.s_avg, &f,
+						  curve_out(&ob, fn, st.src_peak, eng.s_avg,
 							    pq_to_nits(st.raw_peak_pq))), mono);
+		}
 		peak_pq = st.peak_pq;
 		avg_pq = st.avg_pq;
 		if (st.cut) {
@@ -1255,7 +1367,8 @@ int main(int argc, char **argv)
 			double sdt = (t.tv_sec - s_t0.tv_sec) + (t.tv_nsec - s_t0.tv_nsec) / 1e9;
 			status_every = 0;
 			write_status(status, &o, &f, &c, out_scale, sdt > 0 ? s_n / sdt : 0, peak_pq, avg_pq,
-				     s_peak, src_peak, active, s_lost, s_cuts, s_n ? (double)s_applied / s_n : 0);
+				     s_peak, src_peak, active, s_lost, s_cuts, s_n ? (double)s_applied / s_n : 0,
+				     st.boost_ev);
 			if (sdt >= 2) {
 				s_n = s_applied = s_lost = s_cuts = 0;
 				s_t0 = t;

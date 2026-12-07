@@ -67,6 +67,26 @@ class StoreTest(unittest.TestCase):
         e = engine(self.run)
         self.assertEqual((e['fixed_peak'], e['scene_low'], e['scene_high'], e['knee']), ('4000', '0', '0', '0.7'))
 
+    def test_curve_shape_and_dark_boost_reach_the_engine(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        e = engine(self.run)     # the defaults are libplacebo's, and no boost
+        self.assertEqual((e['knee_default'], e['knee_min'], e['knee_max'], e['slope_tuning'], e['dark_boost']),
+                         ('0.4', '0.1', '0.8', '1.5', '0'))
+        s.change(lambda d: d['profiles'][0].update(knee_position=0.3, knee_range='wide', highlight_slope=2.5,
+                                                   dark_boost='medium'))
+        e = engine(self.run)
+        self.assertEqual((e['knee_default'], e['knee_min'], e['knee_max'], e['slope_tuning'], e['dark_boost']),
+                         ('0.3', '0.05', '0.9', '2.5', '0.5'))
+
+    def test_a_profile_saved_before_a_setting_existed_gets_its_default(self):
+        os.makedirs(os.path.dirname(self.settings))
+        with open(self.settings, 'w') as f:
+            json.dump({'schema_version': 1, 'processor': {'name': 'Box'},
+                       'profiles': [{'id': 'a', 'name': 'A', 'display_peak': 140}], 'active_profile': 'a'}, f)
+        p = vpapi.Store(self.settings, self.run, kernel_params=self.params).active()
+        self.assertEqual((p['dark_boost'], p['knee_position'], p['knee_range'], p['highlight_slope']),
+                         ('off', 0.4, 'normal', 1.5))
+
     def test_output_mode_sets_the_kernel_parameter(self):
         params = os.path.join(self.tmp.name, 'params')
         os.makedirs(params)
@@ -236,7 +256,7 @@ class ApiTest(unittest.TestCase):
         code, s = self.call('GET', '/api/schema')
         self.assertEqual(code, 200)
         self.assertIn('display_peak', [e['key'] for e in s['profile']])
-        self.assertEqual(s['groups'], ['DISPLAY', 'OUTPUT', 'PICTURE', 'DYNAMICS', 'MEASUREMENT'])
+        self.assertEqual(s['groups'], ['DISPLAY', 'OUTPUT', 'PICTURE', 'CURVE SHAPE', 'DYNAMICS', 'MEASUREMENT'])
         self.assertTrue(all(e['group'] in s['groups'] for e in s['profile']))
         code, st = self.call('GET', '/api/settings')
         self.assertEqual(code, 200)

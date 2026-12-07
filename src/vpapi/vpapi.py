@@ -78,6 +78,23 @@ PROFILE_SCHEMA = [
     {'key': 'contrast', 'group': 'PICTURE', 'label': 'Contrast', 'type': 'number',
      'min': 0, 'max': 1, 'step': 0.1, 'default': 0.5,
      'help': 'Spline curve only: higher keeps midtone contrast, lower keeps highlight detail.'},
+    {'key': 'dark_boost', 'group': 'PICTURE', 'label': 'Dark Scene Boost', 'type': 'choice',
+     'choices': [['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], 'default': 'off',
+     'help': 'Brightens scenes whose brightest part is below Display Peak, the more the darker the scene '
+             '(at most half a stop, one stop, one and a half stops). The scene keeps its shape and never '
+             'reaches Display Peak, so nothing clips. Scenes at or above Display Peak are not changed.'},
+    {'key': 'knee_position', 'group': 'CURVE SHAPE', 'label': 'Knee Position', 'type': 'number',
+     'min': 0.2, 'max': 0.6, 'step': 0.05, 'default': 0.4,
+     'help': "Where the curve's knee sits between black and the scene's peak when the scene's average "
+             'does not place it (libplacebo knee_default). Lower: the highlights get more of the range.'},
+    {'key': 'knee_range', 'group': 'CURVE SHAPE', 'label': 'Knee Range', 'type': 'choice',
+     'choices': [['narrow', 'Narrow'], ['normal', 'Normal'], ['wide', 'Wide']], 'default': 'normal',
+     'help': "How far the knee may follow the scene's average brightness (libplacebo knee_minimum and "
+             'knee_maximum: 0.2-0.7, 0.1-0.8, 0.05-0.9 of the range).'},
+    {'key': 'highlight_slope', 'group': 'CURVE SHAPE', 'label': 'Highlight Slope', 'type': 'number',
+     'min': 0.5, 'max': 3, 'step': 0.25, 'default': 1.5,
+     'help': 'Spline curve only: how fast the curve moves from straight (a scene barely above Display Peak) '
+             'to fully curved (far above it) (libplacebo slope_tuning).'},
     {'key': 'mode', 'group': 'DYNAMICS', 'label': 'Mode', 'type': 'choice',
      'choices': [['dynamic', 'Dynamic'], ['fixed', 'Static (fixed source peak)']], 'default': 'dynamic'},
     {'key': 'fixed_source_peak', 'group': 'DYNAMICS', 'label': 'Fixed Source Peak', 'type': 'choice',
@@ -228,6 +245,8 @@ PROCESSOR_SCHEMA = [
              'and the processor does it; low (your display\'s peak): the player does it.'},
 ]
 KNEE = {'low': 0.2, 'medium': 0.4, 'high': 0.7}
+KNEE_RANGE = {'narrow': (0.2, 0.7), 'normal': (0.1, 0.8), 'wide': (0.05, 0.9)}
+DARK_BOOST = {'off': 0, 'low': 0.25, 'medium': 0.5, 'high': 0.75}   # share of the stops below Display Peak (at most 2)
 COMPARE_S = 30
 def lookahead_frames_of(proc, rate):
     """The frames the hold keeps for these processor settings at this input rate:
@@ -436,6 +455,9 @@ class Store:
                  f"smoothing={p['smoothing']}", f"scene_low={low}", f"scene_high={high}",
                  f"fixed_peak={p['fixed_source_peak'] if p['mode'] == 'fixed' else 0}",
                  f"gamma={p['display_gamma']}",
+                 f"knee_default={p['knee_position']}",
+                 f"knee_min={KNEE_RANGE[p['knee_range']][0]}", f"knee_max={KNEE_RANGE[p['knee_range']][1]}",
+                 f"slope_tuning={p['highlight_slope']}", f"dark_boost={DARK_BOOST[p['dark_boost']]}",
                  f"light={1 if self.data['processor'].get('light_mode') == 'on' else 0}",
                  f"light_max_area={self.data['processor'].get('light_max_area', 1)}",
                  f"light_strength={self.data['processor'].get('light_strength', 0.1)}",
@@ -1497,7 +1519,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/schema':
             return self.send_json({'api_version': API_VERSION, 'processor': PROCESSOR_SCHEMA,
                                    'profile': PROFILE_SCHEMA,
-                                   'groups': ['DISPLAY', 'OUTPUT', 'PICTURE', 'DYNAMICS', 'MEASUREMENT'],
+                                   'groups': ['DISPLAY', 'OUTPUT', 'PICTURE', 'CURVE SHAPE', 'DYNAMICS', 'MEASUREMENT'],
                                    'processor_groups': ['PROCESSING', 'INPUT', 'SCREEN', 'SCALING', '3D',
                                                         'LIGHT']})
         if path == '/api/settings':

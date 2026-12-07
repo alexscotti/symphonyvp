@@ -1059,12 +1059,6 @@ int main(int argc, char **argv)
 			parm.index = 0;
 			parm.port = (enum tvin_port_e)(TVIN_PORT_HDMI0 + port_num);
 			parm.info = info;
-			/* A frame packed input is stored 8 bits a component (it is 8 bits:
-			 * HDMI 1.4 3D). Left automatic, vdin sometimes stored it 10 bit
-			 * full pack with the values wrapped (posterised, false colours;
-			 * 2026-12-05, seen in wbcap pictures of the output). */
-			write_file("/sys/class/vdin/vdin0/attr",
-				   fp_eye_height(info.fmt, 2205) ? "color_depth 8" : "color_depth 0");
 			/* The output mode first, then capture: a mode's framebuffer comes
 			 * from the CMA pool vdin0's look-ahead buffers fill (~390 MB of
 			 * 432). Set after capture started, a 2160p framebuffer (33 MB)
@@ -1083,6 +1077,17 @@ int main(int argc, char **argv)
 			}
 			int eye = fp_eye_height(info.fmt, vact);
 			pic_h = eye ? eye : src_h;
+			/* A frame packed input is stored 8 bits a component (it is 8 bits:
+			 * HDMI 1.4 3D). Left automatic, vdin sometimes stored it 10 bit
+			 * full pack with the values wrapped (posterised, false colours;
+			 * 2026-12-05, seen in wbcap pictures of the output). Every other
+			 * input is left to the driver, which stores HDR and 4:2:2 at 10
+			 * bits, the most it can ("vdin not support 12bit now": a 12-bit
+			 * input is stored at 10). Until 2026-12-07 this asked for 8 bits
+			 * for EVERY input (the test was made with a constant 2205 lines,
+			 * which is frame packing whatever the format): HDR10 and Dolby
+			 * Vision low latency were tone mapped from 8 bits. */
+			write_file("/sys/class/vdin/vdin0/attr", eye ? "color_depth 8" : "color_depth 0");
 			if (eye)
 				logf_("vpin: 3D: frame packed input, %d lines an eye", eye);
 			int force = set_3d(eye, rate, match);

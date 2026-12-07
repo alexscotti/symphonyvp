@@ -194,7 +194,11 @@ INPUT, the input EDID, `edid_mode`:
   takes it as PQ / BT.2020 and the curve tone maps it. While the input is
   LLDV the engine never takes the measured peak above the target (5 % to
   spare), and in Static mode the target is the source peak. `/api/status`
-  reports `input.lldv` and `input.lldv_target_nits`.
+  reports `input.lldv`, `input.lldv_target_nits` and
+  `input.lldv_target_trusted`: false when the picture kept reading more than
+  a quarter above the target, which means the player maps to another EDID (a
+  switch or AVR between it and the box that presents its own); the engine
+  then ignores the target until it changes.
 
 LIGHT, Light Modulation (experimental): `light_mode` (`off`, the default, or
 `on`), `light_max_area` (% of the picture that may be brighter than the

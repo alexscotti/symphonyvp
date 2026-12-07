@@ -417,6 +417,47 @@ static time_t mtime_of(const char *path)
 #define PEAK_FLOOR_PQ 0.5
 #define DARK_BOOST_MAX_EV 2.0
 #define LLDV_OVER 1.05		/* an LLDV picture's peak may read this much above its target */
+#define LLDV_DISTRUST 1.25	/* ... but not this much: the player did not map to our target */
+#define LLDV_DISTRUST_FRAMES 96	/* measurements that far above it before the target is dropped */
+
+/* Is the LLDV target to be believed? The player maps to the peak in the EDID
+ * IT reads, which is ours only if nothing between rewrites it (an HDMI
+ * switch or AVR with an EDID of its own: measured at Staten 2026-12-07, a
+ * Vertex2 showing the player 320 nits while the box advertised 3857). A
+ * target below the player's would cut the highlights off, so when the
+ * picture keeps reading well above the target it is dropped until the target
+ * changes. A target above the player's does no harm and cannot be seen. */
+static struct {
+	double target;
+	int over, dropped;
+} lldv;
+
+static int lldv_trusted(const struct opts *o, double measured_peak_nits)
+{
+	if (o->lldv_target != lldv.target) {
+		lldv.target = o->lldv_target;
+		lldv.over = lldv.dropped = 0;
+	}
+	if (o->lldv_target <= 0)
+		return 0;
+	if (!lldv.dropped && measured_peak_nits > o->lldv_target * LLDV_DISTRUST &&
+	    ++lldv.over >= LLDV_DISTRUST_FRAMES) {
+		lldv.dropped = 1;
+		fprintf(stderr, "vpd: the picture is brighter than the LLDV target (%.0f nits against %.0f): "
+			"the player is not mapping to this box's EDID; the target is not used\n",
+			measured_peak_nits, o->lldv_target);
+	}
+	return !lldv.dropped;
+}
+
+/* The fixed source peak (Static mode), 0 for none. vpapi makes it the LLDV
+ * target for an LLDV input: not when that target is not believed. */
+static double fixed_of(const struct opts *o)
+{
+	if (o->fixed_peak > 0 && o->lldv_target > 0 && o->fixed_peak == o->lldv_target && lldv.dropped)
+		return 0;
+	return o->fixed_peak;
+}
 #define META_MIN_NITS 50	/* a MaxCLL or mastering peak below this is not believed */
 
 /* Exposure before the curve: Brightness and this frame's Dark Scene Boost. */
@@ -558,12 +599,13 @@ static void write_status(const char *path, const struct opts *o, const struct vp
 		"\"smoothed_peak_nits\":%.1f,\"source_peak_nits\":%.1f,\"picture_share\":%.3f,"
 		"\"curve\":\"%s\",\"display_peak\":%.1f,\"display_black\":%.4f,"
 		"\"output_curve\":\"%s\",\"output_scale\":%.3f,\"display_gamma\":\"%s\","
-		"\"lookahead\":%g,\"lookahead_active\":%d,\"dark_boost_ev\":%.3f,\"gamut\":\"%s\",\"gamut_map\":\"%s\","
+		"\"lookahead\":%g,\"lookahead_active\":%d,\"dark_boost_ev\":%.3f,\"gamut\":\"%s\",\"gamut_map\":\"%s\",\"lldv_target\":%g,\"lldv_trusted\":%d,"
 		"\"light\":{\"on\":%d,\"wanted\":%.4f,\"applied\":%.4f,\"floor\":%.4f},\"hist\":[",
 		now.tv_sec + now.tv_nsec / 1e9, f->frame, fps, lost, cuts, applied,
 		pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak), src_peak, active,
 		o->curve, o->display_peak, o->display_black, out_scale > 1 ? "scaled" : "normal",
-		out_scale, o->gamma, o->lookahead, la_active, boost_ev, o->gamut, o->gamut_map, light.on, light.wanted, light.applied, light.floor);
+		out_scale, o->gamma, o->lookahead, la_active, boost_ev, o->gamut, o->gamut_map, o->lldv_target,
+		o->lldv_target > 0 && !lldv.dropped, light.on, light.wanted, light.applied, light.floor);
 	for (int i = 0; i < VP_TM_BINS; i++)
 		fprintf(j, "%s%u", i ? "," : "", f->hist[i]);
 	fprintf(j, "],\"lut_in_nits\":[");
@@ -634,7 +676,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	 * (measured with a Dune at target 203: the 99.995 % peak 204, single
 	 * pixels to 248). */
 	double lim = o->peak_limit == 1 ? f->max_cll : o->peak_limit == 2 ? f->master_max : 0;
-	if (o->lldv_target > 0)
+	if (lldv_trusted(o, pq_to_nits(r->peak_pq)))
 		lim = o->lldv_target * LLDV_OVER;
 	if (lim >= META_MIN_NITS && lim <= 10000) {
 		double cap = nits_to_pq(lim);
@@ -661,7 +703,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 		r->cut = mix >= 1;
 		r->la_break = mix >= o->la_cut;
 	}
-	r->src_peak = o->fixed_peak > 0 ? o->fixed_peak : pq_to_nits(e->s_peak);
+	r->src_peak = fixed_of(o) > 0 ? fixed_of(o) : pq_to_nits(e->s_peak);
 	if (fn) {			/* NULL: measure and smooth only (look-ahead) */
 		struct opts ob = *o;
 		ob.boost_ev = r->boost_ev = dark_boost_ev(o, pq_to_nits(e->s_raw));
@@ -930,7 +972,7 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 		}
 	}
 	*avg_pq = sum / m;
-	*peak_nits = o->fixed_peak > 0 ? o->fixed_peak : pq_to_nits(pk);
+	*peak_nits = fixed_of(o) > 0 ? fixed_of(o) : pq_to_nits(pk);
 	*raw_nits = pq_to_nits(rk);
 	memmove(&la->past[1], &la->past[0], sizeof(la->past[0]) * (LA_MAX - 1));
 	la->past[0] = *out;

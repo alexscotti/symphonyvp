@@ -302,11 +302,22 @@ PROCESSOR_SCHEMA = [
      'help': 'Adds Dolby Vision low latency to the EDID above: a player that supports it '
              'sends its Dolby Vision picture (both layers, 12-bit), mapped to the target '
              'below, and the processor tone maps it like HDR10.'},
+    {'key': 'lldv_mode', 'group': 'INPUT', 'label': 'LLDV Tone Mapping', 'type': 'choice',
+     'choices': [['shared', 'Shared'], ['player', 'Player maps'], ['processor', 'Processor maps'],
+                 ['custom', 'Custom']],
+     'default': 'shared', 'when': {'edid_lldv': 'on'},
+     'help': 'Who tone maps a Dolby Vision low latency picture: the player maps it to the peak the '
+             'EDID names, and the processor maps what arrives to the display. Shared: the player '
+             f'brings it to about 1000 nits ({edidedit.LLDV_SHARED:,}) with Dolby\'s own mapping and the '
+             'processor does the rest. Player maps: the EDID names the active profile\'s Display Peak '
+             '(the nearest value below it the block can hold), so the player does all of it. Processor '
+             f'maps: the highest value ({edidedit.LLDV_ALL[-1]:,} nits), so the player hardly maps. Custom: '
+             'the value below. The processor never takes the picture to be brighter than the target. '
+             'Changing it makes the player read the EDID again.'},
     {'key': 'edid_lldv_nits', 'group': 'INPUT', 'label': 'LLDV Target', 'type': 'choice',
-     'unit': 'nits', 'choices': [[n, f'{n:,}'] for n in edidedit.LLDV_TARGETS], 'default': 3857,
-     'when': {'edid_lldv': 'on'},
-     'help': 'The peak the player maps the picture to. High: the player hardly tone maps '
-             'and the processor does it; low (your display\'s peak): the player does it.'},
+     'unit': 'nits', 'choices': [[n, f'{n:,}'] for n in edidedit.LLDV_ALL], 'default': 3857,
+     'when': {'edid_lldv': 'on', 'lldv_mode': 'custom'},
+     'help': 'The peak the player maps the picture to: every value the Dolby Vision block can hold.'},
 ]
 KNEE = {'low': 0.2, 'medium': 0.4, 'high': 0.7}
 KNEE_RANGE = {'narrow': (0.2, 0.7), 'normal': (0.1, 0.8), 'wide': (0.05, 0.9)}
@@ -445,6 +456,7 @@ class Store:
         self.undo = []
         self.on_change = None            # called after every saved change (the input EDID)
         self.rate = None                 # the input's frame rate, last seen (look-ahead in time)
+        self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
         self.data = self._load()
         if not os.path.exists(self.path):
             self.save()                  # a new store keeps its store_id from the start
@@ -531,7 +543,10 @@ class Store:
                  f"curve={p['curve']}", f"brightness={p['brightness']}", f"contrast={p['contrast']}",
                  f"knee={KNEE[p['knee']]}", f"percentile={p['peak_percentile']}",
                  f"smoothing={p['smoothing']}", f"scene_low={low}", f"scene_high={high}",
-                 f"fixed_peak={p['fixed_source_peak'] if p['mode'] == 'fixed' else 0}",
+                 # an LLDV picture was mapped to the EDID's target: the engine's ceiling for the measured
+                 # peak, and the source peak itself in Static mode
+                 f"lldv_target={self.lldv_target() if self.lldv else 0}",
+                 f"fixed_peak={(self.lldv_target() if self.lldv else p['fixed_source_peak']) if p['mode'] == 'fixed' else 0}",
                  f"gamma={p['display_gamma']}",
                  f"gamut={gamut_of(p)[0]}", f"gamut_map={gamut_of(p)[1]}",
                  f"knee_default={p['knee_position']}",
@@ -618,6 +633,24 @@ class Store:
 
     def lookahead_frames(self, rate=None):
         return lookahead_frames_of(self.data['processor'], rate or self.rate)
+
+    def lldv_target(self):
+        """The peak (nits) the EDID's Dolby Vision block names: by LLDV Tone Mapping."""
+        proc = self.data['processor']
+        mode = proc.get('lldv_mode', 'shared')
+        if mode == 'player':
+            return edidedit.lldv_at_or_below(self.active()['display_peak'])
+        return {'shared': edidedit.LLDV_SHARED, 'processor': edidedit.LLDV_ALL[-1]}.get(mode, proc['edid_lldv_nits'])
+
+    def follow_lldv(self, lldv):
+        """Is the input Dolby Vision low latency now? The engine then knows the
+        picture was mapped to the EDID's target."""
+        lldv = bool(lldv)
+        if lldv == self.lldv:
+            return
+        with self.lock:
+            self.lldv = lldv
+            self.write_engine()
 
     def follow_rate(self, rate):
         """The input's frame rate now (None: no signal, the last one kept). A
@@ -883,7 +916,7 @@ class InputEdid:
         proc = self.store.data['processor']
         if raw and proc.get('edid_lldv') == 'on':
             try:
-                raw = edidedit.add_lldv(raw, proc['edid_lldv_nits'])
+                raw = edidedit.add_lldv(raw, self.store.lldv_target())
             except edidedit.EditError as e:
                 note = ' '.join(x for x in (note, f'LLDV not added: {e}.') if x)
         return raw, source, note
@@ -2059,7 +2092,9 @@ def main():
             time.sleep(1)
             n += 1
             try:
-                srv.store.follow_rate(input_signal().get('rate'))   # look-ahead in time
+                sig = input_signal()
+                srv.store.follow_rate(sig.get('rate'))   # look-ahead in time
+                srv.store.follow_lldv(sig.get('lldv'))
                 if n % 5 == 0:
                     with srv.store.lock:
                         srv.store.write_kernel(srv.store.active())

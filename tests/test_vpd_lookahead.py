@@ -105,6 +105,16 @@ class LookaheadTest(unittest.TestCase):
         absurd = [dict(x, cll=20) for x in frames]      # a figure nobody believes is ignored
         self.assertGreater(self.replay(0, absurd, peak_limit=1)[20]['sp'], 1200)
 
+    def test_lldv_target_is_a_ceiling(self):
+        # the player mapped the picture to 1037 nits; a few pixels read above it (bin 100: about 1300)
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b100=3000)} for i in range(30)]
+        for la in (0, 6):
+            self.assertGreater(self.replay(la, frames)[20]['sp'], 1200)
+            self.assertAlmostEqual(self.replay(la, frames, lldv_target=1037)[20]['sp'], 1037 * 1.05, delta=3)
+        # a scene below the target is measured as it is
+        dim = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b80=3000)} for i in range(30)]
+        self.assertAlmostEqual(self.replay(6, dim, lldv_target=1037)[20]['sp'], self.replay(6, dim)[20]['sp'], delta=1)
+
     def test_luminance_statistics(self):
         # a saturated highlight: its largest channel in bin 100, its luminance in bin 84
         frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b100=3000),

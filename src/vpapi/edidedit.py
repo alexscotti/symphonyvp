@@ -322,6 +322,24 @@ def handle(req):
 LLDV_TARGETS = (203, 320, 499, 774, 1037, 1604, 2147, 2875, 3857, 6013, 9434)
 
 
+def _pq2nits(e):
+    m1, m2 = 2610 / 16384, 2523 / 4096 * 128
+    c1, c2, c3 = 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+    p = e ** (1 / m2)
+    return 10000 * (max(p - c1, 0) / (c2 - c3 * p)) ** (1 / m1)
+
+
+# Every target a version 2 block can store: 12-bit PQ 2055 + 65 x (0..31), in nits (93 to 9434).
+LLDV_ALL = tuple(int(_pq2nits((2055 + 65 * r) / 4095)) for r in range(32))
+LLDV_SHARED = 1037        # the stored value nearest 1000 nits
+
+
+def lldv_at_or_below(nits):
+    """The highest storable target not above `nits` (the lowest one if none is)."""
+    fit = [t for t in LLDV_ALL if t <= nits]
+    return fit[-1] if fit else LLDV_ALL[0]
+
+
 def add_lldv(raw, nits):
     """`raw` with Dolby Vision low latency at target `nits`: any Dolby Vision
     block the EDID already has is replaced by ours, a v2 block with the

@@ -55,6 +55,9 @@
  * --peak-limit 1 / 2: the measured peak is at most MaxCLL / the mastering peak.
  * --la-cut: the look-ahead starts a new scene from this much of a
  * scene-change blend (1: full cuts only).
+ * --lldv-target: the input is Dolby Vision low latency, mapped by the player
+ * to this peak (vpapi sets it from the EDID it advertises while the input is
+ * LLDV): the measured peak is never taken above it.
  * --light-min: the lowest share of light the projector reaches; the output
  * curve is scaled for it rather than for 20 nits of white.
  *
@@ -286,6 +289,7 @@ struct opts {
 	double peak_limit;	/* the measured peak is at most: 0 itself, 1 MaxCLL, 2 the mastering peak */
 	double index_luma;	/* 1: the gain is indexed by luminance (tonemap.ko index_mode 1), statistics from it */
 	double peak_mix;	/* with index_luma: the curve's peak, from the luminance peak (0) to max(R,G,B)'s (1) */
+	double lldv_target;	/* the input is LLDV, mapped by the player to this peak (nits; 0: not LLDV) */
 	double light_min;	/* light modulation: the lowest share of light the projector reaches (0: unknown) */
 	double dark_boost;	/* Dark Scene Boost: share of the stops a dark scene sits below the display (0: off) */
 	double boost_ev;	/* not a setting: this frame's boost, stops (dark_boost_ev) */
@@ -366,6 +370,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "index_luma", &o->index_luma, 0, 1 },
 		{ "peak_mix", &o->peak_mix, 0, 1 },
 		{ "light_min", &o->light_min, 0, 1 },
+		{ "lldv_target", &o->lldv_target, 0, 10000 },
 	};
 	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		if (strcmp(k, t[i].name))
@@ -411,6 +416,7 @@ static time_t mtime_of(const char *path)
 
 #define PEAK_FLOOR_PQ 0.5
 #define DARK_BOOST_MAX_EV 2.0
+#define LLDV_OVER 1.05		/* an LLDV picture's peak may read this much above its target */
 #define META_MIN_NITS 50	/* a MaxCLL or mastering peak below this is not believed */
 
 /* Exposure before the curve: Brightness and this frame's Dark Scene Boost. */
@@ -622,8 +628,14 @@ static int engine_frame(struct engine *e, const struct opts *o,
 			r->curve_avg_pq = la;
 		}
 	}
-	/* Source Peak Limit: the stream's own figure caps the measured peak. */
+	/* Source Peak Limit: the stream's own figure caps the measured peak. A
+	 * Dolby Vision low latency picture has none, but the player mapped it to
+	 * the peak our EDID names: that caps it always, with LLDV_OVER to spare
+	 * (measured with a Dune at target 203: the 99.995 % peak 204, single
+	 * pixels to 248). */
 	double lim = o->peak_limit == 1 ? f->max_cll : o->peak_limit == 2 ? f->master_max : 0;
+	if (o->lldv_target > 0)
+		lim = o->lldv_target * LLDV_OVER;
 	if (lim >= META_MIN_NITS && lim <= 10000) {
 		double cap = nits_to_pq(lim);
 		r->peak_pq = fmin(r->peak_pq, fmax(cap, peak_floor(o)));

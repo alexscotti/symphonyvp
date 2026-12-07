@@ -108,11 +108,27 @@ The page shows the display's EDID beside the one the input presents, and
 both can be downloaded.
 
 **Add LLDV** adds Dolby Vision low latency to whichever EDID is chosen above.
-A player that supports it then sends its Dolby Vision picture, already
-mapped to **LLDV Target**. With a high target (the default, 3,857 nits) the
-player hardly changes the picture and SymphonyVP tone maps it; with a target
-at your display's peak, the player's Dolby Vision tone mapping does the work.
-Switch it off and the EDID is exactly as before.
+A player that supports it then sends its Dolby Vision picture, already mapped
+by the player to the peak the EDID names, and SymphonyVP maps what arrives to
+your display. **LLDV Tone Mapping** chooses that peak, which is who does the
+tone mapping:
+
+- **Shared** (the default): about 1,000 nits. The player's Dolby Vision
+  mapping, with the film's own scene-by-scene data, brings the picture down
+  to there, and SymphonyVP does the rest. The highlights are mapped twice.
+- **Player maps**: your profile's Display Peak (the nearest value below it
+  the EDID can hold, 93 nits at the lowest). The player does all of it and
+  SymphonyVP passes the picture on as it is.
+- **Processor maps**: the highest value, 9,434 nits. The player hardly
+  changes the picture and SymphonyVP tone maps all of it.
+- **Custom**: **LLDV Target**, any of the 32 values the EDID can hold.
+
+SymphonyVP never takes an LLDV picture to be brighter than that peak, and
+with Mode set to Static it uses the peak as the source peak. Changing the
+setting, or Display Peak with Player maps, makes the player read the EDID
+again. The EDID tells the player the display shows all of BT.2020, so the
+player leaves the colours alone and Target Colour Space decides them. Switch
+Add LLDV off and the EDID is exactly as before.
 
 **Edit EDID** opens an editor. Load the display's EDID, the one the input
 presents, the built-in or custom one, or an EDID file; switch HDR10, HLG,

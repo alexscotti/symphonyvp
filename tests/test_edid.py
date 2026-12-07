@@ -139,10 +139,37 @@ class InputEdidTest(unittest.TestCase):
         self.assertEqual(x.state['source'], 'builtin')
         self.assertIn('at most 4', x.state['note'])
 
+    def test_lldv_tone_mapping_sets_the_target(self):
+        import edidedit as X
+        x = self.make(); x.refresh()
+
+        def target():
+            return X.handle({'json': X.to_json(self.loads[-1]), 'op': 'validate'})['dv']['max_cdm2']
+        self.store.change(lambda d: d['processor'].update(edid_lldv='on'))
+        self.assertEqual(target(), 1037, 'Shared, the default: about 1000 nits')
+        self.store.change(lambda d: d['processor'].update(lldv_mode='processor'))
+        self.assertEqual(target(), 9434)
+        # Player maps: the active profile's Display Peak, the nearest value below it
+        self.store.change(lambda d: (d['processor'].update(lldv_mode='player'),
+                                     d['profiles'][0].update(display_peak=140)))
+        self.assertEqual(target(), 128)
+        self.store.change(lambda d: d['profiles'][0].update(display_peak=600))     # follows the profile
+        self.assertEqual(target(), 578)
+        self.store.change(lambda d: d['profiles'][0].update(display_peak=40))      # below the lowest: the lowest
+        self.assertEqual(target(), 93)
+        self.store.change(lambda d: d['processor'].update(lldv_mode='custom', edid_lldv_nits=2484))
+        self.assertEqual(target(), 2484)
+        # the block names BT.2020 primaries: the player leaves the colours to the processor (Target Colour Space)
+        dv = [db for db in X.parse(X.to_json(self.loads[-1]))['extensions'][0]['data_blocks']
+              if db.get('kind') == 'dolby_vision'][0]
+        prim = {k: base + dv[key] / 256 for k, key, base, hi in X.PRIMARIES}
+        for k, want in (('Rx', 0.708), ('Ry', 0.292), ('Gx', 0.170), ('Gy', 0.797), ('Bx', 0.131), ('By', 0.046)):
+            self.assertAlmostEqual(prim[k], want, delta=0.004, msg=k)
+
     def test_add_lldv_on_top_of_follow(self):
         import edidedit as X
         x = self.make(); x.refresh()
-        self.store.change(lambda d: d['processor'].update(edid_lldv='on', edid_lldv_nits=3857))
+        self.store.change(lambda d: d['processor'].update(edid_lldv='on', lldv_mode='custom', edid_lldv_nits=3857))
         got = self.loads[-1]
         self.assertIn('Dolby Vision', E.summary(got)['hdr'])
         self.assertEqual(E.summary(got)['modes'], E.summary(SAMSUNG)['modes'], 'the display\'s modes, untouched')
@@ -219,7 +246,7 @@ class EdidApiTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(self.loads[-1], TV21)
         code, s = self.call('GET', '/api/schema')
-        self.assertEqual([e['key'] for e in s['processor'] if e.get('group') == 'INPUT'], ['edid_mode', 'edid_lldv', 'edid_lldv_nits'])
+        self.assertEqual([e['key'] for e in s['processor'] if e.get('group') == 'INPUT'], ['edid_mode', 'edid_lldv', 'lldv_mode', 'edid_lldv_nits'])
         self.assertEqual(self.call('DELETE', '/api/edid/custom')[1]['custom'], None)
         self.assertEqual(self.loads[-1], BUILTIN)
 

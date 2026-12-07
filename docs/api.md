@@ -182,12 +182,19 @@ INPUT, the input EDID, `edid_mode`:
 
 - `edid_lldv` (`off`, the default, or `on`) adds Dolby Vision low latency to
   that EDID, whichever mode: a Dolby Vision v2 block with the low-latency
-  interface only, at `edid_lldv_nits` (the values the block can store: 203,
-  320, 499, 774, 1037, 1604, 2147, 2875, 3857 (default), 6013, 9434). Any
-  Dolby Vision block the EDID already has is replaced by this one. The
-  player sends PQ video mapped to that target (both layers, 12-bit); the
-  kernel (`vp_lldv`) takes it as PQ / BT.2020 and the curve tone maps it.
-  `/api/status` reports `input.lldv` and `input.lldv_target_nits`.
+  interface only and BT.2020 primaries (so the player leaves the colours to
+  the processor), at the target `lldv_mode` gives: `shared` (the default:
+  1037 nits, the player's Dolby mapping to about 1000 and the processor's
+  from there), `player` (the active profile's `display_peak`, the nearest
+  storable value at or below it: the player maps all of it), `processor`
+  (9434: the player hardly maps) or `custom` (`edid_lldv_nits`, any of the 32
+  values the block can store, 93 to 9434; default 3857). Any Dolby Vision
+  block the EDID already has is replaced by this one. The player sends PQ
+  video mapped to that target (both layers, 12-bit); the kernel (`vp_lldv`)
+  takes it as PQ / BT.2020 and the curve tone maps it. While the input is
+  LLDV the engine never takes the measured peak above the target (5 % to
+  spare), and in Static mode the target is the source peak. `/api/status`
+  reports `input.lldv` and `input.lldv_target_nits`.
 
 LIGHT, Light Modulation (experimental): `light_mode` (`off`, the default, or
 `on`), `light_max_area` (% of the picture that may be brighter than the

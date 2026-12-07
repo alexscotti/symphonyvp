@@ -10,8 +10,10 @@ page uses: nothing here is private), and draws the menu with Pillow into
 ("x y w h\\n" then w*h B G R A pixels; "0 0 0 0" clears it).
 
 The pages follow the web page: the first has the Dashboard's controls and a
-row for each tab (Tune, Profiles, Setup, Display, System), whose rows are the
-web page's, in its sections. Keys: Menu opens and closes the menu; Up/Down
+row for each tab (Dashboard, Tune, Profiles, Setup, Display, System), whose
+rows are the web page's, in its sections. The Dashboard is drawn, not rows:
+the web page's readings and its two charts from /api/status, every second,
+in a wider panel; the Menu Timeout leaves it up. Keys: Menu opens and closes the menu; Up/Down
 move; Left/Right change the setting (OK too, and OK opens a page or runs an
 action; Delete and Restart want a second OK); Back goes back, then closes;
 Play/Pause starts or ends a Compare. The menu closes by itself after
@@ -178,7 +180,7 @@ def step(entry, v, up):
 
 # The pages, in the web page's order and with its names. Setup's sections are
 # the web page's Setup cards (processor groups); Tune's are the schema's groups.
-PAGES = (('tune', 'Tune'), ('profiles', 'Profiles'), ('setup', 'Setup'),
+PAGES = (('dashboard', 'Dashboard'), ('tune', 'Tune'), ('profiles', 'Profiles'), ('setup', 'Setup'),
          ('display', 'Display'), ('system', 'System'))
 SETUP_SECTIONS = (('PROCESSING', 'Processing'), ('INPUT', 'Input EDID'), ('SCREEN', 'Screen'),
                   ('SCALING', 'Scaling'), ('3D', '3D'), ('LIGHT', 'Projector light'))
@@ -299,7 +301,7 @@ class Menu:
         if self.page == 'main':
             return f"SymphonyVP: {self.profile()['name']}"
         name = dict(PAGES).get(self.page, '')
-        return f"{name}: {self.profile()['name']}" if self.page == 'tune' else name
+        return f"{name}: {self.profile()['name']}" if self.page in ('tune', 'dashboard') else name
 
     def armed_value(self, label, value):
         return CONFIRM if self.armed == label else value
@@ -311,8 +313,8 @@ class Menu:
         prof = self.profile()
         proc = self.settings['processor']
         proc_by_key = {e['key']: e for e in self.schema['processor']}
-        if self.page == 'pair':
-            return []
+        if self.page in ('pair', 'dashboard'):
+            return []                    # drawn, not rows
         if self.page == 'main':
             rows = [('Profile', prof['name'], 'active', None)]
             pe = proc_by_key.get('processing')
@@ -483,6 +485,84 @@ class Menu:
 
 # ---- drawing --------------------------------------------------------------------
 
+# The Dashboard (the web page's first tab) over the film: what comes in, what
+# goes out, the readings now and the two charts, from GET /api/status (read
+# every second while the menu is open).
+_PQ_M1, _PQ_M2 = 2610 / 16384, 2523 / 4096 * 128
+_PQ_C1, _PQ_C2, _PQ_C3 = 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+NIT_TICKS = (0.1, 1, 10, 100, 1000, 10000)
+
+
+def pq(nits):
+    """Nits to PQ (0..1): the charts' x axis, even steps in perceived brightness."""
+    y = (max(nits, 0) / 10000) ** _PQ_M1
+    return ((_PQ_C1 + _PQ_C2 * y) / (1 + _PQ_C3 * y)) ** _PQ_M2
+
+
+def fmt_nits(n):
+    if n is None:
+        return '?'
+    return f'{round(n):,}' if n >= 100 else f'{n:.0f}' if n >= 10 else f'{n:.1f}' if n >= 1 else f'{n:.2f}'
+
+
+def dashboard_model(status, profile_name):
+    """What the Dashboard shows, every number written and every chart point
+    placed in 0..1 of its plot (as the web page's Dashboard)."""
+    s = status or {}
+    i = s.get('input') or {}
+    if i.get('present'):
+        transfer = ('PQ (Dolby Vision low latency)' if i.get('lldv')
+                    else (i.get('eotf') or '?') + (' (Dolby Vision)' if i.get('dolby_vision') else ''))
+        rate = i.get('rate')
+        inp = [('Signal', f"{i.get('width')}x{i.get('height')} {('%g' % rate) if rate else '?'} Hz"),
+               ('Format', f"{i.get('colour_format') or '?'}, {i.get('depth') or '?'}-bit"),
+               ('Transfer', transfer)]
+        if i.get('max_cll'):
+            inp.append(('MaxCLL', f"{fmt_nits(i['max_cll'])} nits"))
+    else:
+        inp = [('Signal', 'none')]
+    o = s.get('output') or {}
+    la = s.get('lookahead') or {}
+    out = [('Mode', o.get('mode') or '?'),
+           ('Format', f"{o['colour_format']}, {o.get('depth')}-bit" if o.get('colour_format') else '?'),
+           ('Signal', o.get('signal') or '?'),
+           ('Picture delay', f"{la['ms']} ms (look-ahead)" if la.get('frames') else 'none')]
+    eng = s.get('engine') if s.get('engine_running') else None
+    tiles = [('Profile', profile_name)]
+    charts = []
+    if eng:
+        tiles += [('Measured peak', f"{fmt_nits(eng.get('smoothed_peak_nits'))} nits"),
+                  ('Frame peak', f"{fmt_nits(eng.get('frame_peak_nits'))} nits"),
+                  ('Frame average', f"{fmt_nits(eng.get('frame_avg_nits'))} nits"),
+                  ('Display white', f"{fmt_nits(eng.get('display_peak'))} nits"),
+                  ('Frames', f"{eng.get('fps', 0):.1f}/s, {eng.get('lost') or 0} lost")]
+        ticks = [(round(pq(n), 4), f'{n / 1000:g}k' if n >= 1000 else f'{n:g}') for n in NIT_TICKS]
+        hist = eng.get('hist') or []
+        if hist:
+            # Bin 0 (black, letterbox bars too) is left out of the scale.
+            total = sum(hist) or 1
+            share = [n / total for n in hist]
+            y_max = -(-max([0.001] + share[1:]) * 100 // 2) * 2 / 100     # up to the next 2 %
+            n = len(hist)
+            charts.append({'title': 'Picture brightness this frame', 'kind': 'bars', 'x_ticks': ticks,
+                           'y_ticks': [(f, f'{f * y_max * 100:.{1 if y_max < 0.1 else 0}f}%') for f in (0, 0.5, 1)],
+                           'bars': [(k / n, 1 / n, min(v, y_max) / y_max) for k, v in enumerate(share) if k and v > 0]})
+        xs, ys = eng.get('lut_in_nits') or [], eng.get('lut_out') or []
+        if xs and ys:
+            charts.append({'title': 'Tone curve: output for each input brightness', 'kind': 'line',
+                           'x_ticks': ticks, 'y_ticks': [(f, f'{round(f * 100)}%') for f in (0, 0.5, 1)],
+                           'points': [(pq(x), max(0.0, min(1.0, y))) for x, y in zip(xs, ys) if x > 0]})
+    notice = ''
+    if not i.get('present'):
+        notice = 'No input signal'
+    elif not eng:
+        notice = 'The curve engine is not running: the fixed curve is in use'
+    if s.get('processing') == 'bypass':
+        left = s.get('compare_s') or 0
+        notice = f'Bypassed for {int(left + 0.99)} s (Compare)' if left > 0 else 'Processing is bypassed'
+    return {'sections': [('Input', inp), ('Output', out)], 'tiles': tiles, 'charts': charts, 'notice': notice}
+
+
 def read_pattern(path):
     """The test pattern vpapi asked for (None: none, or it has ended)."""
     try:
@@ -649,7 +729,9 @@ class Painter:
                     pattern and {k: pattern[k] for k in ('kind', 'level', 'size') if k in pattern},
                     show_menu and (menu.page, menu.sel, menu.top, menu.message, menu.rows(),
                                    menu.profile()['name'],
-                                   menu.pair_lines() if menu.page == 'pair' else None)))
+                                   menu.pair_lines() if menu.page == 'pair' else None,
+                                   dashboard_model(status, menu.profile()['name'])
+                                   if menu.page == 'dashboard' else None)))
         if sig == getattr(self, 'sig', None):
             return
         self.sig = sig
@@ -711,9 +793,70 @@ class Painter:
         for i, t in enumerate(lines):
             d.text((x + pad, y + title_h + i * line_h), t, font=f, fill=(255, 255, 255, 255))
 
+    def draw_dashboard(self, d, model, title, u, px0, py1, px1):
+        """The Dashboard: a wider panel at the bottom of the picture."""
+        f, fs, ft = self.font(int(24 * u)), self.font(int(22 * u)), self.font(int(17 * u))
+        pad, line = int(24 * u), int(32 * u)
+        width = int(min(1500 * u, px1 - px0 - 40 * u))
+        charts = model['charts']
+        height = int((390 + (240 if charts else 0)) * u)
+        x = int((px0 + px1 - width) / 2)
+        y = int(py1 - 40 * u - height)
+        white, grey, blue = (255, 255, 255, 255), (160, 166, 180, 255), (140, 170, 230, 255)
+        grid, mark = (70, 76, 90, 255), (240, 110, 90, 255)
+        d.rounded_rectangle([x, y, x + width, y + height], radius=int(14 * u), fill=(16, 18, 24, 225))
+        d.text((x + pad, y + int(10 * u)), title, font=fs, fill=(170, 176, 190, 255))
+        if model['notice']:
+            nw = d.textlength(model['notice'], font=fs)
+            d.text((x + width - pad - nw, y + int(10 * u)), model['notice'], font=fs, fill=(240, 170, 90, 255))
+        # Left: Input and Output; right: the readings (the web page's tiles).
+        cy = y + int(52 * u)
+        for name, rows in model['sections']:
+            d.text((x + pad, cy), name.upper(), font=fs, fill=blue)
+            cy += line
+            for label, value in rows:
+                d.text((x + pad, cy), label, font=f, fill=grey)
+                d.text((x + pad + int(190 * u), cy), value, font=f, fill=white)
+                cy += line
+            cy += int(12 * u)
+        rx, cy = x + width // 2 + pad, y + int(52 * u)
+        for label, value in model['tiles']:
+            d.text((rx, cy), label, font=f, fill=grey)
+            vw = d.textlength(value, font=f)
+            d.text((x + width - pad - vw, cy), value, font=f, fill=white)
+            cy += line
+        # The two charts, side by side.
+        cw = (width - 3 * pad) // 2
+        for k, c in enumerate(charts[:2]):
+            cx0 = x + pad + k * (cw + pad)
+            ty = y + int(394 * u)
+            d.text((cx0, ty), c['title'], font=fs, fill=grey)
+            px_0, px_1 = cx0 + int(60 * u), cx0 + cw - int(8 * u)
+            py_0, py_1 = ty + int(36 * u), y + height - int(40 * u)
+            X = lambda v: px_0 + v * (px_1 - px_0)
+            Y = lambda v: py_1 - v * (py_1 - py_0)
+            for v, label in c['x_ticks']:
+                d.line([X(v), py_0, X(v), py_1], fill=grid)
+                lw = d.textlength(label, font=ft)
+                d.text((X(v) - lw / 2, py_1 + int(6 * u)), label, font=ft, fill=grey)
+            d.text((cx0, py_1 + int(6 * u)), 'nits', font=ft, fill=grey)
+            for v, label in c['y_ticks']:
+                d.line([px_0, Y(v), px_1, Y(v)], fill=grid)
+                lw = d.textlength(label, font=ft)
+                d.text((px_0 - int(6 * u) - lw, Y(v) - int(10 * u)), label, font=ft, fill=grey)
+            if c['kind'] == 'bars':
+                for bx, bw, bh in c['bars']:
+                    d.rectangle([X(bx) + 1, Y(bh), max(X(bx) + 2, X(bx + bw) - 1), py_1], fill=mark)
+            else:
+                d.line([(X(a), Y(b)) for a, b in c['points']], fill=mark, width=max(2, int(3 * u)), joint='curve')
+
     def draw_menu(self, d, menu, u, px0, py1, px1):
         if menu.page == 'pair':
             self.draw_pairing(d, menu, u, px0, py1, px1)
+            return
+        if menu.page == 'dashboard':
+            self.draw_dashboard(d, dashboard_model(menu.status, menu.profile()['name']), menu.title(),
+                                u, px0, py1, px1)
             return
         rows = menu.rows()
         f, fs = self.font(int(30 * u)), self.font(int(22 * u))
@@ -820,7 +963,8 @@ def main():
                     pass
             if menu.pairing and (menu.remote or {}).get('scanning_s'):
                 last_key = now                  # open through the search, and a while after
-            if menu.open and now - last_key > timeout_s(menu):
+            # The Dashboard stays up until Back or Menu: it is for watching.
+            if menu.open and menu.page != 'dashboard' and now - last_key > timeout_s(menu):
                 menu.open = False
             if menu.open and menu.pairing and now - pair_at >= 1:
                 pair_at = now                   # the search's countdown, even while Home is held

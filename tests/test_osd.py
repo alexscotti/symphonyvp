@@ -271,8 +271,8 @@ class MenuPagesTest(unittest.TestCase):
         self.m.change(True)
 
     def test_first_page_mirrors_the_web_page(self):
-        self.assertEqual(self.labels()[:8], ['Profile', 'Processing', 'Compare', 'Tune', 'Profiles',
-                                             'Setup', 'Display', 'System'])
+        self.assertEqual(self.labels()[:9], ['Profile', 'Processing', 'Compare', 'Dashboard', 'Tune',
+                                             'Profiles', 'Setup', 'Display', 'System'])
         self.go('Setup')
         self.assertEqual(self.m.page, 'setup')
         heads = [r[0] for r in self.m.rows() if r[2] == 'header']
@@ -342,6 +342,34 @@ class MenuPagesTest(unittest.TestCase):
         self.assertEqual((p['kind'], p['level'], p['size']), ('window', 95, 10))
         self.api.call('DELETE', '/api/pattern')
 
+    def test_dashboard_page(self):
+        self.go('Dashboard')
+        self.assertEqual((self.m.page, self.m.rows()), ('dashboard', []), 'drawn, not rows')
+        self.assertTrue(self.m.title().startswith('Dashboard: '))
+        self.m.move(True)
+        self.m.change(True)                                 # nothing to move to or change
+        self.assertEqual(self.m.page, 'dashboard')
+        self.m.back()
+        self.assertEqual((self.m.page, self.labels()[self.m.sel]), ('main', 'Dashboard'))
+
+    def test_dashboard_draws_over_the_picture(self):
+        import math
+        st = {'input': {'present': True, 'width': 3840, 'height': 2160, 'rate': 23.976, 'eotf': 'PQ',
+                        'colour_format': 'YUV422', 'depth': 12},
+              'output': {'mode': '2160p24hz', 'colour_format': 'YUV422', 'depth': 12, 'signal': 'SDR'},
+              'engine_running': True,
+              'engine': {'smoothed_peak_nits': 850, 'frame_peak_nits': 900, 'frame_avg_nits': 12.3,
+                         'display_peak': 200, 'fps': 23.976, 'lost': 0,
+                         'hist': [3000] + [int(400 * math.exp(-((k - 60) / 14) ** 2)) for k in range(1, 128)],
+                         'lut_in_nits': [0, 1, 100, 1000, 10000], 'lut_out': [0, 0.01, 0.5, 0.95, 1.0]}}
+        self.m.page, self.m.status = 'dashboard', st
+        with tempfile.TemporaryDirectory() as d:
+            p = vposd.Painter(d)
+            p.draw(self.m, st, True)
+            with open(os.path.join(d, 'osd'), 'rb') as f:
+                x, y, w, h = map(int, f.readline().split())
+        self.assertGreater(w * h, 0, 'something drawn')
+
     def test_system(self):
         self.go('System')
         rows = self.m.rows()
@@ -350,6 +378,48 @@ class MenuPagesTest(unittest.TestCase):
         self.assertEqual(self.m.rows()[self.m.sel][1], vposd.CONFIRM, 'asks; the second OK would restart')
         self.m.move(True)
         self.assertIsNone(self.m.armed, 'moving away disarms it')
+
+
+@unittest.skipIf(vposd is None, 'Pillow not installed')
+class DashboardModelTest(unittest.TestCase):
+    def status(self, **kw):
+        st = {'input': {'present': True, 'width': 3840, 'height': 2160, 'rate': 23.976, 'eotf': 'PQ',
+                        'colour_format': 'YUV422', 'depth': 12},
+              'output': {'mode': '2160p24hz', 'colour_format': 'YUV422', 'depth': 12, 'signal': 'SDR'},
+              'lookahead': {'frames': 2, 'ms': 83}, 'engine_running': True,
+              'engine': {'smoothed_peak_nits': 850.4, 'frame_peak_nits': 900, 'frame_avg_nits': 12.34,
+                         'display_peak': 200, 'fps': 23.976, 'lost': 1,
+                         'hist': [500] + [(k % 7) * 100 for k in range(1, 128)],
+                         'lut_in_nits': [0, 0.1, 1, 100, 10000], 'lut_out': [0, 0.001, 0.01, 0.5, 1.0]}}
+        st.update(kw)
+        return st
+
+    def test_readings_as_the_web_page(self):
+        m = vposd.dashboard_model(self.status(), 'Film')
+        self.assertEqual(m['sections'][0], ('Input', [('Signal', '3840x2160 23.976 Hz'),
+                                                      ('Format', 'YUV422, 12-bit'), ('Transfer', 'PQ')]))
+        self.assertIn(('Picture delay', '83 ms (look-ahead)'), m['sections'][1][1])
+        self.assertEqual(m['tiles'][:2], [('Profile', 'Film'), ('Measured peak', '850 nits')])
+        self.assertIn(('Frame average', '12 nits'), m['tiles'])
+        self.assertEqual(m['notice'], '')
+
+    def test_charts_are_placed_in_the_plot(self):
+        hist, curve = vposd.dashboard_model(self.status(), 'Film')['charts']
+        self.assertTrue(all(b[0] > 0 for b in hist['bars']), 'black (bin 0) is left out')
+        self.assertTrue(all(0 <= v <= 1 for b in hist['bars'] for v in b))
+        self.assertTrue(0.5 < max(b[2] for b in hist['bars']) <= 1, 'the scale is the next 2 % up')
+        self.assertEqual(len(curve['points']), 4, '0 nits has no place on a PQ axis')
+        self.assertAlmostEqual(curve['points'][-1][0], 1.0)
+        self.assertAlmostEqual(vposd.pq(100), 0.5081, places=3)
+        self.assertEqual([t[1] for t in curve['x_ticks']], ['0.1', '1', '10', '100', '1k', '10k'])
+
+    def test_notices(self):
+        m = vposd.dashboard_model(self.status(input={'present': False}, engine_running=False), 'Film')
+        self.assertEqual((m['notice'], m['charts']), ('No input signal', []))
+        m = vposd.dashboard_model(self.status(engine_running=False), 'Film')
+        self.assertIn('not running', m['notice'])
+        m = vposd.dashboard_model(self.status(processing='bypass', compare_s=12.2), 'Film')
+        self.assertEqual(m['notice'], 'Bypassed for 13 s (Compare)')
 
 
 @unittest.skipIf(vposd is None, 'Pillow not installed')

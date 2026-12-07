@@ -75,7 +75,9 @@
  *
  * Display gamma (--gamma / config "gamma"): the output curve is 2.2 (the
  * kernel's own table at 157 nits and up), 2.4 or BT.1886 (from display_peak
- * and display_black), all on the kernel's axis and scaled the same way.
+ * and display_black), all on the kernel's axis and scaled the same way; or
+ * "pq", for an output labelled HDR10: SMPTE ST 2084 of the tone mapped
+ * light, to the display's peak.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -140,6 +142,7 @@ static int write_oe(const int *t)
 #define OE_SEQ "/sys/module/aml_media/parameters/vp_oe_seq"
 
 extern double x_nits[];
+static double nits_to_pq(double n);
 
 /* The gain LUT reaches at most 64x on a 10000-nit scale, so the output can
  * be at most input x 64 x out_scale x display peak / 10000: with out_scale 1
@@ -170,6 +173,17 @@ static void build_oe(int *t, const char *gamma, double out_scale, double white, 
 	black = fmin(fmax(black, 0), white / 2);
 	if (!strcmp(gamma, "2.2") && out_scale == 1 && black == 0) {
 		memcpy(t, oe_normal, sizeof(int) * OE_POINTS);	/* the kernel's own, exactly */
+		return;
+	}
+	if (!strcmp(gamma, "pq")) {
+		/* HDR10 out: the signal is SMPTE ST 2084 of the light above the
+		 * display's black, to the display's peak (the display is told that
+		 * peak: the kernel's vp_hdr10_out, from vpapi) */
+		for (int i = 0; i < OE_POINTS; i++) {
+			double f = fmin(1, x_nits[i] / 10000 * out_scale);
+			double l = fmax(0, f * white - black) * white / (white - black);
+			t[i] = (int)lround(4095 * fmin(1, nits_to_pq(l)));
+		}
 		return;
 	}
 	if (!strcmp(gamma, "2.2"))
@@ -309,7 +323,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 	int num = end != v && *end == 0;
 
 	if (!strcmp(k, "gamma")) {
-		if (strcmp(v, "2.2") && strcmp(v, "2.4") && strcmp(v, "bt1886"))
+		if (strcmp(v, "2.2") && strcmp(v, "2.4") && strcmp(v, "bt1886") && strcmp(v, "pq"))
 			return -1;
 		snprintf(o->gamma, sizeof(o->gamma), "%s", v);
 		return 1;
@@ -1307,6 +1321,8 @@ static double disp_light(const struct opts *o, double v)
 	double white = o->display_peak, black = fmin(fmax(o->display_black, 0), white / 2);
 
 	v = fmin(1, fmax(0, v));
+	if (!strcmp(o->gamma, "pq"))
+		return black + fmin(white, pq_to_nits(v)) * (white - black) / white;
 	if (!strcmp(o->gamma, "bt1886")) {
 		double rw = pow(white, 1 / g), rb = pow(black, 1 / g);
 		return pow(rw - rb, g) * pow(fmax(v + rb / (rw - rb), 0), g);
@@ -1320,7 +1336,9 @@ static double disp_signal(const struct opts *o, double nits)
 	double white = o->display_peak, black = fmin(fmax(o->display_black, 0), white / 2);
 	double v;
 
-	if (!strcmp(o->gamma, "bt1886")) {
+	if (!strcmp(o->gamma, "pq")) {
+		v = nits_to_pq(fmax(0, nits - black) * white / (white - black));
+	} else if (!strcmp(o->gamma, "bt1886")) {
 		double rw = pow(white, 1 / g), rb = pow(black, 1 / g);
 		v = pow(fmax(nits, 0) / pow(rw - rb, g), 1 / g) - rb / (rw - rb);
 	} else {
@@ -1587,7 +1605,6 @@ static int dump_curve(const char *arg, const struct opts *o)
 	double out_scale = light_out_scale(o);
 	struct vp_tm_curve c;
 	int oe[OE_POINTS];
-	double g = strcmp(o->gamma, "2.2") ? 2.4 : 2.2;
 	double white = o->display_peak, black = fmin(fmax(o->display_black, 0), white / 2);
 
 	struct opts ob = *o;
@@ -1604,13 +1621,7 @@ static int dump_curve(const char *arg, const struct opts *o)
 			k++;
 		double x0 = x_nits[k] / 10000, x1 = x_nits[k + 1] / 10000;
 		double v = (oe[k] + (oe[k + 1] - oe[k]) * fmin(1, fmax(0, (ax - x0) / (x1 - x0)))) / 4095;
-		double l;
-		if (!strcmp(o->gamma, "bt1886")) {
-			double rw = pow(white, 1 / g), rb = pow(black, 1 / g);
-			l = pow(rw - rb, g) * pow(fmax(v + rb / (rw - rb), 0), g);
-		} else {
-			l = black + (white - black) * pow(v, g);
-		}
+		double l = disp_light(o, v);
 		printf("{\"x\":%.6g,\"gain\":%u,\"ax\":%.6f,\"v\":%.5f,\"nits\":%.5f}\n",
 		       x_nits[i], c.gain[i], ax, v, l);
 	}

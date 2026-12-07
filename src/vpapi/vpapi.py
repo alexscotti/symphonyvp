@@ -65,6 +65,7 @@ PROFILE_SCHEMA = [
      'default': 0.005},
     {'key': 'display_gamma', 'group': 'DISPLAY', 'label': 'Display Gamma', 'type': 'choice',
      'choices': [['2.2', '2.2'], ['2.4', '2.4'], ['bt1886', 'BT.1886']], 'default': '2.2',
+     'when': {'output_mode': ['sdr2020', 'sdr2020_p3', 'sdr709']},
      'help': 'The gamma the display is set to. 2.2: most TVs in their usual modes. 2.4: '
              'a display calibrated for a dark room, often a projector. BT.1886: 2.4 adjusted '
              'for the display\'s black level (uses Display Peak and Display Black).'},
@@ -157,14 +158,23 @@ PROFILE_SCHEMA = [
             'Without the subtitle band also leaves out the bottom of the picture, where '
             'subtitles inside the picture appear.'},
     {'key': 'output_mode', 'group': 'OUTPUT', 'label': 'Target Colour Space', 'type': 'choice',
-     'choices': [['sdr2020', 'BT.2020'], ['sdr2020_p3', 'DCI-P3 (BT.2020 signal)'], ['sdr709', 'BT.709']],
+     'choices': [['sdr2020', 'BT.2020'], ['sdr2020_p3', 'DCI-P3 (BT.2020 signal)'], ['sdr709', 'BT.709'],
+                 ['hdr10', 'HDR10 (BT.2020)']],
      'default': 'sdr2020',
-     'help': "The colours the display can show. The output is always SDR. BT.2020: HDR video's "
+     'help': "What the display is sent. The first three are SDR, at the display's gamma. BT.2020: HDR video's "
              'colours as they are, in a signal labelled BT.2020 (for a display with a BT.2020 SDR mode '
              'that maps them itself). DCI-P3: the colours are mapped into P3 by the box and sent in the '
              'same BT.2020 signal, for a display that takes BT.2020 but shows about P3, such as most '
              'projectors. BT.709: mapped into BT.709 and sent as BT.709, for a display with no BT.2020 '
-             'SDR mode.'},
+             'SDR mode. HDR10: the picture is still tone mapped to Display Peak, and sent as HDR10 (PQ, '
+             'BT.2020) with Display Peak and Display Black as its mastering display and Display Peak as '
+             'MaxCLL, for a display in its HDR mode: set Display Peak to what that mode really reaches, '
+             'so the display has nothing left to tone map. The display must take HDR10.'},
+    {'key': 'output_depth', 'group': 'OUTPUT', 'label': 'Colour Depth', 'type': 'choice', 'unit': 'bit',
+     'choices': [[0, 'Automatic'], [8, '8'], [10, '10'], [12, '12']], 'default': 0,
+     'help': "The output's bits a colour. Automatic: the transmitter's own choice for the display and "
+             'the mode. A depth the display or the mode cannot carry is not taken (the Dashboard shows '
+             'what is sent). Changing it sets the output mode again: the picture blinks.'},
     {'key': 'gamut_mapping', 'group': 'OUTPUT', 'label': 'Gamut Mapping', 'type': 'choice',
      'choices': [['perceptual', 'Perceptual'], ['softclip', 'Soft clip'], ['relative', 'Relative'],
                  ['saturation', 'Saturation'], ['desaturate', 'Desaturate'], ['darken', 'Darken'],
@@ -359,6 +369,8 @@ KERNEL_PARAMS = '/sys/module/aml_media/parameters'
 # aml_media force_sdr_out: 1 BT.2020 signal; 2 the kernel's matrix to BT.709; 3 BT.2020 processing labelled
 # BT.709 (kernel patch 0009), the 3D table making it BT.709
 def force_sdr_out_of(p):
+    if p['output_mode'] == 'hdr10':
+        return 4                    # the same processing labelled HDR10 (kernel patch 0010)
     if p['output_mode'] != 'sdr709':
         return 1
     return 2 if p['gamut_mapping'] == 'matrix' else 3
@@ -367,7 +379,8 @@ def force_sdr_out_of(p):
 def gamut_of(p):
     """vpd's gamut and gamut_map: what its 3D table maps the colours into, and how."""
     table = p['gamut_mapping'] != 'matrix'
-    gamut = {'sdr2020': 'bt2020', 'sdr2020_p3': 'p3', 'sdr709': 'bt709' if table else 'bt2020'}[p['output_mode']]
+    gamut = {'sdr2020': 'bt2020', 'sdr2020_p3': 'p3', 'sdr709': 'bt709' if table else 'bt2020',
+             'hdr10': 'bt2020'}[p['output_mode']]
     return gamut, (p['gamut_mapping'] if table else 'clip')
 WINDOW_MODE = {'frame': 0, 'bars': 1, 'bars_subs': 2}     # tonemap.ko window_mode
 TONEMAP_PARAMS = '/sys/module/tonemap/parameters'
@@ -554,7 +567,7 @@ class Store:
                  # peak, and the source peak itself in Static mode
                  f"lldv_target={self.lldv_target() if self.lldv else 0}",
                  f"fixed_peak={(self.lldv_target() if self.lldv else p['fixed_source_peak']) if p['mode'] == 'fixed' else 0}",
-                 f"gamma={p['display_gamma']}",
+                 f"gamma={'pq' if p['output_mode'] == 'hdr10' else p['display_gamma']}",
                  f"gamut={gamut_of(p)[0]}", f"gamut_map={gamut_of(p)[1]}",
                  f"knee_default={p['knee_position']}",
                  f"knee_min={KNEE_RANGE[p['knee_range']][0]}", f"knee_max={KNEE_RANGE[p['knee_range']][1]}",
@@ -602,6 +615,10 @@ class Store:
         bypass = self.bypassed()
         # Bypass: the stock HDR handling (force_sdr_out 0) and the chip's own
         # curve (hdr10_tm_sel 1) instead of ours (2, the tonemap.ko hook).
+        # HDR10 out: what the display is told the picture was made for (before the mode that uses it)
+        self._write_param(os.path.join(self.kernel_params, 'vp_hdr10_out'),
+                          f"{round(p['display_peak'])},{round(p['display_black'] * 10000)},"
+                          f"{round(p['display_peak'])},0", 'output_mode')
         self._write_param(os.path.join(self.kernel_params, 'force_sdr_out'),
                           '0' if bypass else str(force_sdr_out_of(p)), 'output_mode')
         self._write_param(os.path.join(self.kernel_params, 'hdr10_tm_sel'),
@@ -631,6 +648,11 @@ class Store:
             if read_text(path) != proc.get('stereo', 'auto') + '\n':
                 with open(path + '.tmp', 'w') as f:
                     f.write(proc.get('stereo', 'auto') + '\n')
+                os.replace(path + '.tmp', path)
+            path = os.path.join(self.run_dir, 'output_depth')      # vpin: the output's colour depth
+            if read_text(path) != f"{p.get('output_depth', 0)}\n":
+                with open(path + '.tmp', 'w') as f:
+                    f.write(f"{p.get('output_depth', 0)}\n")
                 os.replace(path + '.tmp', path)
         except OSError as e:
             print(f'vpapi: stereo: {e}', flush=True)
@@ -795,8 +817,12 @@ def output_signal():
     cfg = read_text('/sys/class/amhdmitx/amhdmitx0/config') or ''
     m = re.search(r'Colour depth:\s*(\d+)-bit\s*Colourspace:\s*(\S+)', cfg)
     stereo = (read_text('/sys/class/amhdmitx/amhdmitx0/stereo_mode') or '').strip()
+    eotf = re.search(r'EOTF:\s*(\S+)', cfg)
+    cm = re.search(r'Colourimetry:\s*(\S+)', cfg)
     return {'mode': mode or None, 'depth': int(m.group(1)) if m else None,
-            'colour_format': m.group(2) if m else None, 'signal': 'SDR',
+            'colour_format': m.group(2) if m else None,
+            'signal': 'SDR' if not eotf or eotf.group(1) == 'SDR' else eotf.group(1),
+            'colorimetry': cm.group(1) if cm else None,
             'frame_packing': stereo == '8'}     # RENDER_STEREO_MODE_HARDWAREBASED: 3D frame packing
 
 

@@ -1,0 +1,172 @@
+SymphonyVP: force_sdr_out 4, the same processing labelled HDR10
+
+For a display that takes HDR10, SymphonyVP still tone maps (to the
+display's own peak) and sends the result as HDR10: the HDR block runs as
+for force_sdr_out 1 (HDR->SDR, BT.2020, no gamut matrix, the client's gain
+curve), the client writes a PQ output curve into oe_y_lut_sdr instead of a
+gamma one, and the output is labelled SMPTE ST 2084, BT.2020, with a DRM
+infoframe carrying the static metadata in the new parameter vp_hdr10_out
+(the display's peak and black, MaxCLL, MaxFALL), at any colour depth
+(the stock 8-bit refusal of HDR is skipped: the depth is the user's choice).
+A change of the metadata sends the packet again.
+
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-07 10:10:34
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-07 10:11:02
+@@ -562,6 +562,15 @@
+  * curve (vpd: display gamma) bumps vp_oe_seq; a change counts as an HDR mode
+  * change, so the next frame uses the new curve.
+  */
++/* SymphonyVP (force_sdr_out 4): the static metadata the output is labelled
++ * HDR10 with: the mastering display's peak (nits) and black (0.0001 nits),
++ * MaxCLL and MaxFALL (nits). The picture is the client's: it writes a PQ
++ * output curve (oe_y_lut_sdr) for the display these describe.
++ */
++uint vp_hdr10_out[4] = { 1000, 50, 1000, 0 };
++static int num_vp_hdr10_out = 4;
++module_param_array(vp_hdr10_out, uint, &num_vp_hdr10_out, 0664);
++MODULE_PARM_DESC(vp_hdr10_out, "\n force_sdr_out 4: peak nits, black 0.0001 nits, MaxCLL, MaxFALL\n");
+ uint vp_oe_seq;
+ module_param(vp_oe_seq, uint, 0664);
+ MODULE_PARM_DESC(vp_oe_seq, "\n bump after writing oe_y_lut_sdr: reload it at the next frame\n");
+@@ -569,7 +578,7 @@
+ static uint cur_vp_oe_seq;
+ #endif
+ module_param(force_sdr_out, uint, 0664);
+-MODULE_PARM_DESC(force_sdr_out, "\n hdr->sdr always: 0 off, 1 bt2020 container, 2 bt709, 3 bt2020 processing labelled bt709\n");
++MODULE_PARM_DESC(force_sdr_out, "\n hdr->sdr always: 0 off, 1 bt2020 container, 2 bt709, 3 bt2020 processing labelled bt709, 4 labelled HDR10 (vp_hdr10_out)\n");
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
+ int boot_hdr_policy(char *str)
+ {
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-07 10:10:34
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-07 10:11:02
+@@ -51,7 +51,14 @@
+ module_param(prime_mode, uint, 0664);
+ MODULE_PARM_DESC(prime_mode, "\n prime_mode\n");
+ 
+-/* SymphonyVP (force_sdr_out 1 or 3): the layer's output is SDR in BT.2020.
++extern uint vp_hdr10_out[4];	/* amcsc.c */
++
++/* SymphonyVP (force_sdr_out 1, 3 or 4): the layer's output is in BT.2020,
++ * processed as HDR->SDR with the client's own output curve. 4 is 1 with the
++ * output labelled HDR10 (PQ, BT.2020, the static metadata of vp_hdr10_out):
++ * the client's output curve is then PQ for that display.
++ *
++ * (force_sdr_out 1 or 3): the layer's output is SDR in BT.2020.
+  * 3 is 1 with the output labelled BT.709: a 3D LUT after the layer (SymphonyVP's
+  * tonemap.ko) maps the colours into BT.709 and encodes them so, where the
+  * stock conversion (2) clips them in a matrix.
+@@ -60,7 +67,7 @@
+ {
+ 	enum vd_path_e p;
+ 
+-	if (force_sdr_out != 1 && force_sdr_out != 3)
++	if (force_sdr_out != 1 && force_sdr_out != 3 && force_sdr_out != 4)
+ 		return false;
+ 	switch (module_sel) {
+ 	case VD1_HDR:
+@@ -83,7 +90,8 @@
+ 
+ static enum dest_hdr_type_e sdr_bt2020_dest(enum vd_path_e vd_path)
+ {
+-	return (force_sdr_out == 1 || force_sdr_out == 3) && target_format[vd_path] == BT2020 ?
++	return (force_sdr_out == 1 || force_sdr_out == 3 || force_sdr_out == 4) &&
++		target_format[vd_path] == BT2020 ?
+ 		DEST_HDR10 : DEST_NONE;
+ }
+ 
+@@ -2294,7 +2302,7 @@
+ 	}
+ 
+ 	/* SymphonyVP: force_sdr_out, HDR->SDR in a BT.2020 (1, 3) or BT.709 (2) container */
+-	if ((force_sdr_out >= 1 && force_sdr_out <= 3) &&
++	if ((force_sdr_out >= 1 && force_sdr_out <= 4) &&
+ 	    cur_hdr_policy != 2 && !is_amdv_on() &&
+ 	    get_hdr_module_status(vd_path, vpp_index) == HDR_MODULE_ON &&
+ 	    (vd_path == VD1_PATH ||
+@@ -2797,17 +2805,20 @@
+ 	/* none hdr+ and cuva*/
+ 	if (f_h) {
+ 		static u32 last_sdr_features;
+-		static uint last_sdr_out;	/* SymphonyVP: 1 and 3 differ only in the label */
++		static uint last_sdr_out;	/* SymphonyVP: 1, 3 and 4 differ only in the label */
++		static uint last_hdr10_out[4];	/* ... and 4's metadata is part of it */
+ 
+ 		if (vd_signal.signal_type == SIGNAL_SDR &&
+ 			last_signal_type == SIGNAL_SDR &&
+ 			(!force_sdr_out || (send_info.features == last_sdr_features &&
+-					    force_sdr_out == last_sdr_out))) {
++					    force_sdr_out == last_sdr_out &&
++					    !memcmp(vp_hdr10_out, last_hdr10_out, sizeof(last_hdr10_out))))) {
+ 			return;
+ 		}
+ 		last_signal_type = vd_signal.signal_type;
+ 		last_sdr_features = send_info.features;
+ 		last_sdr_out = force_sdr_out;
++		memcpy(last_hdr10_out, vp_hdr10_out, sizeof(last_hdr10_out));
+ 		f_h(&send_info);
+ 		notify_vd_signal_to_amvideo(&vd_signal, vpp_index);
+ 	}
+diff -ru a/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c b/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c
+--- a/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c	2026-12-07 10:10:34
++++ b/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c	2026-12-07 10:11:02
+@@ -859,8 +859,10 @@
+ #define GET_HIGH8BIT(a)	(((a) >> 8) & 0xff)
+ #ifdef CONFIG_AMLOGIC_MEDIA_ENHANCEMENT_VECM
+ extern uint force_sdr_out; /* amvecm/amcsc.c (SymphonyVP) */
++extern uint vp_hdr10_out[4];
+ #else
+ #define force_sdr_out 0
++static const uint vp_hdr10_out[4];
+ #endif
+ static struct master_display_info_s drm_config_data;
+ static void hdmitx_set_drm_pkt(struct master_display_info_s *data)
+@@ -878,6 +880,8 @@
+ 	enum hdmi_hdr_color hdr_color_feature = C_UNKNOWN;
+ 	unsigned int colormetry = 0;
+ 	bool sdr2020 = false;
++	bool vp_hdr10 = false;
++	static struct master_display_info_s vp_md;
+ 
+ 	HDMITX_DEBUG_PACKET("%s[%d]\n", __func__, __LINE__);
+ 
+@@ -902,6 +906,29 @@
+ 			hdr_color_feature = C_BT709;
+ 			colormetry = 0;
+ 		}
++		/* SymphonyVP (force_sdr_out 4): the same picture again, with a PQ
++		 * output curve: it is labelled HDR10, BT.2020, with the static
++		 * metadata of vp_hdr10_out (BT.2020 primaries in G, B, R order
++		 * and D65, in 0.00002), at any colour depth.
++		 */
++		if (force_sdr_out == 4 && colormetry && hdr_transfer_feature == T_BT709 &&
++		    hdr_color_feature == C_BT2020) {
++			static const u32 bt2020[3][2] = { { 8500, 39850 }, { 6550, 2300 }, { 35400, 14600 } };
++
++			vp_md = *data;
++			memcpy(vp_md.primaries, bt2020, sizeof(bt2020));
++			vp_md.white_point[0] = 15635;
++			vp_md.white_point[1] = 16450;
++			vp_md.luminance[0] = vp_hdr10_out[0];
++			vp_md.luminance[1] = vp_hdr10_out[1];
++			vp_md.max_content = vp_hdr10_out[2];
++			vp_md.max_frame_average = vp_hdr10_out[3];
++			vp_md.features = (data->features & ~(0xffu << 8)) | (T_SMPTE_ST_2084 << 8);
++			data = &vp_md;
++			memcpy(&drm_config_data, data, sizeof(struct master_display_info_s));
++			hdr_transfer_feature = T_SMPTE_ST_2084;
++			vp_hdr10 = true;
++		}
+ 	} else {
+ 		memset(&drm_config_data, 0, sizeof(struct master_display_info_s));
+ 	}
+@@ -926,7 +953,7 @@
+ 				hdr_transfer_feature == T_BT709) {
+ 				/* for 8bit mode, also send hdr.sdr packet, not return here */
+ 				HDMITX_DEBUG_PACKET("%s: send hdr.sdr pkt\n", __func__);
+-			} else if (!sdr2020 &&
++			} else if (!sdr2020 && !vp_hdr10 &&
+ 				   !(hdev->tx_comm.config_csc_en && is_support_y422(prxcap))) {
+ 				hdev->hdr_transfer_feature = T_BT709;
+ 				hdev->hdr_color_feature = C_BT709;

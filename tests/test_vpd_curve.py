@@ -151,6 +151,26 @@ class CurveTest(unittest.TestCase):
         steep = [p['nits'] for p in self.dump(1000, 20, display_peak=200, slope_tuning=3)[1]]
         self.assertNotEqual(base, steep)
 
+    def test_hdr10_output_curve_is_pq(self):
+        # gamma pq: the signal is SMPTE ST 2084 of the tone mapped light, to the display's peak
+        m1, m2 = 2610 / 16384, 2523 / 4096 * 128
+        c1, c2, c3 = 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+
+        def pq(nits):
+            y = (max(nits, 0) / 10000) ** m1
+            return ((c1 + c2 * y) / (1 + c3 * y)) ** m2
+        for peak, src in ((600, 4000), (1000, 4000), (150, 1000)):
+            _, sdr = self.dump(src, 20, display_peak=peak, display_black=0, gamma='2.4')
+            _, hdr = self.dump(src, 20, display_peak=peak, display_black=0, gamma='pq')
+            for a, b in zip(sdr, hdr):
+                # the same light on the display either way: only the encoding differs
+                self.assertAlmostEqual(b['nits'], a['nits'], delta=max(0.03 * a['nits'], 0.01),
+                                       msg=f"display {peak}, {a['x']:.3g} nits in")
+                if a['nits'] > 0.05:
+                    self.assertAlmostEqual(b['v'], pq(b['nits']), delta=0.004, msg=f"display {peak}")
+            self.assertAlmostEqual(hdr[-1]['v'], pq(peak), delta=0.003, msg='the peak is the display\'s, in PQ')
+            self.assertAlmostEqual(self.at(hdr, src), peak, delta=0.01 * peak)
+
     def test_shadow_lift(self):
         _, flat = self.dump(1000, 20, display_peak=200, display_black=0)
         _, up = self.dump(1000, 20, display_peak=200, display_black=0, shadow_lift=1)

@@ -149,6 +149,24 @@ class StoreTest(unittest.TestCase):
         self.assertEqual((engine(self.run)['gamut'], engine(self.run)['gamut_map']), ('p3', 'clip'))
         s.change(lambda d: d['profiles'][0].update(gamut_mapping='relative'))
         self.assertEqual((engine(self.run)['gamut'], engine(self.run)['gamut_map']), ('p3', 'relative'))
+        # HDR10: the same processing labelled HDR10, a PQ output curve, the display as the metadata
+        hdr = os.path.join(params, 'vp_hdr10_out')
+        with open(hdr, 'w') as f:
+            f.write('1000,50,1000,0\n')
+        s.change(lambda d: d['profiles'][0].update(output_mode='hdr10', display_peak=600, display_black=0.005,
+                                                   display_gamma='2.4'))
+        with open(path) as f:
+            self.assertEqual(f.read().strip(), '4')
+        with open(hdr) as f:
+            self.assertEqual(f.read().strip(), '600,50,600,0')
+        e = engine(self.run)
+        self.assertEqual((e['gamma'], e['gamut']), ('pq', 'bt2020'))
+        s.change(lambda d: d['profiles'][0].update(output_mode='sdr2020'))
+        self.assertEqual(engine(self.run)['gamma'], '2.4')
+        # the colour depth goes to vpin
+        self.assertEqual(open(os.path.join(self.run, 'output_depth')).read(), '0\n')
+        s.change(lambda d: d['profiles'][0].update(output_depth=12))
+        self.assertEqual(open(os.path.join(self.run, 'output_depth')).read(), '12\n')
         self.assertRaises(ValueError, vpapi.check_value, vpapi.SCHEMA_BY_KEY['output_mode'], 'hdr')
 
     def test_display_gamma_reaches_the_engine(self):

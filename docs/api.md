@@ -21,6 +21,7 @@ controller can browse for that service instead of using the name.
 |---|---|
 | `GET /api/info` | `api_version`, `version` (firmware), `model` |
 | `GET /api/schema` | every setting a UI may show: `processor` and `profile` lists, `groups` (order). Each entry: `key`, `label`, `group`, `type` (`number`, `choice`, `text`), `default`, and `min`/`max`/`step` (+ `stops` for button UIs) or `choices` (`[value, label]`), optional `unit`, `help`, `when` (`{key: value}`: shown only then) |
+| `GET /api/light` | Light Modulation (see LIGHT below): `mode` (`on`/`off`), `wanted` (the share of full light the box wants, 0 to 1), `wanted_age_s`, `applied` (the share last reported, or null when no report came in the last 5 s), `applied_age_s` |
 | `GET /api/settings` | `processor`, `profiles` (each: `id`, `name` + every profile key), `active_profile`, `can_undo` |
 | `GET /api/status` | `api_version`, `version`, `processing`, `setting` and `compare_s` (see PROCESSING below), `lookahead` (`frames`, `ms`), `geometry` (as `GET /api/geometry`), `input` (`present`, `width`, `height`, `rate`, `colour_format`, `depth`, `eotf` PQ/HLG/SDR, `dolby_vision`, `lldv` (Dolby Vision low latency: PQ video the source mapped to the target in the EDID's Dolby Vision block, `lldv_target_nits`)), `output` (`mode`, `colour_format`, `depth`, `signal`), `engine_running`, and while it runs `engine`: `frame`, `fps`, `lost`, `scene_cuts`, `curve_applied` (share of frames that got the engine's curve), `frame_peak_nits`, `frame_avg_nits` (above black), `smoothed_peak_nits`, `source_peak_nits`, `picture_share` (non-black share), `curve`, `display_peak`, `display_black`, `display_gamma` (the gamma the display is set to: `2.2`, the default, `2.4` or `bt1886`, which uses `display_peak` and `display_black`; the output curve follows it from the next frame), `output_curve` (`normal`/`scaled`), `output_scale`, `hist` (128 bins of max(R,G,B), PQ-uniform: bin i = PQ [i/128, (i+1)/128)), `lut_in_nits` and `lut_out` (the curve's 149 points: input nits, output as a share of display white) |
 | | `measured`: the part of the frame the brightness is measured in (`left`, `right`, `top`, `bottom` in frame pixels, `width`, `height`) and the black `bars` found (`top`, `bottom`, `left`, `right`), when the processor reports them |
@@ -37,6 +38,7 @@ controller can browse for that service instead of using the name.
 
 | | |
 |---|---|
+| `PUT /api/light` | `{"applied": share}`, 0 < share <= 1: the share of full light the projector reached. Report it after each change and at least every few seconds: after 5 s without a report the box makes the picture for full light again |
 | `PATCH /api/profiles/{id}` | `{key: value, ...}`, any profile keys and `name`; all or nothing |
 | `POST /api/profiles` | `{"copy_from": id?, "name": text?}`: a new profile (a copy, or defaults); answers 201 with `created` |
 | `DELETE /api/profiles/{id}` | not the last one; deleting the active profile activates the first remaining |
@@ -168,6 +170,21 @@ INPUT, the input EDID, `edid_mode`:
   player sends PQ video mapped to that target (both layers, 12-bit); the
   kernel (`vp_lldv`) takes it as PQ / BT.2020 and the curve tone maps it.
   `/api/status` reports `input.lldv` and `input.lldv_target_nits`.
+
+LIGHT, Light Modulation (experimental): `light_mode` (`off`, the default, or
+`on`), `light_max_area` (% of the picture that may be brighter than the
+dimmed light: 0.25, 0.5, 1 (default), 2, 5), `light_strength` (% of the
+picture x stops those pixels may be compressed in all: 0.1 (default), 0.25,
+0.5, 1, 2), `light_speed` (`slow`, the default, `medium`, `fast`: how readily
+the light comes down; it always rises at once), `light_delay` (ms after a
+report before the compensation starts: 0 to 600 in steps of 50, default 150),
+`light_ramp` (ms the compensation takes to reach the new level: 0, 100, 200,
+300, 400 (default), 600, 800). While HDR is tone mapped the box publishes the
+wanted share (`GET /api/light`); a controller sets the projector's laser or
+iris and reports the share it reached (`PUT /api/light`), and each frame is
+tone mapped for that light. A controller maps shares to device values with a
+table it measures (the light at each value over the light at full) and rounds
+up, never giving less light than wanted.
 
 When what the input presents changes, the box re-announces it (a hot-plug
 pulse), and the source reads the new EDID; otherwise it never does, not even

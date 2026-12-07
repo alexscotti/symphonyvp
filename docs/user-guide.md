@@ -131,6 +131,37 @@ the delay depends on the frame rate (10 frames is 167 ms at 60 fps). Films
 are almost all 24 fps, so for films alone it is one fixed delay; set the AVR
 for 24 fps, and the sound will be off for anything at another rate.
 
+## Light Modulation (projectors)
+
+**System > Light**, experimental, off by default. While HDR is tone mapped,
+the box works out how much light each scene needs and asks for the
+projector's light (laser level or lens iris) to come down for dark scenes
+and back up for bright ones. Every frame is tone mapped for the light the
+projector actually gives at that moment, so blacks get deeper and the
+picture keeps its brightness. SDR input is left alone: the projector keeps
+its own light.
+
+The box does not drive the projector itself: a controller (home automation,
+a script) reads the level the box wants (`GET /api/light`), sets the laser or
+iris, and reports the share of full light it reached (`PUT /api/light`; see
+the API). Without reports the picture is made for full light, so nothing
+changes. Turn off the projector's own dynamic iris or laser dimming while a
+controller drives it.
+
+| Setting | What it does |
+|---|---|
+| Max Compressed Area | At most this much of the picture (0.25 to 5 %, default 1 %) may be brighter than the dimmed light allows. Those pixels are tone mapped into the dimmer light, never clipped; a large bright area keeps the light up. |
+| Strength | How much those pixels may be compressed in all, in % of the picture x stops (0.1, the default, to 2). Higher: deeper blacks, dimmer small highlights. |
+| Light Speed | How readily the light comes down. Slow (the default) waits for a clearly darker picture and dims gently, so changes are hardest to see; Fast follows the picture closely. The light always rises at once, so highlights are never held back. |
+| Light Delay | How long after the controller reports a new level the picture's compensation starts (0 to 600 ms, default 150), for a projector that reaches the level a moment after it reports it. |
+| Light Ramp | How long the compensation takes to move to the new level (0 to 800 ms, default 400), to follow an iris that travels rather than jumps. 0: at once. |
+
+The defaults were set by eye on a JVC RS540 (a lamp projector with a
+mechanical iris). Tune Light Delay and Light Ramp on your projector until a
+change of level does not show: on a dark scene, watch for a brightness step
+when the light moves. The Light section shows the level wanted and the level
+reached.
+
 ## Screen
 
 Fits the picture to your screen. **System > Screen**, the Screen setting:

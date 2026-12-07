@@ -36,7 +36,15 @@
  *   vpd [--config file] [--status file] [--display-peak nits] [--display-black nits]
  *       [--curve name] [--brightness ev] [--contrast c] [--knee k] [--percentile p]
  *       [--smoothing frames] [--scene-low pq%] [--scene-high pq%] [--fixed-peak nits]
- *       [--log-s seconds]
+ *       [--log-s seconds] [--gain-min gain]
+ *   vpd --dump-curve peak_nits,avg_nits [settings]   (the curve, for tests)
+ *
+ * --gain-min: the lowest gain written, 1 by default (64 is 1.0: no
+ * attenuation, where the kernel's own curve stops). With the output curve
+ * scaled (a display below 157 nits, or light modulation: white at
+ * 1/out_scale of its input) a gain of 64 would put every input above
+ * 10000 / out_scale nits at white; lower gains let the curve reach them.
+ * For comparing: --gain-min 64 is the engine before 2026-12-07.
  *
  * Display gamma (--gamma / config "gamma"): the output curve is 2.2 (the
  * kernel's own table at 157 nits and up), 2.4 or BT.1886 (from display_peak
@@ -90,10 +98,13 @@ static int write_oe(const int *t)
 	return fclose(f) == 0 && ok ? 0 : -1;
 }
 
-/* The SDR output curve for a display gamma: "2.2" (the kernel's own tables,
- * exactly), "2.4" (a pure power) or "bt1886" (ITU-R BT.1886 for this
- * display's white and black). Input: linear light on the gain LUT's axis,
- * display white at 1/out_scale (see output_scale()); output 0-4095.
+/* The SDR output curve for a display gamma: "2.2" or "2.4" (a pure power
+ * between the display's black and white: L = black + (white - black) V^g;
+ * with no black and no scale, 2.2 is the kernel's own table, exactly) or
+ * "bt1886" (ITU-R BT.1886 for this display's white and black). The tone
+ * curve's output is light from display black up, so each curve takes the
+ * black off: the display adds its own. Input: linear light on the gain LUT's
+ * axis, display white at 1/out_scale (see output_scale()); output 0-4095.
  * The kernel copies the curve into the HDR block only when its HDR mode is set
  * up again; bumping aml_media vp_oe_seq (kernel patch 0004) makes that the
  * next frame. */
@@ -113,14 +124,15 @@ static void build_oe(int *t, const char *gamma, double out_scale, double white, 
 	extern double x_nits[];
 	double g = 2.4;
 
-	if (!strcmp(gamma, "2.2") && out_scale == 1) {
+	black = fmin(fmax(black, 0), white / 2);
+	if (!strcmp(gamma, "2.2") && out_scale == 1 && black == 0) {
 		memcpy(t, oe_normal, sizeof(int) * OE_POINTS);	/* the kernel's own, exactly */
 		return;
 	}
 	if (!strcmp(gamma, "2.2"))
 		g = 2.2;
 	/* BT.1886: L = a * max(V + b, 0)^2.4, so V = (L / a)^(1/2.4) - b */
-	double rw = pow(white, 1 / g), rb = pow(fmax(black, 0), 1 / g);
+	double rw = pow(white, 1 / g), rb = pow(black, 1 / g);
 	double a = pow(rw - rb, g), b = rb / (rw - rb);
 	for (int i = 0; i < OE_POINTS; i++) {
 		double f = fmin(1, x_nits[i] / 10000 * out_scale);	/* share of white */
@@ -129,7 +141,7 @@ static void build_oe(int *t, const char *gamma, double out_scale, double white, 
 		if (!strcmp(gamma, "bt1886"))
 			v = pow(f * white / a, 1 / g) - b;
 		else
-			v = pow(f, 1 / g);
+			v = pow(fmax(0, (f * white - black) / (white - black)), 1 / g);
 		t[i] = (int)lround(4095 * fmin(1, fmax(0, v)));
 	}
 }
@@ -219,6 +231,7 @@ struct opts {
 	double light_hold;	/* the light falls only when the need is this share lower */
 	double light_delay_ms;	/* compensation starts this long after a reached level is reported */
 	double light_ramp_ms;	/* ... and moves to it over this long (the iris travels) */
+	double gain_min;	/* the lowest gain written (64 = 1.0; below it attenuates) */
 	char curve[32];
 	char gamma[16];		/* display gamma: 2.2, 2.4, bt1886 */
 };
@@ -266,6 +279,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "light_hold", &o->light_hold, 0, 0.9 },
 		{ "light_delay_ms", &o->light_delay_ms, 0, 2000 },
 		{ "light_ramp_ms", &o->light_ramp_ms, 0, 4000 },
+		{ "gain_min", &o->gain_min, VP_TM_GAIN_MIN, VP_TM_GAIN_ONE },
 	};
 	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		if (strcmp(k, t[i].name))
@@ -474,10 +488,14 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	return 1;
 }
 
-/* The curve for a source peak (nits) and average (PQ). */
+/* The curve for a source peak (nits) and average (PQ). Brightness is exposure
+ * before the curve: the callers sample it at nits x 2^EV, and the peak and
+ * average it is made for are scaled the same, so the curve still ends at the
+ * scene's peak (brighter: the highlights are compressed more, none clip). */
 static void curve_params(const struct opts *o, const struct pl_tone_map_function *fn,
 			 double src_peak, double avg_pq, struct pl_tone_map_params *out)
 {
+	double expo = pow(2, o->brightness_ev);
 	struct pl_tone_map_params p = {
 		.function = fn,
 		.constants = { PL_TONE_MAP_CONSTANTS
@@ -485,8 +503,8 @@ static void curve_params(const struct opts *o, const struct pl_tone_map_function
 		.input_scaling = PL_HDR_NITS,
 		.output_scaling = PL_HDR_NITS,
 		.input_min = 0,
-		.input_max = fmax(src_peak, o->display_peak),
-		.input_avg = pq_to_nits(avg_pq),
+		.input_max = fmax(fmin(src_peak * expo, 10000), o->display_peak),
+		.input_avg = fmin(pq_to_nits(avg_pq) * expo, 10000),
 		.output_min = o->display_black,
 		.output_max = o->display_peak,
 	};
@@ -584,8 +602,7 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
 	struct pl_tone_map_params p;
 	curve_params(o, fn, src_peak, avg_pq, &p);
 
-	/* Brightness: the input scaled by 2^EV before the curve (clipped at its
-	 * peak by the curve itself). */
+	/* Brightness: the input scaled by 2^EV before the curve (curve_params). */
 	double expo = pow(2, o->brightness_ev);
 	c->version = VP_TM_VERSION;
 	c->frame = frame;
@@ -594,7 +611,7 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
 	for (int i = 1; i < VP_TM_POINTS; i++) {
 		double y = pl_tone_map_sample((float)fmin(x_nits[i] * expo, 10000), &p);
 		double g = y / o->display_peak / out_scale * 10000 / x_nits[i] * VP_TM_GAIN_ONE;
-		c->gain[i] = (uint32_t)fmin(fmax(lround(g), VP_TM_GAIN_MIN), VP_TM_GAIN_MAX);
+		c->gain[i] = (uint32_t)fmin(fmax(lround(g), o->gain_min), VP_TM_GAIN_MAX);
 	}
 	c->gain[0] = c->gain[1];
 }
@@ -984,6 +1001,57 @@ static void light_configure(const struct opts *o)
 	}
 }
 
+/* --dump-curve "peak_nits,avg_nits": the curve these settings give for that
+ * source peak and average, one JSON line per LUT point: the input (nits),
+ * the gain written, the output curve's input there (share of its axis), the
+ * signal (0-1) and the light a display of this gamma, white and black makes
+ * of it (nits). For tests: no device, no kernel. */
+static double nits_to_pq(double n)
+{
+	double y = pow(fmax(n, 0) / 10000, M1);
+	return pow((C1 + C2 * y) / (1 + C3 * y), M2);
+}
+
+static int dump_curve(const char *arg, const struct opts *o)
+{
+	double peak = 0, avg = 0;
+	if (sscanf(arg, "%lf,%lf", &peak, &avg) != 2 || peak <= 0) {
+		fprintf(stderr, "vpd: --dump-curve peak_nits,avg_nits\n");
+		return 2;
+	}
+	const struct pl_tone_map_function *fn = pl_find_tone_map_function(o->curve);
+	light.on = o->light > 0;		/* as light_configure(), without its log line */
+	light.floor = light.on ? light_floor(o) : 1;
+	double out_scale = light_out_scale(o);
+	struct vp_tm_curve c;
+	int oe[OE_POINTS];
+	double g = strcmp(o->gamma, "2.2") ? 2.4 : 2.2;
+	double white = o->display_peak, black = fmin(fmax(o->display_black, 0), white / 2);
+
+	make_curve(o, fn, out_scale, peak, nits_to_pq(avg), 0, &c);
+	build_oe(oe, o->gamma, out_scale, white, black);
+	printf("{\"out_scale\":%.4f,\"gain_min\":%g}\n", out_scale, o->gain_min);
+	for (int i = 1; i < VP_TM_POINTS; i++) {
+		/* the output curve's input: where the gain puts this point on its axis */
+		double ax = fmin(1, c.gain[i] / (double)VP_TM_GAIN_ONE * x_nits[i] / 10000);
+		int k = 0;
+		while (k < OE_POINTS - 2 && x_nits[k + 1] / 10000 < ax)
+			k++;
+		double x0 = x_nits[k] / 10000, x1 = x_nits[k + 1] / 10000;
+		double v = (oe[k] + (oe[k + 1] - oe[k]) * fmin(1, fmax(0, (ax - x0) / (x1 - x0)))) / 4095;
+		double l;
+		if (!strcmp(o->gamma, "bt1886")) {
+			double rw = pow(white, 1 / g), rb = pow(black, 1 / g);
+			l = pow(rw - rb, g) * pow(fmax(v + rb / (rw - rb), 0), g);
+		} else {
+			l = black + (white - black) * pow(v, g);
+		}
+		printf("{\"x\":%.6g,\"gain\":%u,\"ax\":%.6f,\"v\":%.5f,\"nits\":%.5f}\n",
+		       x_nits[i], c.gain[i], ax, v, l);
+	}
+	return 0;
+}
+
 #define RECORD "/run/symphonyvp/record"		/* "<until epoch s>": record until then */
 #define RECORD_OUT "/run/symphonyvp/record.jsonl"
 #define RECORD_MAX_BYTES (64L << 20)
@@ -995,8 +1063,9 @@ int main(int argc, char **argv)
 		.smoothing = 20, .scene_low = 1.0, .scene_high = 3.0, .fixed_peak = 0,
 		.log_s = 60, .brightness_ev = 0, .contrast = 0.5, .knee = 0.4, .curve = "spline", .gamma = "2.2",
 		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
+		.gain_min = VP_TM_GAIN_MIN,
 	};
-	const char *config = NULL, *status = NULL, *replay_in = NULL;
+	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL;
 	for (int a = 1; a < argc; a++) {
 		const char *k = argv[a], *v = a + 1 < argc ? argv[a + 1] : NULL;
 		if (!v || strncmp(k, "--", 2))
@@ -1007,6 +1076,8 @@ int main(int argc, char **argv)
 			status = v;
 		else if (!strcmp(k, "--replay"))
 			replay_in = v;
+		else if (!strcmp(k, "--dump-curve"))
+			dump = v;
 		else {
 			char name[32];
 			snprintf(name, sizeof(name), "%s", k + 2);
@@ -1028,6 +1099,8 @@ int main(int argc, char **argv)
 	make_x_axis();
 	if (replay_in)
 		return replay(replay_in, &o);
+	if (dump)
+		return dump_curve(dump, &o);
 	/* set_opt checked every value; the curve name is known to libplacebo. */
 	const struct pl_tone_map_function *fn = pl_find_tone_map_function(o.curve);
 	signal(SIGTERM, on_signal);

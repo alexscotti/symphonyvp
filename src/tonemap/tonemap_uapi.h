@@ -21,8 +21,11 @@
  *   gen_oe_x_val(): 0, 2^4..2^10, then 4 points per octave to 2^19, 8 per
  *   octave to 2^30, 16 from 2^31, last 2^32-1);
  *   gain is u12, 64 = 1.0; out = nits / 10000 * gain / 64, 1.0 = output
- *   full scale; clamped to 64..4095. Applied to R, G and B alike, indexed
- *   by max(R,G,B).
+ *   full scale; 1..4095: below 64 it attenuates (measured on the Cube
+ *   2026-12-07: flat gains 256 to 8 on a paused HDR frame, the output
+ *   pictured with wb_capture, each halving 0.72-0.75 of the signal, 0.73
+ *   being half the light at gamma 2.2). The kernel's own algorithm stops at
+ *   64. Applied to R, G and B alike, indexed by max(R,G,B).
  * The histogram: 128 bins of max(R,G,B) over the active picture.
  */
 #ifndef SYMPHONYVP_TONEMAP_UAPI_H
@@ -39,7 +42,7 @@
 #define VP_TM_POINTS 149
 #define VP_TM_BINS 128
 #define VP_TM_GAIN_ONE 64
-#define VP_TM_GAIN_MIN 64
+#define VP_TM_GAIN_MIN 1
 #define VP_TM_GAIN_MAX 4095
 #define VP_TM_CLIENT_TIMEOUT_MS 2000
 

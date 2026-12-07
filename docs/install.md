@@ -134,10 +134,12 @@ You can also start the search from the web page: **Setup > Remote > Find
 remote**, then hold Home for 10 seconds. A remote that is not an Amazon one
 is listed there under the remotes found: press **Pair** beside it.
 
-Pairing is kept across restarts and updates. Pair remote leaves the menu
-once a remote is paired; **Forget** on the Remote page removes one.
+Pairing is kept across restarts and updates. Pair remote leaves the menu's
+first page once a remote is paired (Setup in the menu still has it);
+the web page's **Setup > Remote > Forget** removes one.
 
-In the menu, Up/Down pick a setting, Left/Right change it and Back closes it.
+In the menu, Up/Down pick a row, Left/Right change a setting, OK opens a page
+and Back goes back, then closes the menu.
 **Play/Pause** starts a 30-second Compare.
 
 If the remote does not pair, choose Pair remote (or Find remote) again and

@@ -23,7 +23,7 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c b/common_driv
  {
 diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c
 --- a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-07 08:50:31
-+++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-07 08:50:48
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-07 09:10:41
 @@ -51,12 +51,16 @@
  module_param(prime_mode, uint, 0664);
  MODULE_PARM_DESC(prime_mode, "\n prime_mode\n");
@@ -70,6 +70,25 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
  
  		switch (source_format[vd_path]) {
  		case HDRTYPE_HDR10:
+@@ -2792,14 +2797,17 @@
+ 	/* none hdr+ and cuva*/
+ 	if (f_h) {
+ 		static u32 last_sdr_features;
++		static uint last_sdr_out;	/* SymphonyVP: 1 and 3 differ only in the label */
+ 
+ 		if (vd_signal.signal_type == SIGNAL_SDR &&
+ 			last_signal_type == SIGNAL_SDR &&
+-			(!force_sdr_out || send_info.features == last_sdr_features)) {
++			(!force_sdr_out || (send_info.features == last_sdr_features &&
++					    force_sdr_out == last_sdr_out))) {
+ 			return;
+ 		}
+ 		last_signal_type = vd_signal.signal_type;
+ 		last_sdr_features = send_info.features;
++		last_sdr_out = force_sdr_out;
+ 		f_h(&send_info);
+ 		notify_vd_signal_to_amvideo(&vd_signal, vpp_index);
+ 	}
 diff -ru a/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c b/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c
 --- a/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c	2026-12-07 08:50:31
 +++ b/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c	2026-12-07 08:50:48

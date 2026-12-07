@@ -161,6 +161,7 @@ static void route_to_video(void)
 /* The output's colour depth (from vpapi): "8", "10" or "12", else the
  * driver's own choice. Read at each mode set; a change sets the mode again. */
 #define OUT_DEPTH "/run/symphonyvp/output_depth"
+#define OE_SEQ "/sys/module/aml_media/parameters/vp_oe_seq"
 #define DISP_CAP_3D "/sys/class/amhdmitx/amhdmitx0/disp_cap_3d"
 #define TX_CONFIG "/sys/class/amhdmitx/amhdmitx0/config"
 #define TX_PHY "/sys/class/amhdmitx/amhdmitx0/phy"
@@ -389,19 +390,28 @@ static int drm_set_mode(const char *name, int fractional, int fp)
 		if (drm_set_connector_prop(conns[c], "FRAC_RATE_POLICY", fractional ? 1 : 0) < 0)
 			logf_("vpin: output: FRAC_RATE_POLICY not set");
 		{
-			/* The colour depth: the connector's "color_depth" makes the driver
-			 * take it at this mode set if the display and the mode allow it
-			 * (meson_hdmi.c: color_force; refused, it chooses itself). Back to
-			 * its own choice: "color_space" 6 (reserved: "decide"). */
+			/* The colour depth (OUT_DEPTH). The driver takes a depth only with
+			 * a pixel format beside it (meson_hdmi.c: with the format left at
+			 * "decide" it chooses both itself: seen on the Cube, a depth alone
+			 * left the output at its own 10 bits). So: 4:4:4 at the depth
+			 * asked for, or 4:2:2 for 10 and 12 bits at 2160p50/60, where
+			 * 4:4:4 above 8 bits does not fit HDMI 2.0 (4:2:2 is always carried
+			 * at 12). A combination the display or the mode cannot carry is
+			 * refused by the driver, which then chooses itself. Back to its
+			 * own choice: the format "decide" (6). Each is a connector
+			 * property the driver reads at the mode set that follows. */
 			static int depth_forced;
 			char d[16] = "";
-			int depth;
+			int depth, fast4k = !strncmp(name, "2160p", 5) && atoi(name + 5) >= 50;
 
 			read_file(OUT_DEPTH, d, sizeof(d));
 			depth = atoi(d);
 			if (depth == 8 || depth == 10 || depth == 12) {
-				if (drm_set_connector_prop(conns[c], "color_depth", depth) < 0)
-					logf_("vpin: output: color_depth %d not set", depth);
+				int yuv422 = fast4k && depth > 8;
+
+				if (drm_set_connector_prop(conns[c], "color_space", yuv422 ? 1 : 2) < 0 ||
+				    drm_set_connector_prop(conns[c], "color_depth", yuv422 ? 12 : depth) < 0)
+					logf_("vpin: output: colour depth %d not set", depth);
 				else
 					depth_forced = 1;
 			} else if (depth_forced) {
@@ -424,6 +434,17 @@ static int drm_set_mode(const char *name, int fractional, int fp)
 		if (ioctl(drm_fd, DRM_IOCTL_MODE_SETCRTC, &crtc) < 0) {
 			logf_("vpin: output: setting %s: %s", name, strerror(errno));
 			return -1;
+		}
+		{
+			/* A mode set puts the transmitter's colorimetry label back to its
+			 * default (seen on the Cube: BT.709 after one, in the middle of
+			 * a BT.2020 picture). The kernel sends the picture's label again
+			 * when vp_oe_seq moves (kernel patch 0010). */
+			char q[32] = "";
+			if (read_file(OE_SEQ, q, sizeof(q)) == 0) {
+				snprintf(q, sizeof(q), "%u", (unsigned)strtoul(q, NULL, 10) + 1);
+				write_file(OE_SEQ, q);
+			}
 		}
 		return 0;
 	}

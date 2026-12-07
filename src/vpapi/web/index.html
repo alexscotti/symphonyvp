@@ -14,6 +14,7 @@
     <a href="#dashboard" data-page="dashboard">Dashboard</a>
     <a href="#tune" data-page="tune">Tune</a>
     <a href="#profiles" data-page="profiles">Profiles</a>
+    <a href="#setup" data-page="setup">Setup</a>
     <a href="#display" data-page="display">Display</a>
     <a href="#recorder" data-page="recorder">Recorder</a>
     <a href="#system" data-page="system">System</a>
@@ -88,7 +89,7 @@
 
   <section id="page-edid" class="page" hidden>
     <div class="card">
-      <div class="row-between"><h2>EDID Editor</h2><a class="btn" href="#system">Back to System</a></div>
+      <div class="row-between"><h2>EDID Editor</h2><a class="btn" href="#setup">Back to Setup</a></div>
       <p class="muted">Start from an EDID, change it, and use it as the input's custom EDID.</p>
       <div class="row-end ed-load">
         <span class="muted">Load:</span>
@@ -220,6 +221,66 @@
     </div>
   </section>
 
+  <section id="page-setup" class="page" hidden>
+    <p class="muted">Settings for your room and equipment. They apply to every profile; the picture settings of each profile are on Tune.</p>
+    <div class="card">
+      <h2>Processing</h2>
+      <p class="help">On is the normal setting: the box tone maps HDR to fit your display. Bypass passes the picture through unchanged. Look-ahead lets the box see the frames that follow before it shows one, for smoother changes, at the cost of delaying the picture.</p>
+      <div id="proc-form" class="form"></div>
+    </div>
+    <div class="card">
+      <h2>Input EDID</h2>
+      <p class="help">What the box tells your source it can show, which decides what the source sends. Follow Display is right for most setups.</p>
+      <div id="edid-form" class="form"></div>
+      <div id="edid-note" class="notice" hidden></div>
+      <table id="edid-table" class="table edid-table"></table>
+      <div class="row-end edid-actions">
+        <a class="btn" href="/api/edid/advertised.bin" download>Download input EDID</a>
+        <a class="btn" id="edid-dl-display" href="/api/edid/display.bin" download>Download display EDID</a>
+        <label class="btn primary" id="edid-upload-btn">Upload EDID file<input id="edid-upload" type="file" accept=".bin,application/octet-stream" hidden></label>
+        <button class="btn danger" id="edid-remove" hidden>Remove custom EDID</button>
+        <a class="btn" href="#edid">Edit EDID</a>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Screen</h2>
+      <p class="help">How the picture is placed on your screen. Off suits a 16:9 screen; the other choices are for a constant-height screen, an anamorphic lens or 4:3 pictures.</p>
+      <div id="screen-form" class="form"></div>
+      <dl id="screen-info" class="kv"></dl>
+    </div>
+    <div class="card">
+      <h2>Scaling</h2>
+      <p class="help">How the picture is resized when the input and output resolutions differ, such as a 1080p source on a 4K display.</p>
+      <div id="scaling-form" class="form"></div>
+    </div>
+    <div class="card">
+      <h2>3D</h2>
+      <p class="help">What happens to a 3D source (Blu-ray 3D).</p>
+      <div id="stereo-form" class="form"></div>
+      <dl id="stereo-info" class="kv"></dl>
+    </div>
+    <div class="card">
+      <h2>Projector light</h2>
+      <p class="help">Optional, for a projector whose laser level or iris a controller can set. With Light Modulation on, the box lowers the projector's light in dark scenes for deeper blacks and brightens the picture to match. Leave it Off if nothing controls your projector: it changes nothing then.</p>
+      <div id="light-form" class="form"></div>
+      <dl id="light-info" class="kv"></dl>
+    </div>
+    <div class="card">
+      <h2>Remote</h2>
+      <p class="help">The on-screen menu: the Cube's remote, Menu key. It works by infrared when pointed at the box. Pair it once for Bluetooth: press Find remote here (or Pair remote in the on-screen menu), then hold the remote's Home button for 10 seconds.</p>
+      <table id="remote-paired" class="table edid-table"></table>
+      <div id="remote-msg" class="notice" hidden></div>
+      <table id="remote-found" class="table edid-table"></table>
+      <div class="row-end"><button class="btn primary" id="remote-scan">Find remote</button></div>
+    </div>
+    <div class="card">
+      <h2>Settings backup</h2>
+      <p class="muted">One file with every profile and setting.</p>
+      <a class="btn" href="/api/export" download>Download settings</a>
+      <label class="btn">Restore from file<input id="sys-import" type="file" accept="application/json" hidden></label>
+    </div>
+  </section>
+
   <section id="page-system" class="page" hidden>
     <div class="card">
       <h2>Box</h2>
@@ -244,56 +305,6 @@
         <button class="btn" id="upd-goback" hidden></button>
         <label class="btn primary" id="upd-upload-btn">Install update file<input id="upd-upload" type="file" accept=".vpupdate" hidden></label>
       </div>
-    </div>
-    <div class="card">
-      <h2>Processing</h2>
-      <div id="proc-form" class="form"></div>
-    </div>
-    <div class="card">
-      <h2>Light</h2>
-      <div id="light-form" class="form"></div>
-      <dl id="light-info" class="kv"></dl>
-    </div>
-    <div class="card">
-      <h2>Screen</h2>
-      <div id="screen-form" class="form"></div>
-      <dl id="screen-info" class="kv"></dl>
-    </div>
-    <div class="card">
-      <h2>Remote</h2>
-      <p class="help">The on-screen menu: the Cube's remote, Menu key. It works by infrared when pointed at the box. Pair it once for Bluetooth: press Find remote here (or Pair remote in the on-screen menu), then hold the remote's Home button for 10 seconds.</p>
-      <table id="remote-paired" class="table edid-table"></table>
-      <div id="remote-msg" class="notice" hidden></div>
-      <table id="remote-found" class="table edid-table"></table>
-      <div class="row-end"><button class="btn primary" id="remote-scan">Find remote</button></div>
-    </div>
-    <div class="card">
-      <h2>Scaling</h2>
-      <div id="scaling-form" class="form"></div>
-    </div>
-    <div class="card">
-      <h2>3D</h2>
-      <div id="stereo-form" class="form"></div>
-      <dl id="stereo-info" class="kv"></dl>
-    </div>
-    <div class="card">
-      <h2>Input EDID</h2>
-      <div id="edid-form" class="form"></div>
-      <div id="edid-note" class="notice" hidden></div>
-      <table id="edid-table" class="table edid-table"></table>
-      <div class="row-end edid-actions">
-        <a class="btn" href="/api/edid/advertised.bin" download>Download input EDID</a>
-        <a class="btn" id="edid-dl-display" href="/api/edid/display.bin" download>Download display EDID</a>
-        <label class="btn primary" id="edid-upload-btn">Upload EDID file<input id="edid-upload" type="file" accept=".bin,application/octet-stream" hidden></label>
-        <button class="btn danger" id="edid-remove" hidden>Remove custom EDID</button>
-        <a class="btn" href="#edid">Edit EDID</a>
-      </div>
-    </div>
-    <div class="card">
-      <h2>Settings backup</h2>
-      <p class="muted">One file with every profile and setting.</p>
-      <a class="btn" href="/api/export" download>Download settings</a>
-      <label class="btn">Restore from file<input id="sys-import" type="file" accept="application/json" hidden></label>
     </div>
   </section>
   <div id="chart-tip" class="tip" hidden></div>

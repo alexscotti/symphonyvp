@@ -63,9 +63,9 @@ const fmtNits = n => n >= 100 ? Math.round(n).toLocaleString() : n >= 10 ? n.toF
 // ---- pages ---------------------------------------------------------------------
 function showPage() {
   const page = (location.hash || '#dashboard').slice(1);
-  state.page = ['dashboard', 'tune', 'profiles', 'display', 'recorder', 'system', 'edid'].includes(page) ? page : 'dashboard';
+  state.page = ['dashboard', 'tune', 'profiles', 'setup', 'display', 'recorder', 'system', 'edid'].includes(page) ? page : 'dashboard';
   for (const s of document.querySelectorAll('.page')) s.hidden = s.id !== `page-${state.page}`;
-  for (const a of document.querySelectorAll('nav a')) a.classList.toggle('active', a.dataset.page === (state.page === 'edid' ? 'system' : state.page));
+  for (const a of document.querySelectorAll('nav a')) a.classList.toggle('active', a.dataset.page === (state.page === 'edid' ? 'setup' : state.page));
   if (state.page === 'edid') edEnter();
   render();
 }
@@ -75,6 +75,7 @@ function render() {
   if (state.page === 'dashboard') renderDashboardStatic();
   if (state.page === 'tune') renderTune();
   if (state.page === 'profiles') renderProfiles();
+  if (state.page === 'setup') renderSetup();
   if (state.page === 'system') renderSystem();
   if (state.page === 'display') { loadPattern(); loadOsd(); }
   if (state.page === 'recorder') { loadRecord(); if (state.replay) drawReplay(state.replay); }
@@ -526,12 +527,16 @@ async function deleteProfile(p) {
   try { state.settings = await api('DELETE', `/api/profiles/${p.id}`); render(); } catch (err) { toast(err.message); }
 }
 
-// System ----------------------------------------------------------------------------
+// System: the box itself (version, maintenance, software) -----------------------------
 function renderSystem() {
   const s = state.status;
   kv($('#sys-info'), [['Version', s?.version], ['API', s ? `v${s.api_version}` : null], ['Address', location.host]]);
-  renderEdid();
   renderUpdate();
+}
+
+// Setup: the processor settings, for every profile ------------------------------------
+function renderSetup() {
+  renderEdid();
   renderScreen();
   renderRemote();
 }
@@ -539,7 +544,7 @@ function renderSystem() {
 // The input EDID: its settings come from the schema (processor entries, group INPUT).
 async function loadEdid() {
   try { state.edid = await api('GET', '/api/edid'); } catch { state.edid = null; }
-  if (state.page === 'system') renderEdid();
+  if (state.page === 'setup') renderEdid();
 }
 
 function edidModes(s) {
@@ -599,7 +604,7 @@ function procForm(el_, group) {
 async function loadScreen() {
   try { state.screen = await api('GET', '/api/screen'); } catch { state.screen = null; }
   try { state.light = await api('GET', '/api/light'); } catch { state.light = null; }
-  if (state.page === 'system') renderScreen();
+  if (state.page === 'setup') renderScreen();
 }
 
 function renderScreen() {
@@ -644,7 +649,7 @@ function renderScreen() {
 // Bluetooth remotes (the on-screen menu).
 async function loadRemote() {
   try { state.remote = await api('GET', '/api/remote'); } catch { state.remote = null; }
-  if (state.page === 'system') renderRemote();
+  if (state.page === 'setup') renderRemote();
 }
 
 function renderRemote() {
@@ -876,7 +881,8 @@ async function main() {
     if (!await confirmDialog('Remove the uploaded EDID?', 'Remove')) return;
     try { state.edid = await api('DELETE', '/api/edid/custom'); renderEdid(); } catch (err) { toast(err.message); }
   });
-  setInterval(() => { if (!document.hidden && state.page === 'system') { loadEdid(); loadScreen(); loadRemote(); if (!state.updating) loadUpdate(); } }, 3000);
+  setInterval(() => { if (!document.hidden && state.page === 'setup') { loadEdid(); loadScreen(); loadRemote(); } }, 3000);
+  setInterval(() => { if (!document.hidden && state.page === 'system' && !state.updating) loadUpdate(); }, 3000);
   $('#rec-start').addEventListener('click', async () => {
     try { await api('POST', '/api/record', { seconds: Number($('#rec-seconds').value) }); loadRecord(); } catch (err) { toast(err.message); }
   });

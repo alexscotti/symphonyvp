@@ -38,13 +38,16 @@ picture at once.
   last change (up to 20).
 - **Profiles**: keep several sets of settings (for example "Film" and
   "Night"), copy, rename, reorder, delete, and choose which one is active.
+- **Setup**: settings for your room and equipment, the same for every
+  profile: processing (Look-ahead, Menu Timeout), the input EDID, the
+  screen, scaling, 3D, projector light, the remote, and a settings backup
+  you can download and restore.
 - **Display**: test patterns for measuring your display, and the on-screen
   message areas.
 - **Recorder**: records what the box measures, for bug reports and for
   trying settings on the same frames.
-- **System**: processing (Look-ahead, Menu Timeout), the screen, the remote,
-  scaling, 3D, the input EDID, the software and updates, maintenance, and a
-  settings backup you can download and restore.
+- **System**: the box's version, maintenance (logs, support bundle,
+  restart, factory reset) and software updates.
 
 ## Settings
 
@@ -91,7 +94,7 @@ pattern; it ends by itself after 15 minutes.
 ## Input EDID (what the source is told)
 
 A source picks its resolution, frame rate and HDR from the EDID the box's
-HDMI input shows it. **System > Input EDID** chooses that EDID:
+HDMI input shows it. **Setup > Input EDID** chooses that EDID:
 
 | Choice | What the source sees |
 |---|---|
@@ -149,7 +152,7 @@ choice changes what the input presents, the source briefly loses the picture whi
 
 ## Look-ahead
 
-**System > Processing > Look-ahead**, set in **Time** (Off, 50, 100 or 150
+**Setup > Processing > Look-ahead**, set in **Time** (Off, 50, 100 or 150
 ms) or in **Frames** (Off, 2 to 10), as **Look-ahead In** chooses. The box holds
 each frame back that long and measures it the moment it arrives, so the
 curve for each frame is made knowing what comes next: the picture makes room
@@ -170,7 +173,7 @@ for 24 fps, and the sound will be off for anything at another rate.
 
 ## Light Modulation (projectors)
 
-**System > Light**, experimental, off by default. While HDR is tone mapped,
+**Setup > Projector light**, experimental, off by default. While HDR is tone mapped,
 the box works out how much light each scene needs and asks for the
 projector's light (laser level or lens iris) to come down for dark scenes
 and back up for bright ones. Every frame is tone mapped for the light the
@@ -202,7 +205,7 @@ reached.
 
 ## Screen
 
-Fits the picture to your screen. **System > Screen**, the Screen setting:
+Fits the picture to your screen. **Setup > Screen**, the Screen setting:
 
 | Choice | For |
 |---|---|
@@ -223,14 +226,14 @@ The page shows the ratio in use and how the picture is shown.
 
 ## Scaling
 
-**System > Scaling**. Scaling Filter: how the picture is resized to the
+**Setup > Scaling**. Scaling Filter: how the picture is resized to the
 output. Automatic (the default) picks a filter for each resize; Lanczos is
 the sharpest, Soft the smoothest. Super Resolution turns on the hardware
 upscaler that sharpens as it enlarges, for a 1080p picture on a 4K display.
 
 ## 3D
 
-**System > 3D**. A 3D source (Blu-ray 3D, sent as frame packing) is passed
+**Setup > 3D**. A 3D source (Blu-ray 3D, sent as frame packing) is passed
 on in 3D when your display accepts 3D at that resolution and frame rate;
 otherwise the box shows it in 2D (the left eye). Choose 2D to always watch in
 2D. The page shows whether the input and the output are 3D. Tone mapping
@@ -254,14 +257,14 @@ The Cube's own remote opens a small menu over the picture: **Menu** opens and
 closes it, **Up/Down** pick a setting, **Left/Right** change it, **OK** runs
 Compare or opens More settings, **Back** goes back. **Play/Pause** starts or
 ends a Compare from anywhere. The menu changes the active profile, like the
-web page, and closes by itself after the Menu Timeout (System > Processing,
+web page, and closes by itself after the Menu Timeout (Setup > Processing,
 10 s by default). While the picture is bypassed a red BYPASS tag shows in its corner.
 
 The remote works by infrared, with no setup, when pointed at the Cube: Menu,
 the direction keys, OK, Back and Play/Pause.
 Pair it once to use it over Bluetooth from anywhere in the room: while no
 remote is paired the menu has **Pair remote**; press OK, then hold the
-remote's Home button for 10 seconds (or **System > Remote > Find remote** on
+remote's Home button for 10 seconds (or **Setup > Remote > Find remote** on
 the web page; step by step in [Installing](install.md)).
 
 ## On-screen messages

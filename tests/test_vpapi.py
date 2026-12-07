@@ -100,7 +100,9 @@ class StoreTest(unittest.TestCase):
         s.change(lambda d: d['processor'].update(edid_lldv='on'))
         self.assertEqual(engine(self.run)['lldv_target'], '0', 'HDR10 or SDR in: no ceiling')
         s.follow_lldv(True)
-        self.assertEqual(engine(self.run)['lldv_target'], '1037', 'Shared')
+        self.assertEqual(engine(self.run)['lldv_target'], '1037', 'Shared, at 1000')
+        s.change(lambda d: d['processor'].update(lldv_shared=500))
+        self.assertEqual(engine(self.run)['lldv_target'], '499')
         s.change(lambda d: d['processor'].update(lldv_mode='processor'))
         self.assertEqual(engine(self.run)['lldv_target'], '9434')
         # Static mode: the target is the source peak, whatever Fixed Source Peak says

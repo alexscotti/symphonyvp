@@ -146,7 +146,10 @@ class InputEdidTest(unittest.TestCase):
         def target():
             return X.handle({'json': X.to_json(self.loads[-1]), 'op': 'validate'})['dv']['max_cdm2']
         self.store.change(lambda d: d['processor'].update(edid_lldv='on'))
-        self.assertEqual(target(), 1037, 'Shared, the default: about 1000 nits')
+        self.assertEqual(target(), 1037, 'Shared, the default, at 1000: the value the block holds nearest it')
+        for level, held in ((300, 320), (500, 499), (700, 669), (1500, 1604), (1000, 1037)):
+            self.store.change(lambda d: d['processor'].update(lldv_shared=level))
+            self.assertEqual(target(), held, f'Shared Level {level}')
         self.store.change(lambda d: d['processor'].update(lldv_mode='processor'))
         self.assertEqual(target(), 9434)
         # Player maps: the active profile's Display Peak, the nearest value below it
@@ -246,7 +249,7 @@ class EdidApiTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(self.loads[-1], TV21)
         code, s = self.call('GET', '/api/schema')
-        self.assertEqual([e['key'] for e in s['processor'] if e.get('group') == 'INPUT'], ['edid_mode', 'edid_lldv', 'lldv_mode', 'edid_lldv_nits'])
+        self.assertEqual([e['key'] for e in s['processor'] if e.get('group') == 'INPUT'], ['edid_mode', 'edid_lldv', 'lldv_mode', 'lldv_shared', 'edid_lldv_nits'])
         self.assertEqual(self.call('DELETE', '/api/edid/custom')[1]['custom'], None)
         self.assertEqual(self.loads[-1], BUILTIN)
 

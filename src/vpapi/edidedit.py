@@ -331,7 +331,9 @@ def _pq2nits(e):
 
 # Every target a version 2 block can store: 12-bit PQ 2055 + 65 x (0..31), in nits (93 to 9434).
 LLDV_ALL = tuple(int(_pq2nits((2055 + 65 * r) / 4095)) for r in range(32))
-LLDV_SHARED = 1037        # the stored value nearest 1000 nits
+# Shared tone mapping: the levels offered (nits) and the stored value nearest each
+LLDV_SHARED = {n: min(LLDV_ALL, key=lambda t: abs(t - n)) for n in (300, 500, 700, 1000, 1500)}
+LLDV_SHARED_DEFAULT = 1000
 
 
 def lldv_at_or_below(nits):

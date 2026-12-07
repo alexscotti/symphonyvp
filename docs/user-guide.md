@@ -113,9 +113,11 @@ by the player to the peak the EDID names, and SymphonyVP maps what arrives to
 your display. **LLDV Tone Mapping** chooses that peak, which is who does the
 tone mapping:
 
-- **Shared** (the default): about 1,000 nits. The player's Dolby Vision
-  mapping, with the film's own scene-by-scene data, brings the picture down
-  to there, and SymphonyVP does the rest. The highlights are mapped twice.
+- **Shared** (the default): the player's Dolby Vision mapping, with the
+  film's own scene-by-scene data, brings the picture down to **Shared
+  Level** (300, 500, 700, 1,000 or 1,500 nits; 1,000 unless changed), and
+  SymphonyVP does the rest. The highlights are mapped twice; the lower the
+  level, the more of the picture that is.
 - **Player maps**: your profile's Display Peak (the nearest value below it
   the EDID can hold, 93 nits at the lowest). The player does all of it and
   SymphonyVP passes the picture on as it is.

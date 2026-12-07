@@ -158,6 +158,9 @@ static void route_to_video(void)
 #define SCREEN_MODE "/sys/class/video/screen_mode"
 #define TONEMAP_CROP "/sys/module/tonemap/parameters/crop"
 #define STEREO "/run/symphonyvp/stereo"
+/* The output's colour depth (from vpapi): "8", "10" or "12", else the
+ * driver's own choice. Read at each mode set; a change sets the mode again. */
+#define OUT_DEPTH "/run/symphonyvp/output_depth"
 #define DISP_CAP_3D "/sys/class/amhdmitx/amhdmitx0/disp_cap_3d"
 #define TX_CONFIG "/sys/class/amhdmitx/amhdmitx0/config"
 #define TX_PHY "/sys/class/amhdmitx/amhdmitx0/phy"
@@ -165,6 +168,7 @@ static void route_to_video(void)
 /* The input frame (Hactive x Vactive), the picture in it (one eye of a frame
  * packed input) and the 3D state, set at each capture start. */
 static int src_w, src_h, pic_h;
+static int out_h, out_rate;	/* what the output was last matched to (match_output) */
 static int out_3d = -1;	/* the output is frame packed now (-1: not yet set by us: the driver may
 			 * still hold a switch from before a restart) */
 static double left_3d_at, phy_again_at;	/* leaving 3D: when, and the phy's second set-up */
@@ -384,6 +388,27 @@ static int drm_set_mode(const char *name, int fractional, int fp)
 		 * the mode set (the sysfs file of the same name is overridden by it). */
 		if (drm_set_connector_prop(conns[c], "FRAC_RATE_POLICY", fractional ? 1 : 0) < 0)
 			logf_("vpin: output: FRAC_RATE_POLICY not set");
+		{
+			/* The colour depth: the connector's "color_depth" makes the driver
+			 * take it at this mode set if the display and the mode allow it
+			 * (meson_hdmi.c: color_force; refused, it chooses itself). Back to
+			 * its own choice: "color_space" 6 (reserved: "decide"). */
+			static int depth_forced;
+			char d[16] = "";
+			int depth;
+
+			read_file(OUT_DEPTH, d, sizeof(d));
+			depth = atoi(d);
+			if (depth == 8 || depth == 10 || depth == 12) {
+				if (drm_set_connector_prop(conns[c], "color_depth", depth) < 0)
+					logf_("vpin: output: color_depth %d not set", depth);
+				else
+					depth_forced = 1;
+			} else if (depth_forced) {
+				drm_set_connector_prop(conns[c], "color_space", 6);
+				depth_forced = 0;
+			}
+		}
 		/* Frame packing out as 4:2:2 (test 2026-12-05: the Samsung's 3D
 		 * decoding showed the second eye green and striped with 4:4:4, while
 		 * the same signal decoded as 2D was clean in both eyes). */
@@ -1061,8 +1086,10 @@ int main(int argc, char **argv)
 			if (eye)
 				logf_("vpin: 3D: frame packed input, %d lines an eye", eye);
 			int force = set_3d(eye, rate, match);
+			out_h = eye ? eye : vact;
+			out_rate = rate;
 			if (match)
-				match_output(eye ? eye : vact, rate, force);
+				match_output(out_h, out_rate, force);
 			if (ioctl(fd, TVIN_IOC_START_DEC, &parm) < 0) {
 				logf_("vpin: TVIN_IOC_START_DEC: %s", strerror(errno));
 			} else {
@@ -1091,6 +1118,16 @@ int main(int argc, char **argv)
 				      status_str(info.status), t - unstable_since, relocks);
 				reannounce(port_num);
 				last_relock = t;
+			}
+		}
+		{
+			static long long depth_mtime = -1;
+			long long m = mtime_of(OUT_DEPTH);
+
+			if (m != depth_mtime) {		/* a new colour depth: the mode again */
+				if (depth_mtime != -1 && started && match)
+					match_output(out_h, out_rate, 1);
+				depth_mtime = m;
 			}
 		}
 		{

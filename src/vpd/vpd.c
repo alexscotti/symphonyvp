@@ -436,7 +436,7 @@ static time_t mtime_of(const char *path)
 
 /* Is the LLDV target to be believed? The player maps to the peak in the EDID
  * IT reads, which is ours only if nothing between rewrites it (an HDMI
- * switch or AVR with an EDID of its own: measured at Staten 2026-12-07, a
+ * switch or AVR with an EDID of its own: measured 2026-12-07, a
  * Vertex2 showing the player 320 nits while the box advertised 3857). A
  * target below the player's would cut the highlights off, so when the
  * picture keeps reading well above the target it is dropped until the target

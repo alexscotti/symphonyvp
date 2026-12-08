@@ -155,6 +155,11 @@ class LookaheadTest(unittest.TestCase):
         got = self.replay(0, long, lldv_target=320)
         self.assertAlmostEqual(got[10]['sp'], 320 * 1.05, delta=3, msg='believed at first')
         self.assertGreater(got[179]['sp'], 1200, 'dropped: the measured peak')
+        # bright moments scattered through a film do not add up: 60 frames over, 200 inside, 60 over
+        bright, inside = self.hist(b40=1000000, b100=3000), self.hist(b40=1000000, b70=3000)
+        mixed = [{'f': i, 't': i / 24, 'h': bright if i < 60 or i >= 260 else inside} for i in range(320)]
+        got = self.replay(0, mixed, lldv_target=320)
+        self.assertLessEqual(got[319]['sp'], 320 * 1.05 + 3, 'still believed')
         # a scene below the target is measured as it is
         dim = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b80=3000)} for i in range(30)]
         self.assertAlmostEqual(self.replay(6, dim, lldv_target=1037)[20]['sp'], self.replay(6, dim)[20]['sp'], delta=1)

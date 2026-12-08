@@ -42,8 +42,10 @@ static int wb_set(const char *val, const struct kernel_param *kp)
 		return PTR_ERR(buf);
 	}
 	if (buf->size < (size_t)w * h * 3) {
+		size_t size = buf->size;	/* not to be read once the reference is dropped */
+
 		dma_buf_put(buf);
-		scnprintf(wb_result, sizeof(wb_result), "buffer %zu < %d", buf->size, w * h * 3);
+		scnprintf(wb_result, sizeof(wb_result), "buffer %zu < %d", size, w * h * 3);
 		return -EINVAL;
 	}
 	memset(&p, 0, sizeof(p));
@@ -57,7 +59,10 @@ static int wb_set(const char *val, const struct kernel_param *kp)
 	p.frame_rate = 60;
 	p.cfmt = (enum tvin_color_fmt_e)TVIN_PIXEL_RGB444;
 	p.dfmt = (enum tvin_color_fmt_e)TVIN_PIXEL_RGB444;
-	ret = vdin_capture_picture(&p, buf);	/* takes the reference */
+	/* takes the reference, except -1: no vdin1, returned before anything */
+	ret = vdin_capture_picture(&p, buf);
+	if (ret < 0)
+		dma_buf_put(buf);
 	scnprintf(wb_result, sizeof(wb_result), "%s %dx%d: %d", point, w, h, ret);
 	return ret < 0 ? -EIO : 0;
 }

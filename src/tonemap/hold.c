@@ -45,6 +45,7 @@ static unsigned int q_head, q_count;
 static u32 next_seq, shown_seq;
 static unsigned long n_in, n_out, n_reset;
 static bool prov_up;
+static bool stopping;			/* hold_exit: nothing more is taken or handed out */
 
 static struct vframe_provider_s prov;
 static struct vframe_receiver_s recv;
@@ -59,6 +60,8 @@ static void pull_locked(void)
 {
 	struct vframe_s *vf;
 
+	if (stopping)
+		return;
 	while (q_count < HOLD_MAX && (vf = vf_get(HOLD_NAME))) {
 		unsigned int at = (q_head + q_count) % HOLD_MAX;
 
@@ -92,7 +95,7 @@ static struct vframe_s *hold_peek(void *arg)
 
 	spin_lock_irqsave(&hold_lock, flags);
 	pull_locked();
-	if (q_count > depth())
+	if (!stopping && q_count > depth())
 		vf = q[q_head];
 	spin_unlock_irqrestore(&hold_lock, flags);
 	return vf;
@@ -105,7 +108,7 @@ static struct vframe_s *hold_get(void *arg)
 
 	spin_lock_irqsave(&hold_lock, flags);
 	pull_locked();
-	if (q_count > depth()) {
+	if (!stopping && q_count > depth()) {
 		vf = q[q_head];
 		WRITE_ONCE(shown_seq, qseq[q_head]);
 		q_head = (q_head + 1) % HOLD_MAX;
@@ -255,10 +258,20 @@ int hold_init(void)
 	return vf_reg_receiver(&recv);
 }
 
+/* Unloading: the frames held are vdin's, and it never takes them back by
+ * itself (vf_unreg_receiver only clears a slot): with look-ahead N, N of its
+ * buffers stayed taken until vdin restarted. amvideo is told to stop asking
+ * first, then the frames go back while vdin still has them mapped. */
 void hold_exit(void)
 {
-	vf_unreg_receiver(&recv);
+	unsigned long flags;
+
+	spin_lock_irqsave(&hold_lock, flags);
+	stopping = true;
+	spin_unlock_irqrestore(&hold_lock, flags);
 	if (prov_up)
 		vf_unreg_provider(&prov);
 	prov_up = false;
+	give_back();
+	vf_unreg_receiver(&recv);
 }

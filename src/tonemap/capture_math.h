@@ -20,6 +20,13 @@ static inline void rgb_of(int y, int u, int v, int *r, int *g, int *b)
 	*b = Y + (int)(((s64)Cb * 123299) >> 16);
 }
 
+/* The 12-bit tunnel's copy is stored in 8-byte words, last byte first: where
+ * byte p of a line is. */
+static inline unsigned int tun_at(unsigned int p)
+{
+	return (p & ~7u) | (7 - (p & 7));
+}
+
 /* max(R',G',B') -> PQ bin 0-127. */
 static inline unsigned int bin_of(int r, int g, int b)
 {

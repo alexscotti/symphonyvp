@@ -41,6 +41,16 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(e['curve'], 'spline')
         self.assertEqual(e['fixed_peak'], '0')
 
+    def test_engine_file_is_rewritten_only_when_it_changes(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        path = os.path.join(self.run, 'engine.conf')
+        ino = os.stat(path).st_ino
+        s.change(lambda d: d['processor'].update(osd_timeout=20))      # not the engine's
+        self.assertEqual(os.stat(path).st_ino, ino)
+        s.change(lambda d: d['profiles'][0].update(display_peak=300))
+        self.assertNotEqual(os.stat(path).st_ino, ino)
+        self.assertEqual(engine(self.run)['display_peak'], '300')
+
     def test_bad_file_falls_back_to_the_previous_good_copy(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         s.change(lambda d: d['profiles'][0].update(display_peak=300))

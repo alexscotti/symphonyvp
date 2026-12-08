@@ -589,9 +589,13 @@ class Store:
                  f"lookahead={self.lookahead_frames()}"]
         os.makedirs(self.run_dir, exist_ok=True)
         path = os.path.join(self.run_dir, 'engine.conf')
-        with open(path + '.tmp', 'w') as f:
-            f.write(f"# written by vpapi from profile {p['name']!r}\n" + '\n'.join(lines) + '\n')
-        os.replace(path + '.tmp', path)
+        text = f"# written by vpapi from profile {p['name']!r}\n" + '\n'.join(lines) + '\n'
+        # unchanged (a Menu Timeout or Screen change): not rewritten, as vpd
+        # rereads it on every write (a new look-ahead window, the 3D LUT)
+        if read_text(path) != text:
+            with open(path + '.tmp', 'w') as f:
+                f.write(text)
+            os.replace(path + '.tmp', path)
         self.write_kernel(p)
 
     def _write_param(self, path, want, what):

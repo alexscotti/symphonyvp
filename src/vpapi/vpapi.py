@@ -137,7 +137,8 @@ PROFILE_SCHEMA = [
     {'key': 'scene_cut', 'group': 'DYNAMICS', 'label': 'Scene Cut', 'type': 'choice',
      'choices': [['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']],
      'default': 'medium', 'when': {'mode': 'dynamic'},
-     'help': 'How readily a jump in scene brightness resets the smoothing.'},
+     'help': 'How readily a jump in scene brightness resets the smoothing. Off: never; the peak '
+             'is always smoothed.'},
     {'key': 'peak_limit', 'group': 'DYNAMICS', 'label': 'Source Peak Limit', 'type': 'choice',
      'choices': [['off', 'Off'], ['maxcll', 'MaxCLL'], ['mastering', 'Mastering peak']], 'default': 'off',
      'when': {'mode': 'dynamic'},

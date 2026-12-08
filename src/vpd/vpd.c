@@ -620,6 +620,20 @@ static struct {
 
 static int la_active;		/* the look-ahead is making the curves now */
 
+/* The records the module dropped because its reader was slow, since it loaded. */
+static uint32_t module_dropped(void)
+{
+	FILE *f = fopen("/sys/module/tonemap/parameters/dropped", "r");
+	unsigned int v = 0;
+
+	if (f) {
+		if (fscanf(f, "%u", &v) != 1)
+			v = 0;
+		fclose(f);
+	}
+	return v;
+}
+
 /* Live state for the API: JSON, written to a temporary file then renamed. */
 static void write_status(const char *path, const struct opts *o, const struct vp_tm_frame *f,
 			 const struct vp_tm_curve *c, double out_scale, double fps, double peak_pq,
@@ -1907,10 +1921,17 @@ int main(int argc, char **argv)
 	la_reset(&la);
 	FILE *rec = NULL;                     /* a recording in progress */
 	double rec_until = 0;
-	uint32_t house_every = 0, status_every = 0, s_n = 0, s_applied = 0, s_lost = 0, s_cuts = 0;
+	uint32_t house_every = 0, status_every = 0, s_n = 0, s_applied = 0, s_cuts = 0;
+	/* Frames shown and records lost. The module numbers every frame it
+	 * shows but sends no record for the few its black bar search measures
+	 * through another window (about 50 a minute): a gap in the numbers is
+	 * not a lost frame. Shown: how far the numbers moved. Lost: the records
+	 * the module dropped because this reader was slow (its `dropped`). */
+	uint32_t s_shown = 0, shown = 0, s_drop0 = module_dropped(), drop0 = s_drop0;
+	int have_last = 0;
 	struct timespec s_t0;
 	clock_gettime(CLOCK_MONOTONIC, &s_t0);
-	uint32_t last = 0, lost = 0, n = 0, applied = 0, cuts = 0;
+	uint32_t last = 0, n = 0, applied = 0, cuts = 0;
 	double peak_pq = 0, avg_pq = 0;
 	struct timespec t0;
 	clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -2025,10 +2046,13 @@ int main(int argc, char **argv)
 				: o.lookahead > 0 ? "set, but no frames measured at capture: reacting as before"
 				: "off");
 		}
-		if (n && f.frame - last > 1) {
-			lost += f.frame - last - 1;
-			s_lost += f.frame - last - 1;
+		{
+			uint32_t step = have_last && f.frame > last ? f.frame - last : 1;
+
+			s_shown += step;
+			shown += step;
 		}
+		have_last = 1;
 		last = f.frame;
 		n++;
 		s_n++;
@@ -2077,18 +2101,20 @@ int main(int argc, char **argv)
 		if (status && ++status_every >= 6) {
 			double sdt = (t.tv_sec - s_t0.tv_sec) + (t.tv_nsec - s_t0.tv_nsec) / 1e9;
 			status_every = 0;
+			uint32_t s_lost = module_dropped() - s_drop0;
 			/* look-ahead: the curve applied is the tagged one */
 			const struct sent_curve *sc = &sent[f.seq % LA_MAX];
 			if (ahead && sc->have && sc->seq == f.seq)
-				write_status(status, &o, &f, &sc->c, out_scale, sdt > 0 ? s_n / sdt : 0, peak_pq,
+				write_status(status, &o, &f, &sc->c, out_scale, sdt > 0 ? s_shown / sdt : 0, peak_pq,
 					     avg_pq, nits_to_pq(sc->peak_nits), sc->peak_nits, active, s_lost, s_cuts,
 					     s_n ? (double)s_applied / s_n : 0, sc->boost_ev, "lookahead");
 			else
-				write_status(status, &o, &f, &c, out_scale, sdt > 0 ? s_n / sdt : 0, peak_pq,
+				write_status(status, &o, &f, &c, out_scale, sdt > 0 ? s_shown / sdt : 0, peak_pq,
 					     avg_pq, s_peak, src_peak, active, s_lost, s_cuts,
 					     s_n ? (double)s_applied / s_n : 0, st.boost_ev, "reacting");
 			if (sdt >= 2) {
-				s_n = s_applied = s_lost = s_cuts = 0;
+				s_n = s_applied = s_cuts = s_shown = 0;
+				s_drop0 += s_lost;
 				s_t0 = t;
 			}
 		}
@@ -2096,9 +2122,10 @@ int main(int argc, char **argv)
 		if (dt >= o.log_s) {
 			printf("vpd: %.1f fps, frame peak %.0f nits, avg %.1f (above black), smoothed peak %.0f, "
 			       "source peak %.0f, scene cuts %u, curve applied %u/%u, lost %u\n",
-			       n / dt, pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak),
-			       src_peak, cuts, applied, n, lost);
-			n = applied = lost = cuts = 0;
+			       shown / dt, pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak),
+			       src_peak, cuts, applied, n, module_dropped() - drop0);
+			n = applied = cuts = shown = 0;
+			drop0 = module_dropped();
 			t0 = t;
 		}
 	}

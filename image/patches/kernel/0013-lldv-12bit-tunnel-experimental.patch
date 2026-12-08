@@ -26,22 +26,34 @@ this patch is for finding out. Known while it is on: the double-write copy
 Measured on the Cube 2026-12-08 (AM9, LLDV 2160p24 4:2:2, one paused frame):
 - vdin's probe reads the packed components: the 12-bit luma is there, its
   two lowest bits vary, and the 10-bit path's value is that value rounded.
-- core1a with register 0xe7 = 3 hands the unpacked picture on (0: black;
-  SWAP_CTRL0 bit 24 bypasses the unpack too). Luma is right and 12 bits of
-  it reach the HDR block: with the block made luma-only and a steep output
-  ramp, one slice of brightness shows 7 input codes on the 10-bit path and
-  31 through the tunnel, the 7 on every fourth of the 31.
-- vp_tun_core=2 tries the T7's TV core in core1a's place (its wrapper has a
-  4:2:2 input switch; parameters vp_tv_*). Not measured yet.
-- NOT SOLVED: chroma. The picture leaves core1a as 4:2:2 (Cb and Cr on
-  alternate pixels of one channel, which the video layer takes as both), so
-  the colours are wrong. No bit of SWAP_CTRL5 (5-13) or of register 0xe7
-  changes that. Something after the unpack has to split it.
+- core1a (vp_tun_core=1) with register 0xe7 = 3 hands the unpacked picture
+  on (0: black; SWAP_CTRL0 bit 24 bypasses the unpack too), luma right, but
+  as 4:2:2: Cb and Cr on alternate pixels of one channel, which the video
+  layer takes as both. No bit of SWAP_CTRL5 or of register 0xe7 splits it.
+- The TV core (vp_tun_core=2) unpacks AND splits the chroma: its output is
+  the 10-bit path's picture within 2 of 256 levels. Its unpack bit off gives
+  the packed picture, its enable off black; run mode, the 4:2:2 switch and
+  the depth field change nothing (its Dolby stages are not running).
+- 12 bits of luma reach the HDR block through either core: with the block
+  made luma-only and a steep output ramp, one slice of brightness shows 7
+  input codes on the 10-bit path and 31 through the tunnel, the 7 on every
+  fourth of the 31.
+- vdin's own descramble for its small path (VDIN_VSHRK_CTRL bit 28) is in
+  front of both paths and 10 bits wide: with the main path packed again
+  behind it (VDIN_SCB_CTRL0 bit 28, VDIN_DSC_TUNNEL_SEL 0x3d11) the picture
+  is right but back to 7 codes. Not used.
+- The small copy (the look-ahead's picture) is of the packed bits: one byte
+  the top of luma, one the chroma sample, one the low nibbles. A quarter of
+  the width averages Cb with Cr. The small path's shrink takes a ratio of 3
+  and one coefficient a pixel: a third of the width from the first and
+  third pixel of each three keeps luma and gives Cb and Cr on alternate
+  pixels. Done here for tunnelled input (the copy is then 1280 wide, three
+  bytes a pixel; tonemap.ko's capture reads it).
 
 diff -ru a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c
 --- a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c	2026-12-08 13:20:17
-+++ b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c	2026-12-08 14:08:02
-@@ -6510,3 +6510,230 @@
++++ b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c	2026-12-08 14:27:55
+@@ -6510,3 +6510,231 @@
  module_param(bypass_core1b_composer, uint, 0664);
  MODULE_PARM_DESC(bypass_core1b_composer, "\n bypass_core1b_composer\n");
  
@@ -58,7 +70,8 @@ diff -ru a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c b/c
 + * used and the module need not be loaded. The values are parameters so they
 + * can be tried on the box:
 + *   vp_tun_core    0: leave the cores alone (the packed bits reach the
-+ *                  screen); 1: core1a; 2: the TV core
++ *                  screen); 1: core1a; 2: the TV core (default: it also
++ *                  splits the chroma)
 + *   vp_tun_gen     write any new value to program the core again
 + * core1a (measured 2026-12-08: unpacks, 12 bits of luma reach the HDR block,
 + * but hands on 4:2:2 with Cb and Cr on alternate pixels):
@@ -82,7 +95,7 @@ diff -ru a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c b/c
 + * Called once a vsync from the video layer with vd1's frame and the size
 + * the core sees.
 + */
-+static uint vp_tun_core = 1;
++static uint vp_tun_core = 2;
 +module_param(vp_tun_core, uint, 0664);
 +MODULE_PARM_DESC(vp_tun_core, "\n vp tunnel: 0 no core, 1 core1a, 2 the TV core unpacks\n");
 +static uint vp_tun_swap5 = 0xb0b4001a;
@@ -321,7 +334,7 @@ diff -ru a/common_drivers/drivers/media/video_sink/video_func.c b/common_drivers
  		u32 frame_size_1 = 0, h_size, v_size;
 diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
 --- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-08 13:20:17
-+++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-08 14:08:02
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-08 14:27:28
 @@ -797,6 +797,8 @@
  	/*hw test:vdin de-tunnel to 422 12bit*/
  	//if (devp->dtdata->ipt444_to_422_12bit && vdin_cfg_444_to_422_wmif_en)
@@ -340,7 +353,51 @@ diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c b/common_driver
  		    devp->parm.info.fmt == TVIN_SIG_FMT_CVBS_SECAM)
  			wr_bits(offset, VDIN_MATRIX_CTRL, 0,
  				VDIN_MATRIX_EN_BIT, VDIN_MATRIX_EN_WID);
-@@ -5005,6 +5007,8 @@
+@@ -4658,6 +4660,13 @@
+ 
+ 	/*check legality, valid is 2,4,8,16,32,64*/
+ 	switch (hshrk_mode) {
++	case 3:	/* SymphonyVP: the tunnel's small copy (measured on T7) */
++		if (!vdin_vp_lldv_tunnel(devp)) {
++			pr_err("vdin.%d invalid h_shrink mode : %d\n", devp->index,
++			       hshrk_mode);
++			return;
++		}
++		break;
+ 	case 2:
+ 	case 4:
+ 	case 8:
+@@ -4683,6 +4692,14 @@
+ 	/*h shrink coef*/
+ 	for (i = HSK_COEF_0; i <= HSK_COEF_15; i++)
+ 		wr(offset, i, coef);
++	if (hshrk_mode == 3) {
++		/* SymphonyVP: of each three pixels the first and the third, half
++		 * each (a byte a pixel, 64 is one): both carry the same chroma
++		 * component, the next three the other
++		 */
++		for (i = HSK_COEF_0; i <= HSK_COEF_15; i++)
++			wr(offset, i, i == HSK_COEF_0 ? 0x00200020 : 0);
++	}
+ 
+ 	/*h shrink enable*/
+ 	wr_bits(offset, VDIN_VSHRK_CTRL, 1, VDIN_HSHRK_EN_BIT,
+@@ -4879,6 +4896,14 @@
+ 		devp->h_shrink_times = 1;
+ 		devp->v_shrink_times = 1;
+ 	}
++	/* SymphonyVP: the tunnel's chroma is Cb and Cr on alternate pixels of one
++	 * channel. A third of the width, each sample taken from pixels of one
++	 * kind (vdin_set_h_shrink), keeps them apart in the small copy, which a
++	 * half or a quarter (an average of both) does not.
++	 */
++	if (vdin_vp_lldv_tunnel(devp) && devp->h_shrink_times > 1 &&
++	    !(devp->h_active % 6))
++		devp->h_shrink_times = 3;
+ 	devp->h_shrink_out = devp->h_active / devp->h_shrink_times;
+ 	devp->v_shrink_out = devp->v_active / devp->v_shrink_times;
+ 
+@@ -5005,6 +5030,8 @@
  
  	if (devp->work_mode == VDIN_WORK_MD_V4L)
  		bit_dep = VDIN_COLOR_DEEPS_8BIT;
@@ -349,7 +406,7 @@ diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c b/common_driver
  	if (vp_vdin_12bit && bit_dep == VDIN_COLOR_DEEPS_10BIT &&
  	    devp->afbce_valid && IS_HDMI_SRC(devp->parm.port) &&
  	    devp->format_convert == VDIN_FORMAT_CONVERT_YUV_YUV422)
-@@ -5317,6 +5321,30 @@
+@@ -5317,6 +5344,30 @@
  bool vdin_vp_lldv(struct vdin_dev_s *devp)
  {
  	return vp_lldv && !K_FORCE_DV_ON && devp->dv.dv_flag && devp->dv.low_latency;

@@ -49,6 +49,12 @@ int main(void)
 		CHECK("rgb_red", abs((int)bin_of(r, g, b) - bin_real(81, 90, 240)) <= 1, "bin %u, real %d",
 		      bin_of(r, g, b), bin_real(81, 90, 240));
 	}
+	{	/* the tunnel's copy: 8-byte words, last byte first */
+		CHECK("tun_at word 0", tun_at(0) == 7 && tun_at(7) == 0 && tun_at(3) == 4, "%u %u %u", tun_at(0), tun_at(7), tun_at(3));
+		CHECK("tun_at word 1", tun_at(8) == 15 && tun_at(9) == 14 && tun_at(15) == 8, "%u %u %u", tun_at(8), tun_at(9), tun_at(15));
+		CHECK("tun_at line end", tun_at(3839) == 3832, "%u", tun_at(3839));
+	}
+
 	{
 		u32 y0, y1, x0, x1;
 		bar_rows(0, 0, 5000, 0, 3840, 2160, 960, 540, &y0, &y1, &x0, &x1);	/* bottom > frame */

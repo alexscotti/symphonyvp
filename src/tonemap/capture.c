@@ -32,9 +32,19 @@
  *       copy: 0 Y U Y V, 1 U Y V Y, 2 V Y U Y (default: measured on the Cube
  *       2026-12-05, the Oppo's blue menu: lanes 1 and 3 equal (luma), lane 2
  *       the higher chroma (Cb, blue)), 3 Y V Y U
+ *   /sys/module/tonemap/parameters/tun_cr_first   the 12-bit tunnel's copy
+ *       (below): 0 (default) even pixels carry Cb, 1 Cr
  *   /sys/module/tonemap/parameters/dw_lanes       the four byte lanes' means
  *       on the last frame (to check dw_order on a live picture: luma lanes
  *       vary with the picture, chroma lanes sit near 128 on grey)
+ *
+ * The 12-bit tunnel (kernel patch 0013, frames marked VIDTYPE_EXT_VP_TUNNEL):
+ * the frame is stored as the receiver packed it, 8-bit 4:4:4, and the copy is
+ * of those bytes, three a pixel in 8-byte words stored last byte first: the
+ * chroma sample's top 8 bits, luma's top 8 bits, the low nibbles (not used).
+ * vdin makes that copy a third of the width from pixels of one kind, so
+ * chroma is Cb and Cr on alternate pixels: a 4:2:2 picture again, read as
+ * pixel pairs (measured on the Cube 2026-12-08).
  */
 #include <linux/delay.h>
 #include <linux/dma-direction.h>
@@ -74,6 +84,12 @@ static const u8 lanes_of[4][4] = {
 	{ 1, 2, 3, 0 },		/* V Y U Y */
 	{ 0, 3, 2, 1 },		/* Y V Y U */
 };
+static uint tun_cr_first;
+module_param(tun_cr_first, uint, 0644);
+MODULE_PARM_DESC(tun_cr_first, "the 12-bit tunnel's copy: 0 even pixels carry Cb, 1 Cr");
+#ifndef VIDTYPE_EXT_VP_TUNNEL
+#define VIDTYPE_EXT_VP_TUNNEL 0x8000	/* kernel patch 0013 */
+#endif
 static char capture_state[96] = "idle";
 module_param_string(capture_state, capture_state, sizeof(capture_state), 0444);
 static char dw_lanes[64] = "";
@@ -84,6 +100,7 @@ static struct pend {
 	unsigned long phys;
 	u32 stride, w, h;		/* bytes a line, pixels, lines */
 	u32 seq;
+	bool tunnel;			/* three bytes a pixel, the 12-bit tunnel's */
 } pending[PENDING];
 static unsigned int p_head, p_count;
 static DEFINE_SPINLOCK(p_lock);
@@ -96,14 +113,17 @@ static u64 ns_total;
 void capture_frame(struct vframe_s *vf, u32 seq)
 {
 	const struct canvas_config_s *c = &vf->canvas0_config[0];
+	bool tunnel = (vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) && (vf->type & VIDTYPE_VIU_444);
 	unsigned long flags;
 
 	if (!READ_ONCE(capture_hist))
 		return;
-	/* the copy: one plane, 4:2:2, 2 bytes a pixel, linear */
+	/* the copy: one plane, linear; 4:2:2, 2 bytes a pixel, or the tunnel's 3
+	 * (whole 8-byte words a line, an even number of pixels) */
 	if (!(vf->type & VIDTYPE_COMPRESS) || vf->plane_num != 1 || !c->phy_addr ||
-	    c->block_mode || !vf->width || !vf->height || c->width < vf->width * 2 ||
-	    !(vf->type & VIDTYPE_VIU_422)) {
+	    c->block_mode || !vf->width || !vf->height ||
+	    (tunnel ? c->width < vf->width * 3 || (c->width & 7) || (vf->width & 1) :
+		      c->width < vf->width * 2 || !(vf->type & VIDTYPE_VIU_422))) {
 		n_skip++;
 		return;
 	}
@@ -116,6 +136,7 @@ void capture_frame(struct vframe_s *vf, u32 seq)
 		p->w = vf->width;
 		p->h = vf->height;
 		p->seq = seq;
+		p->tunnel = tunnel;
 		p_count++;
 	} else {
 		n_skip++;
@@ -134,6 +155,7 @@ static void measure(const struct pend *p)
 	bool luma = READ_ONCE(capture_luma);
 	const u8 *ln = lanes_of[min_t(uint, READ_ONCE(dw_order), 3)];
 	int yi = ln[0], ui = ln[1], y2 = ln[2], vi = ln[3];
+	bool cr_first = READ_ONCE(tun_cr_first);
 
 	if (!pfn_valid(PHYS_PFN(p->phys))) {
 		n_skip++;
@@ -159,8 +181,18 @@ static void measure(const struct pend *p)
 
 		for (x = x0; x + 1 < x1; x += 2 * step) {	/* a pixel pair: Y0 Y1 with one Cb Cr */
 			const u8 *m = row + x * 2;
+			u8 tun[4];
 			int cr, cg, cb;
 
+			if (p->tunnel) {	/* the pair as Y0 Cb Y1 Cr */
+				u8 c0 = row[tun_at(x * 3)], c1 = row[tun_at(x * 3 + 3)];
+
+				tun[0] = row[tun_at(x * 3 + 1)];
+				tun[1] = cr_first ? c1 : c0;
+				tun[2] = row[tun_at(x * 3 + 4)];
+				tun[3] = cr_first ? c0 : c1;
+				m = tun; yi = 0; ui = 1; y2 = 2; vi = 3;
+			}
 			rgb_of(m[yi], m[ui], m[vi], &cr, &cg, &cb);
 			r->hist[bin_of(cr, cg, cb)]++;
 			if (luma_row && !((x - x0) & 2))

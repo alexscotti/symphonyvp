@@ -296,6 +296,9 @@ remote is paired the menu's first page has **Pair remote** (it is always
 under Setup); press OK, then hold the
 remote's Home button for 10 seconds (or **Setup > Remote > Find remote** on
 the web page; step by step in [Installing](install.md)).
+After the Cube starts, the first key press on a paired remote only connects
+it (the remote sends that key before the Cube has set it up); from the next
+press on, keys work.
 
 ## On-screen messages
 

@@ -541,5 +541,56 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(b[3] - b[1], 2 * (a[3] - a[1]))
 
 
+@unittest.skipIf(vposd is None, 'Pillow not installed')
+class KeyDeviceScanTest(unittest.TestCase):
+    """A Bluetooth remote's device appears only once its first connection after boot is set
+    up; the next press must reach the menu, not wait out the 2 s rescan (lost a press)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.devices = {}
+        self.orig = (vposd.input_devices, vposd.Keys.DEV_DIR)
+        vposd.input_devices = lambda: dict(self.devices)
+        vposd.Keys.DEV_DIR = self.dir
+
+    def tearDown(self):
+        vposd.input_devices, vposd.Keys.DEV_DIR = self.orig
+
+    def add(self, name):
+        path = os.path.join(self.dir, name)
+        open(path, 'w').close()
+        self.devices[path] = name
+        st = os.stat(self.dir)                       # make the mtime step even on coarse clocks
+        os.utime(self.dir, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        return path
+
+    def test_new_device_opened_without_waiting(self):
+        k = vposd.Keys()
+        ir = self.add('event7')
+        k.scan()
+        self.assertIn(ir, k.fds)
+        bt = self.add('event8')
+        k.scan()                                      # well inside 2 s of the last scan
+        self.assertIn(bt, k.fds)
+
+    def test_unchanged_dir_is_not_rescanned(self):
+        k = vposd.Keys()
+        k.scan()
+        self.devices['/nonexistent/event9'] = 'ghost'  # listed but dir unchanged
+        calls = []
+        vposd.input_devices = lambda: calls.append(1) or dict(self.devices)
+        k.scan()
+        self.assertEqual(calls, [])
+
+    def test_unopenable_device_is_retried(self):
+        k = vposd.Keys()
+        self.devices[os.path.join(self.dir, 'event9')] = 'late'   # listed, node not there yet
+        k.scan()
+        self.assertEqual(k.fds, {})
+        open(os.path.join(self.dir, 'event9'), 'w').close()
+        k.scan()
+        self.assertEqual(list(k.names.values()), ['late'])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)

@@ -98,17 +98,29 @@ def input_devices():
 class Keys:
     """Key presses from every remote device, opened as they appear."""
 
+    DEV_DIR = '/dev/input'
+
     def __init__(self):
         self.fds = {}            # path -> fd
         self.names = {}          # path -> device name
         self.scanned = 0.0
+        self.dev_mtime = None    # /dev/input's mtime at the last scan
         self.menu_by_ir = False  # the last Menu press came by infrared
 
+    def _dev_mtime(self):
+        try:
+            return os.stat(self.DEV_DIR).st_mtime_ns
+        except OSError:
+            return None
+
     def scan(self):
-        now = time.monotonic()
-        if now - self.scanned < 2:
+        """Open new key devices. Rescans at once when /dev/input changes: a Bluetooth
+        remote's device appears only when its first connection after boot is set up, and
+        the press after that one must not be lost to a 2 s wait. Every 2 s regardless."""
+        now, mtime = time.monotonic(), self._dev_mtime()
+        if now - self.scanned < 2 and mtime == self.dev_mtime:
             return
-        self.scanned = now
+        self.scanned, self.dev_mtime = now, mtime
         for path, name in input_devices().items():
             if path not in self.fds:
                 try:
@@ -116,7 +128,7 @@ class Keys:
                     self.names[path] = name
                     print(f'vposd: keys from {path} ({name})', flush=True)
                 except OSError:
-                    pass
+                    self.dev_mtime = None    # not openable yet: look again next time
 
     def read(self, timeout):
         """Key codes pressed (and auto-repeated) within `timeout` seconds."""

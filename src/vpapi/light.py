@@ -51,7 +51,7 @@ def need(frame, headroom):
     """What a frame needs: its `level` when the level comes from a lower
     percentile than the peak (vpd's `olev`: the pixels above it are compressed,
     not given light), else its brightest output."""
-    return min(1.0, frame.get('level', frame['omax']) * headroom)
+    return min(1.0, (frame['level'] if 'level' in frame else frame['omax']) * headroom)
 
 
 def oracle(frames, floor, headroom=1.05, steps=None):
@@ -113,7 +113,8 @@ def stats(frames, levels):
     if not frames:
         return {}
     dts = [frames[i + 1]['t'] - frames[i]['t'] for i in range(len(frames) - 1)]
-    typical = sorted(d for d in dts if 0 < d < 1)[len(dts) // 2] if any(0 < d < 1 for d in dts) else 1 / 24
+    good = sorted(d for d in dts if 0 < d < 1)
+    typical = good[len(good) // 2] if good else 1 / 24
     dts = [d if 0 < d < 1 else typical for d in dts] + [typical]   # a gap or a next recording: one frame
     total = sum(dts)
     rises = falls = mid = 0

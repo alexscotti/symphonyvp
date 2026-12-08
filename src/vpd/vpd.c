@@ -1715,8 +1715,12 @@ int main(int argc, char **argv)
 		return dump_lut3d(&o);
 	/* set_opt checked every value; the curve name is known to libplacebo. */
 	const struct pl_tone_map_function *fn = pl_find_tone_map_function(o.curve);
-	signal(SIGTERM, on_signal);
-	signal(SIGINT, on_signal);
+	/* sigaction without SA_RESTART: a read() waiting for a frame returns
+	 * EINTR (glibc's signal() restarts it, so with no frames vpd never stopped) */
+	struct sigaction sa = { .sa_handler = on_signal };
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGINT, &sa, NULL);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 
 	light_configure(&o);
@@ -1942,7 +1946,7 @@ int main(int argc, char **argv)
 	snprintf(o.gamut, sizeof(o.gamut), "bt2020");		/* no 3D LUT without us */
 	send_lut3d(fd, &o);
 	close(fd);
-	set_oe("2.2", 1, o.display_peak, o.display_black);	/* the kernel's own curve again */
+	set_oe("2.2", 1, o.display_peak, 0);	/* the kernel's own curve again (build_oe: black 0) */
 	printf("vpd: stopped (tonemap.ko returns to its fixed curve)\n");
 	return 0;
 usage:

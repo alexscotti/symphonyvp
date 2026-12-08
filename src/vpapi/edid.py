@@ -75,13 +75,25 @@ def fix_checksum(blk):
     blk[127] = (-sum(blk[:127])) & 0xff
 
 
+def block_count(data):
+    """The blocks an EDID has: the base block's count, or the HDMI Forum EEODB's
+    (the first data block of block 1: it overrides the count, HDMI 2.1) when
+    the bytes are there."""
+    n = data[126] + 1
+    e = data[BLOCK:2 * BLOCK]
+    if n == 2 and len(e) == BLOCK and e[0] == 0x02 and e[1] >= 3 and e[4] == 0xE2 and e[5] == 0x78 \
+            and len(data) >= (e[6] + 1) * BLOCK:
+        n = max(n, e[6] + 1)
+    return n
+
+
 def validate(data):
     """Raise EdidError unless data is a whole, checksummed EDID of 1-4 blocks."""
     if len(data) < BLOCK or len(data) % BLOCK:
         raise EdidError(f'an EDID is 128-byte blocks; this is {len(data)} bytes')
     if data[:8] != bytes([0, 255, 255, 255, 255, 255, 255, 0]):
         raise EdidError('no EDID header')
-    n = data[126] + 1
+    n = block_count(data)
     if n > MAX_BLOCKS:
         raise EdidError(f'{n} blocks; the input takes at most {MAX_BLOCKS}')
     if len(data) < n * BLOCK:
@@ -200,7 +212,7 @@ def summary(data):
         if i:
             add(i['w'], i['h'], round(i['hz'], 2), i['interlaced'])
     hdr, dv, hdr10p, bt2020, ycc, max_tmds, frl = [], False, False, False, [], None, 0
-    for i in range(1, data[126] + 1):
+    for i in range(1, len(data) // BLOCK):
         blk = data[i * BLOCK:(i + 1) * BLOCK]
         if blk[0] != 0x02:
             continue
@@ -238,7 +250,7 @@ def summary(data):
     if dv: hdr.append('Dolby Vision')
     if hdr10p: hdr.append('HDR10+')
     order = lambda k: (-int(k.split('x')[1][:-1]), -int(k.split('x')[0]), k)
-    return {'valid': True, 'manufacturer': mfr, 'name': name, 'blocks': data[126] + 1,
+    return {'valid': True, 'manufacturer': mfr, 'name': name, 'blocks': len(data) // BLOCK,
             'modes': [{'mode': k, 'rates': sorted(modes[k])} for k in sorted(modes, key=order)],
             'hdr': hdr or ['SDR'], 'bt2020': bt2020, 'ycbcr': sorted(set(ycc)),
             'max_tmds_mhz': max_tmds, 'frl': frl}

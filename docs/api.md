@@ -202,7 +202,10 @@ INPUT, the input EDID, `edid_mode`:
   video mapped to that target (both layers, 12-bit); the kernel (`vp_lldv`)
   takes it as PQ / BT.2020 and the curve tone maps it. While the input is
   LLDV the engine never takes the measured peak above the target (5 % to
-  spare), and in Static mode the target is the source peak. `/api/status`
+  spare), and in Static mode the target is the source peak. The target is
+  the one in the EDID the input presents (Add LLDV's, a Custom EDID's own
+  Dolby Vision block, or a followed display's); with no Dolby Vision v2 block
+  there is none. `/api/status`
   reports `input.lldv`, `input.lldv_target_nits` and
   `input.lldv_target_trusted`: false when the picture kept reading more than
   a quarter above the target, which means the player maps to another EDID (a

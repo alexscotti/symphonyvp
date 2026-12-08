@@ -108,6 +108,18 @@ class LookaheadTest(unittest.TestCase):
             sp = [got[i]['sp'] for i in range(20, 40)]
             self.assertLess(max(sp) - min(sp), 0.25 * (max(pk) - min(pk)), f'lookahead {la}: {sp}')
 
+    def test_fall_outlasts_the_window(self):
+        # a highlight (bin 115) in frames 20-29, then the scene's own peak (bin 74): with Smoothing 80 the
+        # fall lasts longer than the 64 frames kept behind; it must not step down when it reaches them
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, b74=3000, **({'b115': 3000} if 20 <= i < 30 else {}))}
+                  for i in range(160)]
+        got = self.replay(10, frames, smoothing=80)
+        sp = [got[i]['sp'] for i in range(160)]
+        steps = [(i, sp[i - 1], sp[i]) for i in range(31, 160) if sp[i] < sp[i - 1] * 0.95]
+        self.assertEqual(steps, [], 'no step down')
+        self.assertGreater(sp[100], sp[130])
+        self.assertGreater(sp[130], 213)
+
     def test_source_peak_limit(self):
         frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b100=3000), 'cll': 600, 'mmax': 1000}
                   for i in range(30)]

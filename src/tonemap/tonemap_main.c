@@ -245,10 +245,19 @@ module_param(clip_restores, uint, 0444);
 /* ---- the measurement window (window.h) ------------------------------------ */
 #define VPP_PREBLEND_H_SIZE 0x1d20	/* get_hist's frame for VD1: width 12:0, height 28:16 */
 
-/* The frame the VD1 histogram is counted on now, as get_hist reads it. */
+static bool frame_check = true;
+module_param(frame_check, bool, 0644);
+MODULE_PARM_DESC(frame_check, "read the frame's size each frame (a changed one is learned again); 0: never");
+
+/* The frame the VD1 histogram is counted on now, as get_hist reads it
+ * (false: not known, or frame_check off). */
 static bool vp_frame_size(u32 *w, u32 *h)
 {
-	u32 s = aml_read_vcbus(VPP_PREBLEND_H_SIZE);
+	u32 s;
+
+	if (!READ_ONCE(frame_check))
+		return false;
+	s = aml_read_vcbus(VPP_PREBLEND_H_SIZE);
 
 	*w = s & 0x1fff;
 	*h = (s >> 16) & 0x1fff;

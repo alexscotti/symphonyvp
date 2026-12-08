@@ -25,17 +25,18 @@ class TonemapLogicTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        exe = os.path.join(cls.tmp.name, 't')
-        subprocess.run([cc(), '-O2', '-fwrapv', '-std=gnu11',  # the kernel's -fno-strict-overflow
-                        '-Wall', '-Werror', '-Wno-unused-function',
-                        '-I', os.path.join(HERE, 'tonemap_host'), '-I', SRC,
-                        os.path.join(HERE, 'tonemap_logic_test.c'), '-o', exe, '-lm'], check=True)
-        r = subprocess.run([exe], capture_output=True, text=True, timeout=300)
         cls.results = {}
-        for line in r.stdout.splitlines():
-            word, _, rest = line.partition(' ')
-            name, _, why = rest.partition(': ')
-            cls.results[name] = (word, why)
+        for src in ('tonemap_logic_test.c', 'tonemap_window_test.c'):
+            exe = os.path.join(cls.tmp.name, src[:-2])
+            subprocess.run([cc(), '-O2', '-fwrapv', '-std=gnu11',  # the kernel's -fno-strict-overflow
+                            '-Wall', '-Werror', '-Wno-unused-function', '-Wno-unused-variable',
+                            '-I', os.path.join(HERE, 'tonemap_host'), '-I', SRC,
+                            os.path.join(HERE, src), '-o', exe, '-lm'], check=True)
+            r = subprocess.run([exe], capture_output=True, text=True, timeout=300)
+            for line in r.stdout.splitlines():
+                word, _, rest = line.partition(' ')
+                name, _, why = rest.partition(': ')
+                cls.results[name] = (word, why)
 
     @classmethod
     def tearDownClass(cls):
@@ -53,6 +54,13 @@ class TonemapLogicTest(unittest.TestCase):
 
     def test_bars_scaled_to_the_copy(self):
         for n in ('bars_never_wrap', 'bars_scaled', 'bars_absurd_whole', 'bars_unknown_frame'):
+            with self.subTest(n):
+                self.check(n)
+
+
+    def test_window(self):
+        for n in ('frame_grows', 'bars_found', 'probe_then_shrink', 'flip_bars', 'mode0_no_bars',
+                  'mode1_bars_again', 'mode3_no_bars', 'manual_then_bars'):
             with self.subTest(n):
                 self.check(n)
 

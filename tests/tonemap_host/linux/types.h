@@ -18,5 +18,6 @@ typedef int64_t s64, __s64;
 #define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
 #define max_t(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
 #define clamp(v, lo, hi) min(max(v, lo), hi)
+#define fls vp_host_fls		/* the C library of some hosts has its own */
 static inline int fls(unsigned int x) { return x ? 32 - __builtin_clz(x) : 0; }
 #endif

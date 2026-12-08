@@ -195,14 +195,26 @@ static void probe_result(bool black)
 /* Why the last frame was or was not published (window_state, window_why):
  * read-only diagnostics, measured 2026-12-06 when publishing stopped after
  * an SDR clip. */
-enum { W_WHOLE, W_MANUAL, W_NEW_CROP, W_NOT_FRESH, W_LEARN_NOT_WHOLE, W_LEARNED, W_FRAME_GREW,
+enum { W_WHOLE, W_MANUAL, W_NEW_CROP, W_NOT_FRESH, W_LEARN_NOT_WHOLE, W_LEARNED, W_FRAME_CHANGED,
        W_PROBE_WAIT, W_PROBE_DONE, W_NOT_WANTED, W_RELEARN, W_PUBLISHED, W_N };
 #define RELEARN_AFTER 48		/* frames the hardware counts another window: ~2 s at 24 Hz */
 static const char *const w_names[W_N] = { "whole", "manual", "new_crop", "not_fresh", "learn_not_whole",
-	"learned", "frame_grew", "probe_wait", "probe_done", "not_wanted", "relearn", "published" };
+	"learned", "frame_changed", "probe_wait", "probe_done", "not_wanted", "relearn", "published" };
 static unsigned long w_count[W_N];
 static char window_state[200] = "";
 
+
+/* The bars in frame pixels, top bottom left right as shown: with flip the
+ * searched edge (lb.top) is the bottom one. */
+static void bars_frame(u32 *t, u32 *b, u32 *l, u32 *r)
+{
+	u32 near = READ_ONCE(lb.top), far = READ_ONCE(lb.bottom_ok) ? near : 0;
+
+	*t = (flip ? far : near) + crop_t;
+	*b = (flip ? near : far) + crop_b;
+	*l = READ_ONCE(lb.left) + crop_l;
+	*r = (READ_ONCE(lb.right_ok) ? READ_ONCE(lb.left) : 0) + crop_r;
+}
 
 static bool measure_window_do(const int *hist, u32 pixels, u32 *cur, u32 *want, int *why)
 {
@@ -221,6 +233,7 @@ static bool measure_window_do(const int *hist, u32 pixels, u32 *cur, u32 *want, 
 	if (m == 3) {
 		unsigned int hs, he, vs, ve;
 
+		lb.w = 0;			/* no bars: learned again on the way back */
 		if (sscanf(window, "%u %u %u %u", &hs, &he, &vs, &ve) == 4 && hs <= he && vs <= ve) {
 			vp_hdr_hist_window_set(1, hs, he, vs, ve);
 			scnprintf(picture, sizeof(picture), "%u %u %u %u", cur[0], cur[1], cur[2], cur[3]);
@@ -250,9 +263,12 @@ static bool measure_window_do(const int *hist, u32 pixels, u32 *cur, u32 *want, 
 		return false;			/* the window is changing */
 	}
 	if (lb.w == 0) {			/* learn the frame from a whole-frame count */
+		u32 fw, fh;
+
 		vp_hdr_hist_window_set(0, 0, 0, 0, 0);
-		if (cur[0] != 0 || cur[2] != 0) {
-			*why = W_LEARN_NOT_WHOLE;
+		if (cur[0] != 0 || cur[2] != 0 ||
+		    (vp_frame_size(&fw, &fh) && (cur[1] + 1 != fw || cur[3] + 1 != fh))) {
+			*why = W_LEARN_NOT_WHOLE;	/* an earlier window still counted */
 			return false;
 		}
 		lb.w = cur[1] + 1;		/* the part shown (the crop is already off) */
@@ -263,16 +279,37 @@ static bool measure_window_do(const int *hist, u32 pixels, u32 *cur, u32 *want, 
 		*why = W_LEARNED;
 		return true;
 	}
-	if (cur[1] >= lb.w || cur[3] >= lb.h) {	/* the frame grew: a new signal */
-		lb.w = 0;
-		*why = W_FRAME_GREW;
-		return false;
+	{
+		/* The frame changed size (a new signal, another output mode): the
+		 * hardware clamps a request only down, so a frame that grew would
+		 * keep counting the old part of it for ever. */
+		u32 fw, fh;
+
+		if (vp_frame_size(&fw, &fh) && (fw != lb.w || fh != lb.h)) {
+			lb.w = 0;
+			lb.probe = P_NONE;
+			lb.mismatch = 0;
+			vp_hdr_hist_window_set(0, 0, 0, 0, 0);
+			*why = W_FRAME_CHANGED;
+			return false;
+		}
 	}
 	if (lb.probe != P_NONE) {
 		if (memcmp(cur, lb.pw, 4 * sizeof(u32))) {
+			/* a probe the hardware never counts (the frame shrank under
+			 * it): learn again rather than wait for it for ever */
+			if (++lb.mismatch >= RELEARN_AFTER) {
+				lb.mismatch = 0;
+				lb.w = 0;
+				lb.probe = P_NONE;
+				vp_hdr_hist_window_set(0, 0, 0, 0, 0);
+				*why = W_RELEARN;
+				return false;
+			}
 			*why = W_PROBE_WAIT;
 			return false;		/* not counted with the probe yet */
 		}
+		lb.mismatch = 0;
 		probe_result(band_black(hist, pixels));
 		picture_window(want);
 		vp_hdr_hist_window_set(1, want[0], want[1], want[2], want[3]);
@@ -301,11 +338,10 @@ static bool measure_window_do(const int *hist, u32 pixels, u32 *cur, u32 *want, 
 	scnprintf(picture, sizeof(picture), "%u %u %u %u", cur[0] + crop_l, cur[1] + crop_l,
 		  cur[2] + crop_t, cur[3] + crop_t);
 	{
-		u32 near = lb.top, far = lb.bottom_ok ? lb.top : 0;	/* searched edge, other edge */
+		u32 t, b, l, r;
 
-		scnprintf(bars, sizeof(bars), "%u %u %u %u", (flip ? far : near) + crop_t,
-			  (flip ? near : far) + crop_b, lb.left + crop_l,
-			  (lb.right_ok ? lb.left : 0) + crop_r);
+		bars_frame(&t, &b, &l, &r);
+		scnprintf(bars, sizeof(bars), "%u %u %u %u", t, b, l, r);
 	}
 	if (lb.searching != P_NONE)
 		scnprintf(bars_state, sizeof(bars_state), "searching %ux%u", lb.fw, lb.fh);
@@ -344,10 +380,11 @@ static bool measure_window(const int *hist, u32 pixels)
 /* capture.c: the bars found on the shown frames, in frame pixels. */
 void tm_bars(u32 *t, u32 *l, u32 *b, u32 *r, u32 *fw, u32 *fh)
 {
-	*t = READ_ONCE(lb.top) + crop_t;
-	*b = (READ_ONCE(lb.bottom_ok) ? READ_ONCE(lb.top) : 0) + crop_b;
-	*l = READ_ONCE(lb.left) + crop_l;
-	*r = (READ_ONCE(lb.right_ok) ? READ_ONCE(lb.left) : 0) + crop_r;
+	if (!READ_ONCE(lb.w)) {		/* no bars known now (whole frame, manual, learning) */
+		*t = *l = *b = *r = *fw = *fh = 0;
+		return;
+	}
+	bars_frame(t, b, l, r);
 	*fw = READ_ONCE(lb.fw);
 	*fh = READ_ONCE(lb.fh);
 }

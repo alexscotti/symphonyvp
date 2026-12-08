@@ -19,6 +19,9 @@ Type=oneshot
 RemainAfterExit=yes
 Environment=LD_LIBRARY_PATH=/vendor/lib:/system/lib
 ExecStart=-/vendor/bin/tee_hdcp -o /tmp/hdcp_rx22_firmware.le
+# It takes about 40 ms (measured 2026-12-08); one that hangs must not keep
+# the input from starting (on timeout the unit fails and the input starts).
+TimeoutStartSec=30
 
 [Install]
 WantedBy=multi-user.target

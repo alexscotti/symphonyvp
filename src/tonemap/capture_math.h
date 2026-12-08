@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* capture_math.h - capture.c's pure arithmetic: a 4:2:2 pixel to R'G'B', its
+ * PQ bins, and the bars scaled to the copy. No kernel calls: the host test
+ * (tests/test_tonemap_logic.py) compiles it with shims for the kernel's
+ * types and min/max/clamp/fls. */
+#ifndef VP_CAPTURE_MATH_H
+#define VP_CAPTURE_MATH_H
+#include "pq_tables.h"
+#include "tonemap_uapi.h"
+
+/* BT.2020 limited range, 8 bits, to R'G'B' in 1/65536 (PQ signal). */
+static inline void rgb_of(int y, int u, int v, int *r, int *g, int *b)
+{
+	int Y = (y - 16) * 299, Cb = (u - 128) * 293, Cr = (v - 128) * 293;
+
+	/* Cr * 96639 and Cb * 123299 pass 2^31 from |v - 128| >= 76 and
+	 * |u - 128| >= 60 (legal chroma reaches 112): 64 bits */
+	*r = Y + (int)(((s64)Cr * 96639) >> 16);
+	*g = Y - ((Cb * 10784) >> 16) - ((Cr * 37444) >> 16);
+	*b = Y + (int)(((s64)Cb * 123299) >> 16);
+}
+
+/* max(R',G',B') -> PQ bin 0-127. */
+static inline unsigned int bin_of(int r, int g, int b)
+{
+	return clamp(max(r, max(g, b)), 0, 65535) >> 9;
+}
+
+/* The PQ bin of the pixel's luminance (BT.2020: 0.2627 R + 0.6780 G +
+ * 0.0593 B, here in 1/65536). The bin is looked up by the light's bit length
+ * and its next 4 bits, then stepped to the exact one. */
+static inline unsigned int lbin_of(int r, int g, int b)
+{
+	u32 light = (u32)(((u64)pq_lin[clamp(r, 0, 65535) >> 8] * 17216 + (u64)pq_lin[clamp(g, 0, 65535) >> 8] * 44433 +
+			   (u64)pq_lin[clamp(b, 0, 65535) >> 8] * 3887) >> 16);
+	unsigned int e, bin;
+
+	if (!light)
+		return 0;
+	e = fls(light);
+	bin = pq_cell_bin[e * 16 + ((e >= 5 ? light >> (e - 5) : light << (5 - e)) & 15)];
+	while (bin < VP_TM_BINS - 1 && pq_bin_floor[bin + 1] <= light)
+		bin++;
+	return bin;
+}
+
+/* The rows and columns of the copy (w x h) to measure: inside the bars
+ * found on the shown frames (in frame pixels, fw x fh), scaled to the copy;
+ * the whole copy when that leaves too little or the frame is not known.
+ * Always 0 <= y0 <= y1 <= h and 0 <= x0 <= x1 <= w (a crop larger than the
+ * frame must not wrap). */
+static inline void bar_rows(u32 t, u32 l, u32 bot, u32 rt, u32 fw, u32 fh, u32 w, u32 h,
+			    u32 *y0, u32 *y1, u32 *x0, u32 *x1)
+{
+	*y0 = fh ? min_t(u32, (u64)t * h / fh, h) : 0;
+	*y1 = fh ? h - min_t(u32, (u64)bot * h / fh, h) : h;
+	*x0 = fw ? min_t(u32, (u64)l * w / fw, w) & ~1u : 0;
+	*x1 = fw ? (w - min_t(u32, (u64)rt * w / fw, w)) & ~1u : w;
+	if (*y1 <= *y0 + 8 || *x1 <= *x0 + 8) {
+		*y0 = 0; *y1 = h; *x0 = 0; *x1 = w;
+	}
+}
+
+#endif

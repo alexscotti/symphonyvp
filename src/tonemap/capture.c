@@ -52,7 +52,7 @@
 
 #include "tonemap_uapi.h"
 #include "hold.h"
-#include "pq_tables.h"
+#include "capture_math.h"
 
 static uint capture_step = 2;
 module_param(capture_step, uint, 0644);
@@ -124,40 +124,6 @@ void capture_frame(struct vframe_s *vf, u32 seq)
 	wake_up(&p_wait);
 }
 
-/* BT.2020 limited range, 8 bits, to R'G'B' in 1/65536 (PQ signal). */
-static inline void rgb_of(int y, int u, int v, int *r, int *g, int *b)
-{
-	int Y = (y - 16) * 299, Cb = (u - 128) * 293, Cr = (v - 128) * 293;
-
-	*r = Y + ((Cr * 96639) >> 16);
-	*g = Y - ((Cb * 10784) >> 16) - ((Cr * 37444) >> 16);
-	*b = Y + ((Cb * 123299) >> 16);
-}
-
-/* max(R',G',B') -> PQ bin 0-127. */
-static inline unsigned int bin_of(int r, int g, int b)
-{
-	return clamp(max(r, max(g, b)), 0, 65535) >> 9;
-}
-
-/* The PQ bin of the pixel's luminance (BT.2020: 0.2627 R + 0.6780 G +
- * 0.0593 B, here in 1/65536). The bin is looked up by the light's bit length
- * and its next 4 bits, then stepped to the exact one. */
-static inline unsigned int lbin_of(int r, int g, int b)
-{
-	u32 light = (u32)(((u64)pq_lin[clamp(r, 0, 65535) >> 8] * 17216 + (u64)pq_lin[clamp(g, 0, 65535) >> 8] * 44433 +
-			   (u64)pq_lin[clamp(b, 0, 65535) >> 8] * 3887) >> 16);
-	unsigned int e, bin;
-
-	if (!light)
-		return 0;
-	e = fls(light);
-	bin = pq_cell_bin[e * 16 + ((e >= 5 ? light >> (e - 5) : light << (5 - e)) & 15)];
-	while (bin < VP_TM_BINS - 1 && pq_bin_floor[bin + 1] <= light)
-		bin++;
-	return bin;
-}
-
 static void measure(const struct pend *p)
 {
 	struct vp_tm_frame *r;
@@ -186,13 +152,7 @@ static void measure(const struct pend *p)
 
 	/* the bars found on the shown frames, scaled to the copy */
 	tm_bars(&t, &l, &bot, &rt, &fw, &fh);
-	y0 = fh ? t * p->h / fh : 0;
-	y1 = fh ? p->h - bot * p->h / fh : p->h;
-	x0 = fw ? (l * p->w / fw) & ~1u : 0;
-	x1 = fw ? (p->w - rt * p->w / fw) & ~1u : p->w;
-	if (y1 <= y0 + 8 || x1 <= x0 + 8) {
-		y0 = 0; y1 = p->h; x0 = 0; x1 = p->w;
-	}
+	bar_rows(t, l, bot, rt, fw, fh, p->w, p->h, &y0, &y1, &x0, &x1);
 	for (y = y0; y < y1; y += step) {
 		const u8 *row = base + (size_t)y * p->stride;
 		bool luma_row = luma && !((y - y0) & 1);

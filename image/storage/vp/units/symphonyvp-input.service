@@ -2,8 +2,9 @@
 Description=SymphonyVP HDMI input -> video layer (vpin)
 # The processor owns the display. Kodi is masked by the image
 # (/storage/.config/system.d/kodi.service -> /dev/null; delete it to undo).
-# After vpd: vpd sets the SDR output curve, which the kernel loads when
-# capture starts.
+# After vpd (not needed for the output curve: vpd moves vp_oe_seq after
+# writing it, and the kernel loads it at the next frame, whichever starts
+# first).
 After=systemd-modules-load.service symphonyvp-vpd.service
 
 [Service]

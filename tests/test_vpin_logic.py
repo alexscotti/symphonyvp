@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""vpin's pure decisions on the host: tests/vpin_logic_test.c compiled with the
+host's cc against src/vpin/logic.h. Skipped without a C compiler. (The rest of
+vpin talks to the box's devices and is checked on the box.)
+
+  python3 tests/test_vpin_logic.py
+"""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(HERE, '..', 'src', 'vpin')
+
+
+def cc():
+    return shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
+
+
+@unittest.skipUnless(cc(), 'needs a C compiler')
+class VpinLogicTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, 't')
+            subprocess.run([cc(), '-O2', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I', SRC,
+                            os.path.join(HERE, 'vpin_logic_test.c'), '-o', exe], check=True)
+            out = subprocess.run([exe], capture_output=True, text=True, timeout=60).stdout
+        cls.results = {}
+        for line in out.splitlines():
+            word, _, rest = line.partition(' ')
+            name, _, why = rest.partition(': ')
+            cls.results[name] = (word, why)
+
+    def check(self, *names):
+        for n in names:
+            with self.subTest(n):
+                self.assertIn(n, self.results, 'the check did not run')
+                self.assertEqual(self.results[n][0], 'ok', self.results[n][1])
+
+    def test_rates(self):
+        self.check('rate_class', 'rate_watch_three', 'rate_watch_steady', 'rate_watch_unknown_start', 'rate_watch_lines')
+
+    def test_frame_packing_layout(self):
+        self.check('fp_layout')
+
+    def test_colour_depth(self):
+        self.check('tx_attr_depths', 'tx_attr_automatic')
+
+    def test_menu_cleared_inside_the_buffer(self):
+        self.check('osd_clear_clipped')
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=1)

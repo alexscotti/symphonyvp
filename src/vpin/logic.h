@@ -1,0 +1,108 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* logic.h - vpin's pure decisions, with no system calls: included by vpin.c
+ * and compiled on the host by tests/test_vpin_logic.py. */
+#ifndef VPIN_LOGIC_H
+#define VPIN_LOGIC_H
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* A rate in 1/100 Hz to the output's class: 24/25/30/50/60 and whether it is
+ * the /1.001 one (23.976, 29.97, 59.94). The one split match_output,
+ * display_has_fp and the rate watch share. */
+static inline int rate_class(int rate_x100, int *fractional)
+{
+	int f = 0, rate;
+
+	if (rate_x100 < 2450) { rate = 24; f = rate_x100 < 2399; }
+	else if (rate_x100 < 2750) rate = 25;
+	else if (rate_x100 < 4000) { rate = 30; f = rate_x100 < 2999; }
+	else if (rate_x100 < 5500) rate = 50;
+	else { rate = 60; f = rate_x100 < 5999; }
+	if (fractional)
+		*fractional = f;
+	return rate;
+}
+
+/* The same class: the rate and its /1.001 alike (a change of either is a new
+ * output mode). */
+static inline int same_rate_class(int a_x100, int b_x100)
+{
+	int fa, fb;
+	return rate_class(a_x100, &fa) == rate_class(b_x100, &fb) && fa == fb;
+}
+
+/* Frame packing out: from the plain mode's vdisplay and vtotal, an eye's
+ * height and the gap between the eyes (the HDMI frame packing layout,
+ * 2 * v_active + v_blank: 1080/45, 720/30, 576/49, 480/45). */
+static inline void fp_layout(int vdisplay, int vtotal, int *eye, int *gap)
+{
+	*eye = vdisplay;
+	*gap = vtotal - vdisplay;
+}
+
+/* The transmitter's attr for colour depth `depth` (0: the driver's own) on
+ * the mode `name`: 4:4:4 at the depth; at 2160p50/60, where 4:4:4 above 8
+ * bits does not fit HDMI 2.0, 4:2:2 (always 12 bits) for 10 and 12. The
+ * driver's own choice is "\n": sysfs passes no write of length 0 to the
+ * driver, and kernel patch 0011's store strips the newline to an empty
+ * value. Returns 1 when a depth was asked for. */
+static inline int tx_attr_string(int depth, const char *name, char *out, size_t len)
+{
+	int fast4k = !strncmp(name, "2160p", 5) && atoi(name + 5) >= 50;
+
+	if (depth == 8)
+		snprintf(out, len, "444,8bit");
+	else if (depth == 10 || depth == 12)
+		snprintf(out, len, fast4k ? "422,12bit" : "444,%dbit", depth);
+	else {
+		snprintf(out, len, "\n");
+		return 0;
+	}
+	return 1;
+}
+
+/* Clear a rectangle of a w x h ARGB8888 buffer, clipped to the buffer. */
+static inline void osd_clear(uint8_t *map, size_t pitch, int w, int h, int x, int y, int rw, int rh)
+{
+	if (!map || rw <= 0 || rh <= 0 || x >= w || y >= h)
+		return;
+	if (x < 0) { rw += x; x = 0; }
+	if (y < 0) { rh += y; y = 0; }
+	if (x + rw > w)
+		rw = w - x;
+	if (y + rh > h)
+		rh = h - y;
+	for (int r = y; r < y + rh; r++)
+		memset(map + (size_t)r * pitch + (size_t)x * 4, 0, (size_t)rw * 4);
+}
+
+/* While capturing: the input's rate class and lines, read once a second.
+ * The receiver's own status need not change when a source moves between
+ * 23.976 and 24 (it tolerates 0.4 Hz, and its fps is whole Hz): three
+ * readings in a row of another class or height restart the capture. */
+struct rate_watch {
+	int rate_x100, lines;	/* what capture started with */
+	int differ;		/* readings in a row that differ */
+};
+
+static inline void rate_watch_start(struct rate_watch *w, int rate_x100, int lines)
+{
+	w->rate_x100 = rate_x100;
+	w->lines = lines;
+	w->differ = 0;
+}
+
+/* 1: restart the capture */
+static inline int rate_watch_step(struct rate_watch *w, int rate_x100, int lines)
+{
+	if (rate_x100 <= 0 || lines <= 0 || w->rate_x100 <= 0 || w->lines <= 0)
+		return 0;			/* nothing read, now or at the start */
+	if (same_rate_class(rate_x100, w->rate_x100) && lines == w->lines) {
+		w->differ = 0;
+		return 0;
+	}
+	return ++w->differ >= 3;
+}
+#endif

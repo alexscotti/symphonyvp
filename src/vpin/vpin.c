@@ -81,6 +81,7 @@
 #include <poll.h>
 
 #include "amlogic/tvin.h"
+#include "logic.h"
 #include <drm.h>
 #include <drm_mode.h>
 
@@ -170,6 +171,7 @@ static void route_to_video(void)
  * packed input) and the 3D state, set at each capture start. */
 static int src_w, src_h, pic_h;
 static int out_h, out_rate;	/* what the output was last matched to (match_output) */
+static int fp_eye, fp_gap;	/* frame packing out: an eye's lines and the gap (0: not packed) */
 static int out_3d = -1;	/* the output is frame packed now (-1: not yet set by us: the driver may
 			 * still hold a switch from before a restart) */
 static double left_3d_at, phy_again_at;	/* leaving 3D: when, and the phy's second set-up */
@@ -219,6 +221,8 @@ static uint32_t drm_fb_handle;		/* its buffer: destroyed with it (it is codec CM
 static uint8_t *drm_fb_map;		/* the graphics layer's pixels (ARGB8888) */
 static size_t drm_fb_size;
 static void osd_apply(int force);
+static int osd_px, osd_py, osd_pw, osd_ph;	/* the menu drawn last */
+static int osd_my, osd_mh;			/* the shift mask drawn last */
 
 /* A fully transparent ARGB framebuffer of w x h, kept for the life of the
  * process: DRM removes a file's framebuffers when it is closed, which would
@@ -261,6 +265,9 @@ static int drm_transparent_fb(uint32_t w, uint32_t h)
 	drm_fb_w = w;
 	drm_fb_h = h;
 	drm_fb_handle = cd.handle;
+	/* the new buffer is zeroed: what was drawn on the old one is gone (cleared
+	 * in the new one's coordinates it wrote past its end) */
+	osd_px = osd_py = osd_pw = osd_ph = osd_my = osd_mh = 0;
 	if (old)
 		ioctl(drm_fd, DRM_IOCTL_MODE_RMFB, &old);
 	if (old_handle) {
@@ -273,7 +280,7 @@ static int drm_transparent_fb(uint32_t w, uint32_t h)
 	{
 		char sz[32];
 		/* frame packing: vposd draws for one eye; osd_apply puts it in both */
-		snprintf(sz, sizeof(sz), "%u %u\n", w, out_3d == 1 && h > 2000 ? (h - 45) / 2 : h);
+		snprintf(sz, sizeof(sz), "%u %u\n", w, out_3d == 1 && fp_eye ? (unsigned)fp_eye : h);
 		FILE *f = fopen(OSD_SIZE ".tmp", "w");
 		if (f) {
 			fputs(sz, f);
@@ -332,17 +339,13 @@ static int drm_set_connector_prop(uint32_t conn_id, const char *pname, uint64_t 
 #define TX_ATTR "/sys/class/amhdmitx/amhdmitx0/attr"
 static int set_tx_attr(const char *name, int clear)
 {
-	char d[16] = "", a[16] = "";
-	int depth, fast4k = !strncmp(name, "2160p", 5) && atoi(name + 5) >= 50;
+	char d[16] = "", a[16];
+	int asked;
 
 	read_file(OUT_DEPTH, d, sizeof(d));
-	depth = clear ? 0 : atoi(d);
-	if (depth == 8)
-		snprintf(a, sizeof(a), "444,8bit");
-	else if (depth == 10 || depth == 12)
-		snprintf(a, sizeof(a), fast4k ? "422,12bit" : "444,%dbit", depth);
+	asked = tx_attr_string(clear ? 0 : atoi(d), name, a, sizeof(a));
 	write_file(TX_ATTR, a);
-	return a[0] != 0;
+	return asked;
 }
 
 static int drm_set_mode(const char *name, int fractional, int fp)
@@ -387,6 +390,8 @@ static int drm_set_mode(const char *name, int fractional, int fp)
 			logf_("vpin: output: the display offers no %s", name);
 			return -1;
 		}
+		fp_eye = fp ? m->vdisplay : 0;
+		fp_gap = fp ? m->vtotal - m->vdisplay : 0;
 		if (fp) {
 			packed = *m;
 			packed.clock *= 2;
@@ -412,9 +417,6 @@ static int drm_set_mode(const char *name, int fractional, int fp)
 		 * the mode set (the sysfs file of the same name is overridden by it). */
 		if (drm_set_connector_prop(conns[c], "FRAC_RATE_POLICY", fractional ? 1 : 0) < 0)
 			logf_("vpin: output: FRAC_RATE_POLICY not set");
-		/* Frame packing out as 4:2:2 (test 2026-12-05: the Samsung's 3D
-		 * decoding showed the second eye green and striped with 4:4:4, while
-		 * the same signal decoded as 2D was clean in both eyes). */
 		struct drm_mode_crtc crtc;
 		memset(&crtc, 0, sizeof(crtc));
 		uint32_t conn_id = conns[c];
@@ -594,23 +596,21 @@ static void writeback_capture(void)
 
 /* Set the output to the input's rate (and resolution where the display has
  * it). rate_x100: the receiver's measured rate, e.g. 2397. */
-static void match_output(int height, int rate_x100, int force)
+/* 0: the output is set (or already right, or left as it is: nothing to
+ * set); -1: the mode set failed. */
+static int match_output(int height, int rate_x100, int force)
 {
 	static const int heights[] = { 2160, 1080, 720, 576, 480 };
 	static char caps[4096], cur[64], frac[16];
 	int rate, fractional = 0;
 
 	if (height <= 0 || rate_x100 <= 0)
-		return;
-	if (rate_x100 < 2450) { rate = 24; fractional = rate_x100 < 2399; }
-	else if (rate_x100 < 2750) rate = 25;
-	else if (rate_x100 < 4000) { rate = 30; fractional = rate_x100 < 2999; }
-	else if (rate_x100 < 5500) rate = 50;
-	else { rate = 60; fractional = rate_x100 < 5999; }
+		return 0;
+	rate = rate_class(rate_x100, &fractional);
 
 	if (read_file(DISP_CAP, caps, sizeof(caps)) < 0 || !caps[0]) {
 		logf_("vpin: output: the display lists no modes; left as it is");
-		return;
+		return 0;
 	}
 	int pick = 0, pick_rate = rate;
 	for (size_t i = 0; i < sizeof(heights) / sizeof(heights[0]) && !pick; i++)
@@ -626,7 +626,7 @@ static void match_output(int height, int rate_x100, int force)
 	}
 	if (!pick) {
 		logf_("vpin: output: nothing suitable in the display's list; left as it is");
-		return;
+		return 0;
 	}
 	char mode[32];
 	snprintf(mode, sizeof(mode), "%dp%dhz", pick, pick_rate);
@@ -635,7 +635,7 @@ static void match_output(int height, int rate_x100, int force)
 	cur[strcspn(cur, "\n")] = 0;
 	int cur_frac = atoi(frac);
 	if (!force && !strcmp(cur, mode) && cur_frac == fractional)
-		return;
+		return 0;
 	/* The fractional switch is read when the mode is set, so it goes first;
 	 * setting the same mode again then applies a changed switch. */
 	write_file(FRAC_POLICY, fractional ? "1" : "0");
@@ -656,7 +656,7 @@ static void match_output(int height, int rate_x100, int force)
 	}
 	if (drm_set_mode(mode, fractional, out_3d == 1) != 0) {
 		write_file(FRAC_POLICY, cur_frac ? "1" : "0");
-		return;
+		return -1;
 	}
 	if (left_3d_at > 0 && now_s() - left_3d_at < 10) {
 		/* Leaving frame packing can leave the transmitter sending nothing
@@ -669,6 +669,7 @@ static void match_output(int height, int rate_x100, int force)
 	      out_3d == 1 ? " frame packed" : "",
 	      fractional ? " /1.001" : "", height, rate_x100 / 100, rate_x100 % 100, cur,
 	      cur_frac ? " /1.001" : "");
+	return 0;
 }
 
 static const char *status_str(enum tvin_sig_status_e s)
@@ -734,9 +735,8 @@ static long fp_shift;		/* frame packing out: the picture's shift in eye lines */
 
 static void osd_apply(int force)
 {
-	static int px, py, pw, ph;		/* the area drawn last */
-	static int my, mh;			/* the shift mask drawn last */
-	int eye2 = out_3d == 1 && drm_fb_h > 2000 ? (int)(drm_fb_h + 45) / 2 : 0;	/* 1125 */
+	int px = osd_px, py = osd_py, pw = osd_pw, ph = osd_ph, my = osd_my, mh = osd_mh;
+	int eye2 = out_3d == 1 && fp_eye ? fp_eye + fp_gap : 0;	/* the second eye's first line */
 	struct stat st;
 	long long stamp = stat(OSD_FILE, &st) == 0 ?
 		st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec + st.st_size : 0;
@@ -744,18 +744,16 @@ static void osd_apply(int force)
 	if (!drm_fb_map || (!force && stamp == osd_stamp))
 		return;
 	osd_stamp = stamp;
-	for (int y = py; y < py + ph && y < (int)drm_fb_h; y++) {	/* the old menu off */
-		memset(drm_fb_map + (size_t)y * drm_fb_pitch + (size_t)px * 4, 0, (size_t)pw * 4);
-		if (eye2 && y + eye2 < (int)drm_fb_h)
-			memset(drm_fb_map + (size_t)(y + eye2) * drm_fb_pitch + (size_t)px * 4, 0, (size_t)pw * 4);
-	}
-	for (int y = my; y < my + mh && y < (int)drm_fb_h; y++)	/* the old mask off */
-		memset(drm_fb_map + (size_t)y * drm_fb_pitch, 0, (size_t)drm_fb_w * 4);
+	/* the old menu and mask off (clipped: never past the buffer) */
+	osd_clear(drm_fb_map, drm_fb_pitch, drm_fb_w, drm_fb_h, px, py, pw, ph);
+	if (eye2)
+		osd_clear(drm_fb_map, drm_fb_pitch, drm_fb_w, drm_fb_h, px, py + eye2, pw, ph);
+	osd_clear(drm_fb_map, drm_fb_pitch, drm_fb_w, drm_fb_h, 0, my, drm_fb_w, mh);
 	px = py = pw = ph = my = mh = 0;
 	/* Frame packing with a shift: the gap between the eyes (and what the
 	 * source has in it) moves into an eye's slot; opaque black over it. */
 	if (eye2 && fp_shift) {
-		my = fp_shift > 0 ? eye2 : eye2 - 45 + (int)fp_shift;
+		my = fp_shift > 0 ? eye2 : fp_eye + (int)fp_shift;
 		mh = (int)labs(fp_shift);
 		for (int y = my; y < my + mh && y < (int)drm_fb_h; y++) {
 			uint32_t *row = (uint32_t *)(drm_fb_map + (size_t)y * drm_fb_pitch);
@@ -767,7 +765,7 @@ static void osd_apply(int force)
 	int x, y, w, h;
 	if (f && fscanf(f, "%d %d %d %d", &x, &y, &w, &h) == 4 && fgetc(f) == '\n' &&
 	    w > 0 && h > 0 && x >= 0 && y >= 0 && x + w <= (int)drm_fb_w && y + h <= (int)drm_fb_h &&
-	    (!eye2 || y + h <= eye2 - 45)) {
+	    (!eye2 || y + h <= fp_eye)) {
 		for (int r = 0; r < h; r++) {
 			uint8_t *dst = drm_fb_map + (size_t)(y + r) * drm_fb_pitch + (size_t)x * 4;
 			if (fread(dst, 4, w, f) != (size_t)w)
@@ -779,6 +777,7 @@ static void osd_apply(int force)
 	}
 	if (f)
 		fclose(f);
+	osd_px = px; osd_py = py; osd_pw = pw; osd_ph = ph; osd_my = my; osd_mh = mh;
 	struct drm_mode_fb_dirty_cmd dirty = { .fb_id = drm_fb_id };
 	ioctl(drm_fd, DRM_IOCTL_MODE_DIRTYFB, &dirty);		/* where a driver needs it */
 }
@@ -829,8 +828,7 @@ static int display_has_fp(int h, int rate_x100)
 {
 	static char caps[4096];
 	char want[32];
-	int rate = rate_x100 < 2450 ? 24 : rate_x100 < 2750 ? 25 : rate_x100 < 4000 ? 30 :
-		   rate_x100 < 5500 ? 50 : 60;
+	int rate = rate_class(rate_x100, NULL);
 
 	if (read_file(DISP_CAP_3D, caps, sizeof(caps)) < 0)
 		return 0;
@@ -878,7 +876,7 @@ static void apply_geometry(int force)
 			stretch = 1;
 		}
 	}
-	if (out_3d && src_w > 0 && pic_h > 0 && src_h > pic_h) {
+	if (out_3d == 1 && src_w > 0 && pic_h > 0 && src_h > pic_h) {
 		/* frame packed out: line for line, moved by the shift in eye lines */
 		long sh = lround((y + wh / 2 - 0.5) * pic_h);
 
@@ -905,7 +903,7 @@ static void apply_geometry(int force)
 		return;
 	}
 	int sw = src_w > 0 ? src_w : 0, sh = pic_h > 0 ? pic_h : src_h;
-	int extra_b = (!out_3d && pic_h > 0 && src_h > pic_h) ? src_h - pic_h : 0;	/* the right eye */
+	int extra_b = (out_3d != 1 && pic_h > 0 && src_h > pic_h) ? src_h - pic_h : 0;	/* the right eye */
 	int full = ct == 0 && cl == 0 && cb == 0 && cr == 0 && x == 0 && y == 0 && ww == 1 && wh == 1;
 	int pt = 0, pl = 0, pb = extra_b, pr = 0;
 
@@ -1009,6 +1007,11 @@ int main(int argc, char **argv)
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
 
+	route_to_video();
+	/* The console off first: blanking fb0 turns the graphics layer off, so
+	 * it comes before this process claims the layer (below, the fixed mode
+	 * too, and at every output mode set). */
+	write_file("/sys/class/graphics/fb0/blank", "1");
 	if (fixed_mode) {
 		char name[32];
 		snprintf(name, sizeof(name), "%s", fixed_mode);
@@ -1019,13 +1022,7 @@ int main(int argc, char **argv)
 		if (drm_set_mode(name, frac, 0) == 0)
 			logf_("vpin: output: fixed %s%s", name, frac ? " /1.001" : "");
 		match = 0;
-	}
-	route_to_video();
-	/* The console off first: blanking fb0 turns the graphics layer off, so
-	 * it comes before this process claims the layer (below, and at every
-	 * output mode set). */
-	write_file("/sys/class/graphics/fb0/blank", "1");
-	if (!fixed_mode) {
+	} else {
 		/* Own the graphics layer from the start (the on-screen menu draws on
 		 * it): the output's current mode, set again through DRM. */
 		char cur[64] = "", frac[16] = "";
@@ -1055,6 +1052,11 @@ int main(int argc, char **argv)
 	logf_("vpin: HDMI%d open (hot-plug up)", port_num);
 
 	int started = 0;
+	int restart_capture = 0;	/* stop and start again (a setting the start reads changed) */
+	int pending_force = 0;		/* the next start sets the output mode again */
+	int start_fails = 0;		/* START_DEC refused in a row */
+	double next_start = 0, next_rate_read = 0;
+	struct rate_watch rw = { 0 };
 	double unstable_since = 0, last_relock = 0;
 	int relocks = 0;
 	struct tvin_info_s cur;
@@ -1074,13 +1076,46 @@ int main(int argc, char **argv)
 			      info.cfmt != cur.cfmt || info.signal_type != cur.signal_type ||
 			      info.fps != cur.fps;
 
-		if (started && (!stable || changed)) {
-			describe("signal changed", &info);
+		/* Settings the capture start reads: a change restarts the capture,
+		 * so the output mode is set the proven way, with capture stopped
+		 * (its buffers released). */
+		{
+			static long long depth_mtime = -1, stereo_mtime = -1;
+			long long m = mtime_of(OUT_DEPTH);
+
+			if (m != depth_mtime) {		/* a new colour depth: the mode again */
+				if (depth_mtime != -1) {
+					pending_force = 1;
+					restart_capture |= started;
+				}
+				depth_mtime = m;
+			}
+			m = mtime_of(STEREO);
+			if (m != stereo_mtime) {	/* 3D or 2D: only a packed input cares */
+				if (stereo_mtime != -1 && started && pic_h > 0 && src_h > pic_h)
+					restart_capture = 1;
+				stereo_mtime = m;
+			}
+		}
+		/* A rate (23.976 <-> 24) or line count change the receiver's status
+		 * does not show (I8): its info once a second while capturing. */
+		if (started && now_s() >= next_rate_read) {
+			static char rxw[2048];
+			next_rate_read = now_s() + 1;
+			if (read_file(RX_INFO, rxw, sizeof(rxw)) == 0 &&
+			    rate_watch_step(&rw, rx_field(rxw, "Frame Rate"), rx_field(rxw, "Vactive"))) {
+				logf_("vpin: the input's rate or lines changed without a signal change: capture again");
+				restart_capture = 1;
+			}
+		}
+		if (started && (!stable || changed || restart_capture)) {
+			describe(restart_capture && stable && !changed ? "restart" : "signal changed", &info);
 			if (ioctl(fd, TVIN_IOC_STOP_DEC) < 0)
 				logf_("vpin: TVIN_IOC_STOP_DEC: %s", strerror(errno));
 			started = 0;
 		}
-		if (!started && stable) {
+		restart_capture = 0;
+		if (!started && stable && now_s() >= next_start) {
 			memset(&parm, 0, sizeof(parm));
 			parm.index = 0;
 			parm.port = (enum tvin_port_e)(TVIN_PORT_HDMI0 + port_num);
@@ -1116,15 +1151,31 @@ int main(int argc, char **argv)
 			write_file("/sys/class/vdin/vdin0/attr", eye ? "color_depth 8" : "color_depth 0");
 			if (eye)
 				logf_("vpin: 3D: frame packed input, %d lines an eye", eye);
-			int force = set_3d(eye, rate, match);
+			int force = set_3d(eye, rate, match) | pending_force;
+			pending_force = 0;
 			out_h = eye ? eye : vact;
 			out_rate = rate;
-			if (match)
-				match_output(out_h, out_rate, force);
+			if (match && match_output(out_h, out_rate, force) < 0 && force && out_3d == 1) {
+				/* the 3D switch is not left on a plain mode: the left eye
+				 * in 2D, the 3D switch tried again at the next start */
+				write_file(TX_CONFIG, "3doff");
+				out_3d = -1;
+				fp_eye = fp_gap = 0;
+				logf_("vpin: 3D: the frame packed mode could not be set; 2D (left eye)");
+			}
 			if (ioctl(fd, TVIN_IOC_START_DEC, &parm) < 0) {
 				logf_("vpin: TVIN_IOC_START_DEC: %s", strerror(errno));
+				/* not 5 times a second for ever: every 2 s, and after 10
+				 * an exit, so systemd opens the device again */
+				next_start = now_s() + 2;
+				if (++start_fails >= 10) {
+					logf_("vpin: capture does not start; exiting");
+					break;
+				}
 			} else {
 				started = 1;
+				start_fails = 0;
+				rate_watch_start(&rw, rate, vact);
 				describe("capturing", &info);
 				apply_geometry(1);	/* the input or output may have a new size */
 			}
@@ -1149,16 +1200,6 @@ int main(int argc, char **argv)
 				      status_str(info.status), t - unstable_since, relocks);
 				reannounce(port_num);
 				last_relock = t;
-			}
-		}
-		{
-			static long long depth_mtime = -1;
-			long long m = mtime_of(OUT_DEPTH);
-
-			if (m != depth_mtime) {		/* a new colour depth: the mode again */
-				if (depth_mtime != -1 && started && match)
-					match_output(out_h, out_rate, 1);
-				depth_mtime = m;
 			}
 		}
 		{
@@ -1187,5 +1228,5 @@ int main(int argc, char **argv)
 		logf_("vpin: TVIN_IOC_CLOSE: %s", strerror(errno));
 	close(fd);
 	logf_("vpin: closed");
-	return 0;
+	return start_fails >= 10 ? 1 : 0;
 }

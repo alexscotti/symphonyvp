@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Host checks of vpin's pure decisions (src/vpin/logic.h). Built and run by
+ * tests/test_vpin_logic.py; one line per check, "ok <name>" or
+ * "FAIL <name>: <why>". */
+#include <stdlib.h>
+#include "logic.h"
+
+static int fails;
+#define CHECK(name, cond, ...) do { if (cond) printf("ok %s\n", name); \
+	else { fails++; printf("FAIL %s: ", name); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+int main(void)
+{
+	{	/* rate classes */
+		static const int in[] = { 2397, 2398, 2400, 2500, 2997, 3000, 5000, 5994, 6000, 11988 };
+		static const int rate[] = { 24, 24, 24, 25, 30, 30, 50, 60, 60, 60 };
+		static const int frac[] = { 1, 1, 0, 0, 1, 0, 0, 1, 0, 0 };
+		int bad = -1;
+		for (int i = 0; i < 10; i++) {
+			int f, r = rate_class(in[i], &f);
+			if (r != rate[i] || f != frac[i])
+				bad = i;
+		}
+		CHECK("rate_class", bad < 0, "%d", bad >= 0 ? in[bad] : 0);
+	}
+	{	/* frame packing layouts: the second eye's first line, the packed total */
+		static const int vd[] = { 1080, 720, 576, 480 }, vt[] = { 1125, 750, 625, 525 };
+		static const int eye2[] = { 1125, 750, 625, 525 }, total[] = { 2205, 1470, 1201, 1005 };
+		int bad = -1;
+		for (int i = 0; i < 4; i++) {
+			int e, g;
+			fp_layout(vd[i], vt[i], &e, &g);
+			if (e + g != eye2[i] || 2 * e + g != total[i])
+				bad = i;
+		}
+		CHECK("fp_layout", bad < 0, "%d", bad >= 0 ? vd[bad] : 0);
+	}
+	{	/* the transmitter's colour depth */
+		char a[16];
+		int ok = tx_attr_string(8, "1080p24hz", a, sizeof(a)) && !strcmp(a, "444,8bit");
+		ok = ok && tx_attr_string(10, "1080p24hz", a, sizeof(a)) && !strcmp(a, "444,10bit");
+		ok = ok && tx_attr_string(12, "2160p60hz", a, sizeof(a)) && !strcmp(a, "422,12bit");
+		ok = ok && tx_attr_string(10, "2160p50hz", a, sizeof(a)) && !strcmp(a, "422,12bit");
+		ok = ok && tx_attr_string(10, "2160p24hz", a, sizeof(a)) && !strcmp(a, "444,10bit");
+		CHECK("tx_attr_depths", ok, "%s", a);
+		int asked = tx_attr_string(0, "2160p24hz", a, sizeof(a));
+		CHECK("tx_attr_automatic", !asked && !strcmp(a, "\n"), "asked %d, '%s' (a write of length 0 never reaches the driver)", asked, a);
+	}
+	{	/* the old menu cleared on a smaller buffer: nothing past it */
+		enum { W = 1920, H = 1080, P = W * 4, GUARD = 4096 };
+		uint8_t *buf = malloc((size_t)P * H + GUARD);
+		memset(buf, 0xab, (size_t)P * H + GUARD);
+		osd_clear(buf, P, W, H, 0, 100, 3840, 2000);
+		int touched = 0;
+		for (int i = 0; i < GUARD; i++)
+			touched |= buf[(size_t)P * H + i] != 0xab;
+		CHECK("osd_clear_clipped", !touched && buf[(size_t)P * 100] == 0 && buf[(size_t)P * 99] == 0xab,
+		      "guard bytes touched %d", touched);
+		free(buf);
+	}
+	{	/* the rate watch: three readings in a row */
+		struct rate_watch w;
+		rate_watch_start(&w, 2397, 1080);
+		int r1 = rate_watch_step(&w, 2400, 1080), r2 = rate_watch_step(&w, 2400, 1080);
+		int r3 = rate_watch_step(&w, 2400, 1080);
+		CHECK("rate_watch_three", !r1 && !r2 && r3, "%d %d %d", r1, r2, r3);
+		rate_watch_start(&w, 2397, 1080);
+		int n = 0;
+		for (int i = 0; i < 100; i++)
+			n += rate_watch_step(&w, i % 2 ? 2397 : 2398, 1080);
+		n += rate_watch_step(&w, 2400, 1080) + rate_watch_step(&w, 2397, 1080) + rate_watch_step(&w, 2400, 1080);
+		CHECK("rate_watch_steady", n == 0, "%d restarts", n);
+		rate_watch_start(&w, 0, 0);
+		CHECK("rate_watch_unknown_start", !rate_watch_step(&w, 2400, 1080) && !rate_watch_step(&w, 2400, 1080) &&
+		      !rate_watch_step(&w, 2400, 1080), "restarted");
+		rate_watch_start(&w, 6000, 1080);
+		rate_watch_step(&w, 6000, 2160); rate_watch_step(&w, 6000, 2160);
+		CHECK("rate_watch_lines", rate_watch_step(&w, 6000, 2160), "no restart");
+	}
+	return fails != 0;
+}

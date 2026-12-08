@@ -10,6 +10,10 @@ Before=symphonyvp-tonemap.service symphonyvp-vpd.service symphonyvp-input.servic
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# A power cut between the two renames of a software change leaves no .vp
+# (sync itself lives there): the copy before it comes back, and sync then
+# finds /storage marked as changing and puts the running slot's back.
+ExecStartPre=/bin/sh -c '[ -d /storage/.vp ] || [ ! -d /storage/.vp.old ] || mv /storage/.vp.old /storage/.vp'
 ExecStart=/usr/bin/python3 /storage/.vp/vpapi/vpupdate.py sync
 
 [Install]

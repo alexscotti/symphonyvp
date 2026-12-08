@@ -87,6 +87,19 @@ def block_count(data):
     return n
 
 
+def without_ycbcr422(data):
+    """`data` with YCbCr 4:2:2 withdrawn: bit 4 of byte 3 of every CTA-861
+    extension cleared, checksums fixed. Nothing else changes (4:4:4 stays, so
+    a source sends 4:4:4 or RGB instead)."""
+    d = bytearray(data)
+    for b in range(1, len(d) // BLOCK):
+        blk = memoryview(d)[b * BLOCK:(b + 1) * BLOCK]
+        if blk[0] == 0x02 and blk[3] & 0x10:
+            blk[3] &= ~0x10 & 0xff
+            fix_checksum(blk)
+    return bytes(d)
+
+
 def validate(data):
     """Raise EdidError unless data is a whole, checksummed EDID of 1-4 blocks."""
     if len(data) < BLOCK or len(data) % BLOCK:

@@ -125,6 +125,44 @@ static inline int out_height(int vactive, int interlaced)
 	return interlaced ? vactive * 2 : vactive;
 }
 
+/* 3D arriving as 4:2:2: the receiver leaves a frame packed 4:2:2 stream's
+ * chroma unsplit (every colour on one green-magenta axis; measured
+ * 2026-12-08, 2D 4:2:2 and 3D 4:4:4 are right), so while one is captured
+ * vpin flags it and vpapi withdraws 4:2:2 from the EDID: the source sends
+ * 4:4:4. The flag goes once a 2D input has been captured for FP422_CLEAR_S
+ * (not at once: the re-announce itself restarts the capture). */
+#define FP422_CLEAR_S 5.0
+
+struct fp422 {
+	int flagged;
+	double flat_since;	/* a 2D input captured since (0: not now) */
+};
+
+/* +1: set the flag now; -1: clear it now; 0: leave it */
+static inline int fp422_step(struct fp422 *f, int started, int frame_packed, int yuv422, double t)
+{
+	if (started && frame_packed) {
+		f->flat_since = 0;
+		if (yuv422 && !f->flagged) {
+			f->flagged = 1;
+			return 1;
+		}
+		return 0;
+	}
+	if (!started || !f->flagged) {
+		f->flat_since = 0;
+		return 0;
+	}
+	if (f->flat_since == 0)
+		f->flat_since = t;
+	if (t - f->flat_since >= FP422_CLEAR_S) {
+		f->flagged = 0;
+		f->flat_since = 0;
+		return -1;
+	}
+	return 0;
+}
+
 /* The relock watchdog: a source driving the link (TMDS clock above
  * RELOCK_CLOCK_HZ) that the receiver will not lock while capture is off is
  * re-announced after relock_s, then every relock_s, every 60 s after 3 tries

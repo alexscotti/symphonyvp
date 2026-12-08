@@ -12,6 +12,7 @@ frames smoothly, 8 starve vdin.
   0x2a02) is sized 2.5 bytes a pixel instead of 3 (444 8 bit "up to"):
   ~24 MB a buffer at 3840x2160 instead of ~28.5, so more fit in the
   codec_mm_cma pool vdin0 shares (dts frame_buff_num/cma_size set it).
+  Only at 8 and 10 bits: 12 bit (patch 0012) keeps the stock 3 bytes.
 
 diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_canvas.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_canvas.c
 --- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_canvas.c	2026-12-05 03:55:25
@@ -30,16 +31,18 @@ diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_canvas.c b/common_dri
  	},
  	{
  		0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
-@@ -506,7 +508,14 @@
+@@ -506,7 +508,16 @@
  		 * other up to 10 bit mode
  		 */
  		if (devp->index == 0) {
 -			if (vdin_is_4k(devp)) {
-+			if (vdin_is_4k(devp) && devp->full_pack == VDIN_422_FULL_PK_EN) {
++			if (vdin_is_4k(devp) && devp->full_pack == VDIN_422_FULL_PK_EN &&
++			    devp->source_bitdepth <= VDIN_COLOR_DEEPS_10BIT) {
 +				/* SymphonyVP: 4k 422 10 bit full pack is what is
 +				 * written (2.5 bytes a pixel, not 3): smaller
-+				 * buffers, more of them for the look-ahead
-+				 */
++				 * buffers, more of them for the look-ahead. Not
++				 * 12 bit (vp_vdin_12bit): its compressed blocks
++				 * need up to 3 bytes a pixel. */
 +				h_size = roundup((h_size * 5) / 2, devp->canvas_align);
 +				devp->canvas_align_w = (h_size * 2) / 5;
 +			} else if (vdin_is_4k(devp)) {

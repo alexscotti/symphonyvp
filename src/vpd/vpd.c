@@ -1610,16 +1610,27 @@ static void send_lut3d(int fd, const struct opts *o)
 {
 	static struct vp_tm_lut3d last, now;
 	static int have;
+	static char key[160];
+	char k[160];
 
-	build_lut3d(o, &now);
-	if (have && !memcmp(&now, &last, sizeof(now)))
+	/* the table's inputs (build_lut3d, lut_ctx_init, disp_signal): building
+	 * it takes over a second, so not again for a change of anything else */
+	snprintf(k, sizeof(k), "%s|%s|%s|%.9g|%.9g", o->gamut, o->gamut_map, o->gamma,
+		 o->display_peak, o->display_black);
+	if (have && !strcmp(k, key))
 		return;
+	build_lut3d(o, &now);
+	if (have && !memcmp(&now, &last, sizeof(now))) {
+		snprintf(key, sizeof(key), "%s", k);
+		return;
+	}
 	if (write(fd, &now, sizeof(now)) != sizeof(now)) {
 		printf("vpd: 3D LUT: %s\n", strerror(errno));
 		return;
 	}
 	last = now;
 	have = 1;
+	snprintf(key, sizeof(key), "%s", k);
 	printf("vpd: colours %s\n", now.flags ? "mapped into the display's gamut (3D LUT)" : "as BT.2020 (no 3D LUT)");
 }
 

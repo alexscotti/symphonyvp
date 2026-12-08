@@ -74,6 +74,8 @@ class Remotes:
     def __init__(self):
         self.lock = threading.Lock()
         self.scan_until = 0.0
+        self.scan_id = 0                 # the search now: an older one's thread changes nothing
+        self.pairing = None              # the mac being paired (a search counts as running meanwhile)
         self.found = {}                  # mac -> info, this scan
         self.message = ''
 
@@ -86,9 +88,12 @@ class Remotes:
                                'connected': d.get('connected') == 'yes'})
         with self.lock:
             left = max(0.0, self.scan_until - time.monotonic())
+            if self.pairing:
+                left = max(left, 1.0)    # the search is not over while its remote is being paired
             found = [{'mac': m, 'name': d.get('alias') or d.get('name') or m, 'amazon': d['amazon']}
                      for m, d in self.found.items() if d['hid'] and d.get('paired') != 'yes']
-            return {'paired': paired, 'scanning_s': round(left), 'found': found, 'message': self.message}
+            return {'paired': paired, 'scanning_s': max(round(left), 1 if left else 0), 'found': found,
+                    'pairing': bool(self.pairing), 'message': self.message}
 
     def scan(self, replace=False):
         """Look for remotes for SCAN_S seconds (in the background). replace: first
@@ -96,31 +101,34 @@ class Remotes:
         remote sending IR: a remote reset on its side leaves a stale pairing here, and
         a stale pairing keeps it from pairing again)."""
         with self.lock:
-            if self.scan_until > time.monotonic():
+            if self.scan_until > time.monotonic() or self.pairing:
                 return self.view_nolock()
+            self.scan_id += 1                           # ours from here: a second request sees it running
+            me = self.scan_id
+            self.scan_until = time.monotonic() + SCAN_S
+            self.found = {}
+            self.message = 'Hold the remote\'s Home button for 10 seconds.'
         if replace:
             for mac in devices('Paired'):
                 d = info(mac)
                 if d['hid'] and not has_input(mac):     # "connected" does not tell: BlueZ
                     btctl('remove', mac)                # connects a stale one for a moment
-        with self.lock:
-            self.scan_until = time.monotonic() + SCAN_S
-            self.found = {}
-            self.message = 'Hold the remote\'s Home button for 10 seconds.'
-        threading.Thread(target=self._scan, daemon=True, name='remote-scan').start()
+        threading.Thread(target=self._scan, args=(me,), daemon=True, name='remote-scan').start()
         return self.view()
 
     def view_nolock(self):
-        return {'scanning_s': round(max(0.0, self.scan_until - time.monotonic())), 'message': self.message}
+        left = max(0.0, self.scan_until - time.monotonic())
+        return {'scanning_s': max(round(left), 1 if left or self.pairing else 0), 'pairing': bool(self.pairing),
+                'message': self.message}
 
-    def _scan(self):
+    def _scan(self, me):
         btctl('pairable', 'on')
         proc = None
         try:
             proc = subprocess.Popen(['bluetoothctl', '--timeout', str(SCAN_S), 'scan', 'on'],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             seen = set(devices())
-            while time.monotonic() < self.scan_until:
+            while time.monotonic() < self.scan_until and me == self.scan_id:
                 time.sleep(2)
                 for mac in devices():
                     if mac in seen and mac in self.found:
@@ -136,15 +144,27 @@ class Remotes:
                         return
         finally:
             with self.lock:
-                self.scan_until = 0.0
+                if me == self.scan_id:
+                    self.scan_until = 0.0
             if proc and proc.poll() is None:
                 proc.terminate()
 
     def pair(self, mac):
-        if not MAC.match(mac or ''):
+        if not isinstance(mac, str) or not MAC.match(mac):
             raise ValueError('mac: a Bluetooth address')
         with self.lock:
+            if self.pairing and self.pairing != mac:
+                raise ValueError('another remote is being paired')
+            self.pairing = mac
             self.message = f'Pairing {mac}...'
+        try:
+            self._pair(mac)
+        finally:
+            with self.lock:
+                self.pairing = None
+        return self.view()
+
+    def _pair(self, mac):
         # bluetoothctl's agent must stay for the whole pairing: the remote's HID service
         # is read while it runs, and stopping it at "Paired: yes" left the remote with
         # no keys (2026-12-05). It stays until its --timeout; the pairing counts as done
@@ -166,10 +186,9 @@ class Remotes:
         with self.lock:
             self.message = f'{name} paired.' if ok else f'{name}: pairing failed (hold Home for 10 s and try again).'
             self.found.pop(mac, None)
-        return self.view()
 
     def forget(self, mac):
-        if not MAC.match(mac or ''):
+        if not isinstance(mac, str) or not MAC.match(mac):
             raise ValueError('mac: a Bluetooth address')
         btctl('remove', mac)
         with self.lock:

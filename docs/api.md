@@ -58,7 +58,7 @@ controller can browse for that service instead of using the name.
 | `PUT /api/geometry` | `{"shift": f, "zoom": z, "crop": {"top": t, "left": l, "bottom": b, "right": r}}` (any of them; crop edges not given are kept): the manual placement, for every source: moved down by that share of the output height (negative: up), shrunk about the centre (0.5-1), each edge of the input cropped (0-0.25); kept until changed, across restarts. While the Screen's mode is on, its placement applies instead (`source` in the answer). 400 outside those ranges |
 | `PUT /api/screen` | `{"picture_ratio": r}` (1.0-3.0): the aspect ratio of the picture now, for the Screen, from a controller that knows it (e.g. from a film database); `null`: none (the whole frame). Kept until changed (not across restarts) |
 | `POST /api/compare` | `{"seconds": n}` (0-120, default 30): bypass for n seconds, then back by itself (the processing setting is unchanged); `0` ends it at once. Answers `{"processing": "on"\|"bypass", "setting": ..., "compare_s": seconds left}` |
-| `GET /api/remote` | Bluetooth remotes: `paired` (`mac`, `name`, `connected`), `found` (this scan's HID devices not yet paired: `mac`, `name`, `amazon`), `scanning_s`, `message` |
+| `GET /api/remote` | Bluetooth remotes: `paired` (`mac`, `name`, `connected`), `found` (this scan's HID devices not yet paired: `mac`, `name`, `amazon`), `scanning_s` (at least 1 while a remote is being paired), `pairing` (a remote is being paired), `message` |
 | `POST /api/remote/scan` | look for remotes for 60 s; an Amazon remote found is paired, trusted and connected by itself |
 | `POST /api/remote/pair` | `{"mac": "AA:BB:..."}`: pair a device the scan found |
 | `DELETE /api/remote/<mac>` | forget a paired remote |

@@ -141,6 +141,12 @@ it and the Dashboard says so. The EDID tells the player the display shows all of
 player leaves the colours alone and Target Colour Space decides them. Switch
 Add LLDV off and the EDID is exactly as before.
 
+**LLDV 12-bit** keeps all 12 bits of a Dolby Vision low latency picture into
+the tone mapping; Off, 10 of them are kept. It applies to a picture the
+player sends as YCbCr 4:2:2, which is how players send low latency Dolby
+Vision. It is experimental and off by default. Changing it makes the picture
+blink once.
+
 **Edit EDID** opens an editor. Load the display's EDID, the one the input
 presents, the built-in or custom one, or an EDID file; switch HDR10, HLG,
 BT.2020, HDR10+, Dolby Vision or 3D on and off (with the Dolby Vision

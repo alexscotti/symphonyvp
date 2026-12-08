@@ -234,6 +234,13 @@ class KernelSettingsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.store.compare(bad)
 
+    def test_lldv_12bit(self):
+        self.assertEqual(self.read(self.run, 'lldv_12bit'), '0')
+        self.store.change(lambda d: d['processor'].update(lldv_12bit='on'))
+        self.assertEqual(self.read(self.run, 'lldv_12bit'), '1')
+        self.store.change(lambda d: d['processor'].update(lldv_12bit='off'))
+        self.assertEqual(self.read(self.run, 'lldv_12bit'), '0')
+
     def test_stereo(self):
         self.assertEqual(self.read(self.run, 'stereo'), 'auto')
         self.store.change(lambda d: d['processor'].update(stereo='2d'))

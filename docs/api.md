@@ -212,6 +212,13 @@ INPUT, the input EDID, `edid_mode`:
   switch or AVR between it and the box that presents its own); the engine
   then ignores the target until it changes.
 
+- `lldv_12bit` (`off`, the default, or `on`): an LLDV picture arrives with
+  12 bits a component. Off, the capture stores 10 of them. On (experimental),
+  a picture sent as YCbCr 4:2:2 keeps all 12 into the tone mapping: the
+  receiver's packing of it into 8-bit 4:4:4 is stored as it is and unpacked
+  in front of the video layer (the kernel's `vp_lldv_tunnel`). A change
+  restarts the capture.
+
 LIGHT, Light Modulation (experimental): `light_mode` (`off`, the default, or
 `on`), `light_max_area` (% of the picture that may be brighter than the
 dimmed light: 0.25, 0.5, 1 (default), 2, 5), `light_strength` (% of the

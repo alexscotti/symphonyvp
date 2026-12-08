@@ -323,7 +323,7 @@ class EdidApiTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(self.loads[-1], TV21)
         code, s = self.call('GET', '/api/schema')
-        self.assertEqual([e['key'] for e in s['processor'] if e.get('group') == 'INPUT'], ['edid_mode', 'edid_lldv', 'lldv_mode', 'lldv_shared', 'edid_lldv_nits'])
+        self.assertEqual([e['key'] for e in s['processor'] if e.get('group') == 'INPUT'], ['edid_mode', 'edid_lldv', 'lldv_mode', 'lldv_shared', 'edid_lldv_nits', 'lldv_12bit'])
         self.assertEqual(self.call('DELETE', '/api/edid/custom')[1]['custom'], None)
         self.assertEqual(self.loads[-1], BUILTIN)
 

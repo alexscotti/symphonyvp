@@ -238,6 +238,20 @@ class Menu:
         self.settings = self.api.call('GET', '/api/settings')
         if remote:
             self.read_remote()
+        self.clamp()
+
+    def clamp(self):
+        """The selection on a row that exists and can be selected (another
+        client's change can take rows away under it)."""
+        rows = self.rows()
+        self.sel = min(self.sel, max(0, len(rows) - 1))
+        if rows and rows[self.sel][2] in UNSELECTABLE:
+            self.sel = next((i for i in range(self.sel, -1, -1) if rows[i][2] not in UNSELECTABLE),
+                            self.first_selectable())
+        # the page stays full (fewer rows below: it moves up) and shows the selection
+        self.top = max(0, min(self.top, self.sel, len(rows) - VISIBLE_ROWS))
+        if self.sel >= self.top + VISIBLE_ROWS:
+            self.top = self.sel - VISIBLE_ROWS + 1
 
     def read_remote(self):
         try:
@@ -704,17 +718,29 @@ class Painter:
     def picture_area(status, W, H):
         """The picture's rectangle on the output (x0, y0, x1, y1): the video
         window, less the black bars the box measured (HDR input)."""
-        g = (status.get('geometry') or {}).get('window') or {}
+        geo = status.get('geometry') or {}
+        if (status.get('output') or {}).get('frame_packing'):
+            # Frame packing out: vpin shows each eye line for line and applies the
+            # shift only (none above a third of the height); W x H is one eye.
+            s = geo.get('shift') or 0
+            s = 0 if abs(s) > 1 / 3 else s
+            return 0, max(0, s * H), W, min(H, H + s * H)
+        g = geo.get('window') or {}
+        c = geo.get('crop') or {}
         x0, y0 = g.get('x', 0) * W, g.get('y', 0) * H
         x1, y1 = x0 + g.get('width', 1) * W, y0 + g.get('height', 1) * H
         m = status.get('measured') or {}
         bars = m.get('bars') or {}
         fw = (m.get('right', 0) or 0) + 1 + (bars.get('right') or 0)
         fh = (m.get('bottom', 0) or 0) + 1 + (bars.get('bottom') or 0)
-        if fh > 1 and fw > 1:
-            sy, sx = (y1 - y0) / fh, (x1 - x0) / fw
-            y0, y1 = y0 + (bars.get('top') or 0) * sy, y1 - (bars.get('bottom') or 0) * sy
-            x0, x1 = x0 + (bars.get('left') or 0) * sx, x1 - (bars.get('right') or 0) * sx
+        # The window shows the frame less the crop. The bars are in whole-frame
+        # pixels (tonemap adds the crop back): only what is left of a bar after
+        # the crop is in the window.
+        ct, cb, cl, cr = ((c.get(k) or 0) * n for k, n in (('top', fh), ('bottom', fh), ('left', fw), ('right', fw)))
+        if fh > 1 and fw > 1 and fh - ct - cb > 0 and fw - cl - cr > 0:
+            sy, sx = (y1 - y0) / (fh - ct - cb), (x1 - x0) / (fw - cl - cr)
+            y0, y1 = y0 + max(0, (bars.get('top') or 0) - ct) * sy, y1 - max(0, (bars.get('bottom') or 0) - cb) * sy
+            x0, x1 = x0 + max(0, (bars.get('left') or 0) - cl) * sx, x1 - max(0, (bars.get('right') or 0) - cr) * sx
         return max(0, x0), max(0, y0), min(W, x1), min(H, y1)
 
     def draw(self, menu, status, show_menu):
@@ -929,13 +955,17 @@ def main():
                 last_key = now
                 menu.message = ''
                 if code in KEY_MENU and not repeat:
-                    menu.open = not menu.open
                     if menu.open:
-                        menu.refresh(remote=True)
+                        menu.open = False
+                    else:
                         menu.page, menu.sel, menu.top, menu.stack = 'main', 0, 0, []
                         menu.pairing, menu.armed = False, None
                         menu.by_ir = keys.menu_by_ir
+                        menu.refresh(remote=True)      # the box not answering: the menu stays closed
+                        menu.open = True
                         print(f'vposd: menu rows {[r[0] for r in menu.rows()]}', flush=True)
+                elif menu.settings is None and not menu.open and code not in KEY_PLAYPAUSE:
+                    continue
                 elif code in KEY_PLAYPAUSE and not repeat:
                     menu.refresh()
                     menu.compare()
@@ -978,8 +1008,10 @@ def main():
                 if menu.open and not pressed:
                     menu.refresh(remote=menu.remote is None)   # another client may have changed a setting
             painter.draw(menu, menu.status, menu.open and menu.settings is not None)
-        except (OSError, ValueError, KeyError, StopIteration) as e:
+        except (OSError, ValueError, LookupError, TypeError, StopIteration) as e:
             menu.message = 'not answering'
+            if menu.settings is None:
+                menu.open = False               # nothing to draw a menu from
             print(f'vposd: {e!r}', flush=True)
             time.sleep(1)
 

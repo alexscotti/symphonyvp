@@ -42,6 +42,13 @@ class ChooserTest(unittest.TestCase):
         s = light.stats(f, lv)
         self.assertEqual((s['rises'], s['falls'], s['changes_inside_scenes'], s['compressed_share']), (2, 0, 0, 0))
 
+    def test_level_without_omax_and_mostly_gaps(self):
+        self.assertEqual(light.need({'level': 0.5}, 1.0), 0.5, 'a frame with a level needs no omax')
+        # most frame gaps 0 or over a second (several recordings joined): no IndexError
+        f = [{'t': t, 'omax': 0.5, 'cut': 0} for t in (0, 0, 0, 5, 5, 5, 10, 10.04)]
+        s = light.stats(f, [0.5] * len(f))
+        self.assertIn('rises', s)
+
     def test_online_rises_in_time_and_falls_only_at_cuts(self):
         f = film((3, 1.0), (3, lambda i: 0.9 if i == 40 else 0.3), (3, 0.25))
         lv = light.online(f, 0.1, window=10, headroom=1.0, hysteresis=0.1, min_hold_s=1)

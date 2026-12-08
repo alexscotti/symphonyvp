@@ -427,7 +427,11 @@ static int drm_set_mode(const char *name, int fractional, int fp)
 		crtc.count_connectors = 1;
 		crtc.mode = *m;
 		crtc.mode_valid = 1;
-		int asked = set_tx_attr(name, 0);
+		/* Frame packing out: the transmitter's own depth, whatever Colour
+		 * Depth asks (3D Blu-ray is 8 bits, and the input is stored at 8).
+		 * Measured 2026-12-08: a JVC RS540 listing 1080p24 frame packing
+		 * showed no signal for it at 12 bits 4:4:4 and took it at 8. */
+		int asked = set_tx_attr(name, fp);
 		if (ioctl(drm_fd, DRM_IOCTL_MODE_SETCRTC, &crtc) < 0) {
 			int e = errno;
 			/* a depth the display or the mode cannot carry: the driver's own */

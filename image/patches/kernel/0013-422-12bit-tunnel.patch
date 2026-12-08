@@ -51,11 +51,19 @@ a minute of film):
   pixel; tonemap.ko's capture reads it).
 - A left crop of an odd number of pixels exchanged Cb and Cr (red for
   blue); no bit of the TV core's unpack register moves the phase.
+- The TV core repeats each chroma sample unless AMDV_TV_SWAP_CTRL6 bit 1 is
+  set, which interpolates (seen on the edges of coloured text in a 1080p
+  picture: 56 of 256 levels from the 10-bit path's picture with it clear,
+  the same look with it set). Set by default.
+- HDR10 4:2:2 (the same film with no Dolby Vision in the EDID) and SDR
+  4:2:2 at 2160p24 and 1080p24: the 10-bit path's picture within 2 levels
+  on film frames. That HDR10 picture has 7 codes in the slice either way:
+  the player sends 10-bit content there.
 
 diff -ru a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c
 --- a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c	2026-12-08 13:20:17
-+++ b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c	2026-12-08 15:04:35
-@@ -6510,3 +6510,231 @@
++++ b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c	2026-12-08 15:39:37
+@@ -6510,3 +6510,235 @@
  module_param(bypass_core1b_composer, uint, 0664);
  MODULE_PARM_DESC(bypass_core1b_composer, "\n bypass_core1b_composer\n");
  
@@ -92,7 +100,11 @@ diff -ru a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c b/c
 + *   vp_tv_swap5    AMDV_TV_SWAP_CTRL5 (bits 31-14 the nibble order, bit 4 the
 + *                  detunnel, 0xa)
 + *   vp_tv_422      AMDV_TV_SWAP_CTRL6 bit 29 (the input is 4:2:2)
-+ *   vp_tv_swap6    when vp_tv_swap6_wr, the whole of AMDV_TV_SWAP_CTRL6 first
++ *   vp_tv_swap6    when vp_tv_swap6_wr, the whole of AMDV_TV_SWAP_CTRL6 first.
++ *                  Bit 1 (the default) interpolates the chroma it splits; 0
++ *                  repeats each sample (measured: the edges of coloured
++ *                  text; no other bit of the register changes the picture
++ *                  but 13, 15 and 25, which break it)
 + *   vp_tv_bits     AMDV_TV_SWAP_CTRL7 bits 3-0 (input depth, stock 12)
 + * Called once a vsync from the video layer with vd1's frame and the size
 + * the core sees.
@@ -136,10 +148,10 @@ diff -ru a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c b/c
 +static uint vp_tv_422 = 1;
 +module_param(vp_tv_422, uint, 0664);
 +MODULE_PARM_DESC(vp_tv_422, "\n vp tunnel: AMDV_TV_SWAP_CTRL6 bit 29\n");
-+static uint vp_tv_swap6;
++static uint vp_tv_swap6 = 2;
 +module_param(vp_tv_swap6, uint, 0664);
 +MODULE_PARM_DESC(vp_tv_swap6, "\n vp tunnel: AMDV_TV_SWAP_CTRL6\n");
-+static uint vp_tv_swap6_wr;
++static uint vp_tv_swap6_wr = 1;
 +module_param(vp_tv_swap6_wr, uint, 0664);
 +MODULE_PARM_DESC(vp_tv_swap6_wr, "\n vp tunnel: write vp_tv_swap6\n");
 +static uint vp_tv_bits = 12;

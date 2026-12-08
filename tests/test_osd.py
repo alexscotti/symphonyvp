@@ -145,6 +145,63 @@ class OsdTest(unittest.TestCase):
             srv.server_close()
 
 
+class OsdMessagesTest(OsdTest):
+    def test_deleting_an_area_takes_what_it_shows(self):
+        o = self.osd()
+        o.show({'area': 'info', 'text': 'old', 'seconds': 0})
+        o.delete_area('info')
+        self.assertEqual(o.view()['showing'], {})
+        self.assertEqual(self.draw(), [])
+        o.set_area('info', {})
+        self.assertEqual(o.view()['showing'], {}, 'a new area of the same name starts empty')
+
+    def test_text_keeps_its_leading_spaces(self):
+        o = self.osd()
+        o.show({'area': 'info', 'text': '  indented  ', 'seconds': 0})
+        self.assertEqual(o.view()['showing']['info']['text'], '  indented')
+        o.show({'area': 'info', 'text': '   '})
+        self.assertNotIn('info', o.view()['showing'], 'blank text clears the area')
+
+
+@unittest.skipIf(vposd is None, 'Pillow not installed')
+class PictureAreaTest(unittest.TestCase):
+    """The picture's rectangle on a 1920x1080 output for a 3840x2160 frame of a
+    2.39 film (277-line bars), as the OSD's `within: picture` uses it."""
+    W, H = 1920, 1080
+
+    def area(self, window=(0, 0, 1, 1), crop=None, bars=(277, 277, 0, 0), frame_packing=False, shift=None):
+        x, y, w, h = window
+        t, b, l, r = bars
+        geo = {'window': {'x': x, 'y': y, 'width': w, 'height': h},
+               'crop': dict({'top': 0, 'bottom': 0, 'left': 0, 'right': 0}, **(crop or {})),
+               'shift': shift if shift is not None else round(y + h / 2 - 0.5, 5)}
+        st = {'geometry': geo, 'output': {'frame_packing': frame_packing},
+              'measured': {'left': l, 'right': 3839 - r, 'top': t, 'bottom': 2159 - b,
+                           'bars': {'top': t, 'bottom': b, 'left': l, 'right': r}}}
+        return [round(v) for v in vposd.Painter.picture_area(st, self.W, self.H)]
+
+    def test_letterboxed(self):
+        self.assertEqual(self.area()[1::2], [138, 942])
+
+    def test_anamorphic_crop_is_not_taken_twice(self):
+        c = 0.12808
+        self.assertEqual(self.area(window=(0, 6 / 1080, 1, 1068 / 1080), crop={'top': c, 'bottom': c})[1::2],
+                         [6, 1074])
+
+    def test_manual_crop(self):
+        self.assertEqual(self.area(crop={'top': 0.1})[1::2], [34, 926])
+
+    def test_stretch_with_pillarbox_cropped(self):
+        c = 484 / 3840
+        self.assertEqual(self.area(bars=(0, 0, 484, 484), crop={'left': c, 'right': c})[0::2], [0, 1920])
+
+    def test_frame_packing_is_one_eye(self):
+        c = 0.12808
+        self.assertEqual(self.area(window=(0, 6 / 1080, 1, 1068 / 1080), crop={'top': c, 'bottom': c},
+                                   frame_packing=True), [0, 0, 1920, 1080])
+        self.assertEqual(self.area(frame_packing=True, shift=0.05), [0, 54, 1920, 1080])
+
+
 class FakeApi:
     """vpapi as the menu sees it: settings, and a remote list with a search."""
     def __init__(self, paired):
@@ -295,6 +352,25 @@ class MenuPagesTest(unittest.TestCase):
         after = set(self.labels())
         self.assertIn('Fixed Source Peak', after - before)
         self.assertIn('Smoothing', before - after)
+
+    def test_rows_taken_away_keep_the_selection_in_range(self):
+        # another client turns Projector light off while the last Setup row is selected
+        self.api.call('PATCH', '/api/processor', {'light_mode': 'on'})
+        try:
+            self.m.refresh()
+            self.go('Setup')
+            n = len(self.m.rows())
+            self.m.sel = n - 1
+            self.api.call('PATCH', '/api/processor', {'light_mode': 'off'})
+            self.m.refresh()
+            rows = self.m.rows()
+            self.assertLess(len(rows), n)
+            self.assertLess(self.m.sel, len(rows))
+            self.assertNotIn(rows[self.m.sel][2], vposd.UNSELECTABLE)
+            self.assertLessEqual(self.m.top, self.m.sel)
+            self.assertLess(self.m.sel, self.m.top + vposd.VISIBLE_ROWS)
+        finally:
+            self.api.call('PATCH', '/api/processor', {'light_mode': 'off'})
 
     def test_move_skips_headers_and_scrolls(self):
         self.go('Setup')

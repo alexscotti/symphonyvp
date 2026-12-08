@@ -1527,7 +1527,10 @@ class Osd:
                 raise KeyError(name)
             del self.areas[name]
             self._write(self.areas_path, self.areas)
-            self._publish()
+            msgs = self._messages()
+            msgs.pop(name, None)                  # what it showed goes with it
+            self._write(self.path, msgs)
+            self._publish(msgs)
         return self.view()
 
     def show(self, body):
@@ -1545,7 +1548,7 @@ class Osd:
                 raise ValueError('seconds: 0 (until cleared) to 3600')
             msgs = self._messages()
             if text.strip():
-                msgs[name] = {'text': text.strip(), 'until': time.time() + secs if secs else 0}
+                msgs[name] = {'text': text.rstrip(), 'until': time.time() + secs if secs else 0}
             else:
                 msgs.pop(name, None)
             self._write(self.path, msgs)

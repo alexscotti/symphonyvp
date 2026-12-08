@@ -23,6 +23,19 @@ the silicon hands a 12-bit picture on to the HDR block this way is what
 this patch is for finding out. Known while it is on: the double-write copy
 (the look-ahead's picture) and vdin's histogram are of the packed bits.
 
+Measured on the Cube 2026-12-08 (AM9, LLDV 2160p24 4:2:2, one paused frame):
+- vdin's probe reads the packed components: the 12-bit luma is there, its
+  two lowest bits vary, and the 10-bit path's value is that value rounded.
+- core1a with register 0xe7 = 3 hands the unpacked picture on (0: black;
+  SWAP_CTRL0 bit 24 bypasses the unpack too). Luma is right and 12 bits of
+  it reach the HDR block: with the block made luma-only and a steep output
+  ramp, one slice of brightness shows 7 input codes on the 10-bit path and
+  31 through the tunnel, the 7 on every fourth of the 31.
+- NOT SOLVED: chroma. The picture leaves core1a as 4:2:2 (Cb and Cr on
+  alternate pixels of one channel, which the video layer takes as both), so
+  the colours are wrong. No bit of SWAP_CTRL5 (5-13) or of register 0xe7
+  changes that. Something after the unpack has to split it.
+
 diff -ru a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c
 --- a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c	2026-12-08 13:20:17
 +++ b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c	2026-12-08 13:21:57
@@ -48,8 +61,8 @@ diff -ru a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c b/c
 + *   vp_tun_swap5   AMDV_CORE1A_SWAP_CTRL5 (stock detunnel 0xb0b4001a; 0xa off)
 + *   vp_tun_ctrl1   core1a control register 1 (0x70 | bypass: 1 composer,
 + *                  2 colour conversion, 4 display mapping)
-+ *   vp_tun_diag    core1a register 0xe7 (stock writes 3 with the detunnel
-+ *                  in its newer flow); written when vp_tun_diag_wr
++ *   vp_tun_diag    core1a register 0xe7 (written when vp_tun_diag_wr): 3 hands
++ *                  the unpacked picture on; 0 runs the core's own stages (black)
 + *   vp_tun_bypass  AMDV_CORE1A_SWAP_CTRL0 bit 24
 + *   vp_tun_gen     write any new value to program the core again
 + * Called once a vsync from the video layer with vd1's frame and the size
@@ -64,10 +77,10 @@ diff -ru a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c b/c
 +static uint vp_tun_ctrl1 = 0x77;
 +module_param(vp_tun_ctrl1, uint, 0664);
 +MODULE_PARM_DESC(vp_tun_ctrl1, "\n vp tunnel: core1a control register 1\n");
-+static uint vp_tun_diag;
++static uint vp_tun_diag = 3;
 +module_param(vp_tun_diag, uint, 0664);
 +MODULE_PARM_DESC(vp_tun_diag, "\n vp tunnel: core1a register 0xe7\n");
-+static uint vp_tun_diag_wr;
++static uint vp_tun_diag_wr = 1;
 +module_param(vp_tun_diag_wr, uint, 0664);
 +MODULE_PARM_DESC(vp_tun_diag_wr, "\n vp tunnel: write vp_tun_diag\n");
 +static uint vp_tun_bypass;

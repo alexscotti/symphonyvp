@@ -422,10 +422,28 @@ static int read_config(struct opts *o, const char *path)
 	return bad;
 }
 
-static time_t mtime_of(const char *path)
+/* What tells one write of a file from the next: vpapi replaces it by rename,
+ * often twice in one second, so whole-second times are not enough. */
+struct fstamp {
+	long long sec, nsec, size, ino;
+};
+
+static struct fstamp stamp_of(const char *path)
 {
 	struct stat st;
-	return stat(path, &st) ? 0 : st.st_mtime;
+	struct fstamp z = { 0 };
+	if (stat(path, &st))
+		return z;
+	z.sec = st.st_mtim.tv_sec;
+	z.nsec = st.st_mtim.tv_nsec;
+	z.size = st.st_size;
+	z.ino = st.st_ino;
+	return z;
+}
+
+static int stamp_same(struct fstamp a, struct fstamp b)
+{
+	return a.sec == b.sec && a.nsec == b.nsec && a.size == b.size && a.ino == b.ino;
 }
 
 #define PEAK_FLOOR_PQ 0.5
@@ -1683,9 +1701,9 @@ int main(int argc, char **argv)
 		}
 		a++;
 	}
-	time_t config_mtime = 0;
+	struct fstamp config_stamp = { 0 };
 	if (config) {
-		config_mtime = mtime_of(config);
+		config_stamp = stamp_of(config);
 		read_config(&o, config);
 	}
 	make_x_axis();
@@ -1897,9 +1915,9 @@ int main(int argc, char **argv)
 			if (!light.on)
 				light.applied = 1;
 			/* A changed config file applies from the next frame. */
-			time_t m;
-			if (config && (m = mtime_of(config)) != config_mtime) {
-				config_mtime = m;
+			struct fstamp m;
+			if (config && !stamp_same(m = stamp_of(config), config_stamp)) {
+				config_stamp = m;
 				read_config(&o, config);
 				la_reset(&la);		/* new settings: a new window */
 				fn = pl_find_tone_map_function(o.curve);

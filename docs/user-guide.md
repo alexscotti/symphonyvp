@@ -330,7 +330,11 @@ shows both, which one is running, and which one starts next.
 - **Install update file**: choose a `symphonyvp-cube-<version>.vpupdate`
   file. The box checks every part of it, writes it into the slot that is not
   running and restarts into it (about a minute without picture). The version
-  you were running stays installed.
+  you were running stays installed. If an update fails while installing (not
+  enough space, for example), the box stays on the version it runs.
+- While a newly installed version is still being checked (the first five
+  minutes after it starts), another update is refused: the previous version
+  is the one to fall back to.
 - If the new version does not come up properly within three minutes (its web
   page does not answer, or the video input does not start), the box goes back
   to the previous version by itself, and the page says what happened.

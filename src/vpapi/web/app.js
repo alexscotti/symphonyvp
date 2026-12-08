@@ -476,7 +476,7 @@ function renderTune() {
         control(e, p[e.key], async v => {
           try {
             state.settings = await api('PATCH', `/api/profiles/${p.id}`, { [e.key]: v });
-            if (e.key === 'mode') renderTune(); else $('#tune-undo').disabled = !state.settings.can_undo;
+            if (state.whenProfile.has(e.key)) renderTune(); else $('#tune-undo').disabled = !state.settings.can_undo;
           } catch (err) { toast(err.message); renderTune(); }
         }),
         e.help ? el('span', { class: 'help' }, e.help) : null));
@@ -559,7 +559,11 @@ function renderEdid() {
     form.replaceChildren(...state.schema.processor.filter(e => e.group === 'INPUT' && visible(e, proc)).map(e =>
       el('label', { class: 'field' }, el('span', {}, e.label),
         control(e, proc[e.key], async v => {
-          try { state.settings = await api('PATCH', '/api/processor', { [e.key]: v }); render(); loadEdid(); }
+          try {
+            state.settings = await api('PATCH', '/api/processor', { [e.key]: v });
+            if (state.whenProc.has(e.key)) document.activeElement?.blur();   // others follow it: redraw
+            render(); loadEdid();
+          }
           catch (err) { toast(err.message); }
         }),
         e.help ? el('div', { class: 'help' }, e.help) : null)));
@@ -595,7 +599,11 @@ function procForm(el_, group) {
   el_.replaceChildren(...state.schema.processor.filter(e => e.group === group && visible(e, proc)).map(e =>
     el('label', { class: 'field' }, el('span', {}, e.label),
       control(e, proc[e.key], async v => {
-        try { state.settings = await api('PATCH', '/api/processor', { [e.key]: v }); render(); loadScreen(); }
+        try {
+          state.settings = await api('PATCH', '/api/processor', { [e.key]: v });
+          if (state.whenProc.has(e.key)) document.activeElement?.blur();     // others follow it: redraw
+          render(); loadScreen();
+        }
         catch (err) { toast(err.message); }
       }),
       e.help ? el('div', { class: 'help' }, e.help) : null)));
@@ -865,6 +873,10 @@ function stopLive() {
 async function main() {
   [state.schema, state.settings, state.status] = await Promise.all([
     api('GET', '/api/schema'), api('GET', '/api/settings'), api('GET', '/api/status')]);
+  // the settings other settings' `when` depends on: a change of one redraws its form
+  const whenKeys = list => new Set(list.flatMap(e => Object.keys(e.when || {})));
+  state.whenProfile = whenKeys(state.schema.profile);
+  state.whenProc = whenKeys(state.schema.processor);
   $('#dash-profile').addEventListener('change', e => setActive(e.target.value));
   $('#dash-processing').addEventListener('change', async e => {
     try { state.settings = await api('PATCH', '/api/processor', { processing: e.target.value }); render(); }

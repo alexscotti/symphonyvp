@@ -17,7 +17,7 @@ if [ ! -f "$P/.built" ]; then
 fi
 mkdir -p /out/bin /out/lib
 gcc -O2 -Wall -Wextra -o /out/bin/vpd /repo/src/vpd/vpd.c -I"$P/install/include" -L"$P/install/lib" \
-  -lplacebo -lm -Wl,-rpath,'$ORIGIN/../lib'
+  -lplacebo -lm -pthread -Wl,-rpath,'$ORIGIN/../lib'
 so=$(readelf -d "$P/install/lib/libplacebo.so" | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p')
 cp -L "$P/install/lib/libplacebo.so" "/out/lib/$so"
 echo "vpd built; libplacebo $LIBPLACEBO_TAG as $so"; readelf -d /out/bin/vpd | grep -E "NEEDED|RUNPATH"

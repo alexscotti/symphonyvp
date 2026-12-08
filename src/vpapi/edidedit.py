@@ -67,20 +67,38 @@ def cta_ext(obj):
     return None
 
 
+def cta_exts(obj):
+    return [ext for ext in obj.get('extensions', []) if 'data_blocks' in ext]
+
+
 def find(obj, **match):
-    ext = cta_ext(obj)
-    for db in (ext or {}).get('data_blocks', []):
-        if all(db.get(k) == v for k, v in match.items()):
-            return db
+    """The first data block that matches, in any CTA extension."""
+    for ext in cta_exts(obj):
+        for db in ext['data_blocks']:
+            if all(db.get(k) == v for k, v in match.items()):
+                return db
     return None
+
+
+def add_block(obj, block):
+    """Add a data block to the first CTA extension it fits in; answers the
+    normalized object (as normalize)."""
+    last = None
+    for ext in cta_exts(obj):
+        ext['data_blocks'].append(block)
+        pad = ext.get('padding')
+        ext['padding'] = ''
+        try:
+            return normalize(obj)
+        except EditError as e:
+            last = e
+            ext['data_blocks'].remove(block)
+            ext['padding'] = pad
+    raise last or EditError('this EDID has no CTA-861 extension to carry these')
 
 
 def dv_block(obj):
-    for ext in obj.get('extensions', []):
-        for db in ext.get('data_blocks', []):
-            if db.get('kind') == 'dolby_vision':
-                return db
-    return None
+    return find(obj, kind='dolby_vision')
 
 
 # ---- features: HDR10, HLG, BT.2020, HDR10+, Dolby Vision, 3D -----------------------
@@ -169,13 +187,18 @@ def features(obj):
 def set_features(obj, want):
     """want: {feature: bool} for the features to change. Answers the
     normalized object."""
-    ext = cta_ext(obj)
-    if ext is None:
+    if cta_ext(obj) is None:
         raise EditError('this EDID has no CTA-861 extension to carry these')
-    blocks = ext['data_blocks']
+    added = []                       # new blocks: each goes in the first extension it fits in
 
     def changed():
-        ext['padding'] = ''          # the block set changed: let encode re-pad
+        for e in cta_exts(obj):
+            e['padding'] = ''        # the block set changed: let encode re-pad
+
+    def drop(block=None, kind=None):
+        for e in cta_exts(obj):
+            e['data_blocks'] = [db for db in e['data_blocks']
+                                if db is not block and (kind is None or db.get('kind') != kind)]
 
     for key, bit in (('hdr10', EOTF_PQ), ('hlg', EOTF_HLG)):
         if key not in want:
@@ -183,21 +206,23 @@ def set_features(obj, want):
         hs = find(obj, block='hdr_static_metadata')
         if want[key]:
             if hs is None:
+                hs = next((b for b in added if b.get('block') == 'hdr_static_metadata'), None)
+            if hs is None:
                 hs = dict(DEFAULT_HDR_STATIC)
-                blocks.append(hs)
+                added.append(hs)
             hs['eotf'] = (hs.get('eotf', 0) or 0) | bit | EOTF_SDR
             changed()
         elif hs is not None:
             hs['eotf'] = (hs.get('eotf', 0) or 0) & ~bit
             if hs['eotf'] & ~EOTF_SDR == 0:      # nothing but SDR left: no HDR block
-                blocks.remove(hs)
+                drop(block=hs)
             changed()
     if 'bt2020' in want:
         col = find(obj, block='colorimetry')
         if want['bt2020']:
             if col is None:
                 col = dict(DEFAULT_COLORIMETRY)
-                blocks.append(col)
+                added.append(col)
             col['BT2020YCC'] = col['BT2020RGB'] = True
             changed()
         elif col is not None:
@@ -207,12 +232,12 @@ def set_features(obj, want):
                                ('dolbyvision', 'dolby_vision', DEFAULT_DV)):
         if key not in want:
             continue
-        present = any(db.get('kind') == kind for db in blocks)
+        present = find(obj, kind=kind) is not None
         if want[key] and not present:
-            blocks.append(dict(default))
+            added.append(dict(default))
             changed()
         elif not want[key] and present:
-            ext['data_blocks'] = blocks = [db for db in blocks if db.get('kind') != kind]
+            drop(kind=kind)
             changed()
     if 'threed' in want:
         h = hdmi_block(obj)
@@ -224,7 +249,10 @@ def set_features(obj, want):
             set_3d(h, want['threed'])
             if h.get('hdmi_video_hex') != before:
                 changed()
-    return normalize(obj)
+    out = normalize(obj)
+    for block in added:
+        out = add_block(obj, block)
+    return out
 
 
 # ---- Dolby Vision v2 metadata, in people's units ----------------------------------
@@ -302,6 +330,10 @@ def handle(req):
     """POST /api/edid/edit: {json, op, ...} -> {json, features, dv, bytes, summary}.
     op: 'validate' (normalize), 'features' (with `set`: {feature: bool}),
     'dv' (with `set`: dv form values)."""
+    if not isinstance(req, dict):
+        raise EditError('a JSON object is needed')
+    if not isinstance(req.get('set') or {}, dict):
+        raise EditError('set: an object is needed')
     obj = parse(req.get('json'))
     op = req.get('op', 'validate')
     if op == 'validate':
@@ -356,8 +388,8 @@ def add_lldv(raw, nits):
         if 'data_blocks' in e:
             e['data_blocks'] = [db for db in e['data_blocks'] if db.get('kind') != 'dolby_vision']
             e['padding'] = ''
-    ext['data_blocks'].append(dict(DEFAULT_DV))
     try:
+        add_block(obj, dict(DEFAULT_DV))
         new, _ = set_dv(obj, {'max_cdm2': nits, 'interface': 'low_latency'})
     except EditError as e:
         raise EditError(f'Dolby Vision does not fit in this EDID ({e})')

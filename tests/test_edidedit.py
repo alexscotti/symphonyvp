@@ -66,6 +66,39 @@ class EditorTest(unittest.TestCase):
         self.assertNotIn('HDR10+', v['summary']['hdr'])
         self.assertFalse(v['features']['threed'])
 
+    def two_extensions(self, first_fill=0):
+        """SAMSUNG with HDR10 and BT.2020 in a SECOND CTA extension; the first
+        filled with `first_fill` bytes of a vendor block (to leave no room)."""
+        blk = SAMSUNG[128:256]
+        dbs, dtds = E.cta_blocks(blk)
+        fill = []
+        while first_fill > 0:
+            n = min(31, first_fill - 1)
+            fill.append(E.mk_db(3, [0x00, 0x00, 0x00] + [0] * (n - 3)))
+            first_fill -= n + 1
+        first = E.cta_build((blk[0], blk[1], blk[3]), dbs + fill, [] if first_fill or fill else dtds)
+        second = E.cta_build((2, 3, 0), [E.mk_db(7, [0x05, 0x01], 6), E.mk_db(7, [0xC0, 0x00], 5)], [])
+        b = bytearray(SAMSUNG[:128]); b[126] = 2; E.fix_checksum(b)
+        return bytes(b) + bytes(first) + bytes(second)
+
+    def test_every_cta_extension(self):
+        raw = self.two_extensions()
+        f = edit(raw)['features']
+        self.assertEqual((f['hdr10'], f['bt2020']), (True, True), 'read from the second extension')
+        v = edit(raw, 'features', {'hdr10': False})
+        self.assertNotIn('HDR10', v['summary']['hdr'])
+        v = edit(raw, 'features', {'hdr10': True, 'hlg': True})
+        blocks = [db for e in X.parse(v['json'])['extensions'] for db in e.get('data_blocks', [])
+                  if db.get('block') == 'hdr_static_metadata']
+        self.assertEqual(len(blocks), 1, 'one HDR block in all')
+        self.assertEqual(v['summary']['hdr'], ['SDR', 'HDR10', 'HLG'])
+
+    def test_dolby_vision_goes_where_it_fits(self):
+        raw = self.two_extensions(first_fill=120 - sum(len(d) for d in E.cta_blocks(SAMSUNG[128:256])[0]))
+        got = X.add_lldv(raw, 1000)
+        exts = X.parse(X.to_json(got))['extensions']
+        self.assertTrue(any(db.get('kind') == 'dolby_vision' for db in exts[1].get('data_blocks', [])))
+
     def test_errors(self):
         with self.assertRaises(X.EditError):
             X.handle({'json': '{nope', 'op': 'validate'})

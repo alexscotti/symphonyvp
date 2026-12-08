@@ -91,5 +91,35 @@ int main(void)
 		rate_watch_step(&w, 6000, 2160); rate_watch_step(&w, 6000, 2160);
 		CHECK("rate_watch_lines", rate_watch_step(&w, 6000, 2160), "no restart");
 	}
+	CHECK("out_height_interlaced", out_height(540, 1) == 1080 && out_height(240, 1) == 480 &&
+	      out_height(1080, 0) == 1080 && out_height(2160, 0) == 2160, "%d %d", out_height(540, 1), out_height(240, 1));
+	{	/* the relock watchdog */
+		struct relock r = { 0 };
+		int n = 0;
+		/* standby, measured: clock 0 or tens of kHz, status unstable/no signal: never */
+		for (int i = 0; i < 300; i++)
+			n += relock_step(&r, 0, 0, i % 7 == 0 ? 62500 : 0, i, 15);
+		CHECK("relock_standby_never", n == 0, "%d re-announces", n);
+		/* a source driving the link, never locking: at 15 s, then 15/15, then every 60 */
+		struct relock s2 = { 0 };
+		int at[8], k = 0;
+		for (int t = 0; t <= 200 && k < 8; t++)		/* seconds after 1000: the box's clock is never 0 */
+			if (relock_step(&s2, 0, 0, 148500000, 1000 + t, 15))
+				at[k++] = t;
+		CHECK("relock_backoff", k >= 5 && at[0] == 15 && at[1] == 30 && at[2] == 45 && at[3] == 105 && at[4] == 165,
+		      "%d: %d %d %d %d %d", k, at[0], at[1], at[2], at[3], at[4]);
+		/* the clock lost (source off) resets the backoff */
+		relock_step(&s2, 0, 0, 0, 1201, 15);
+		int again = 0;
+		for (int t = 202; t <= 230; t++)
+			if (relock_step(&s2, 0, 0, 148500000, 1000 + t, 15)) { again = t; break; }
+		CHECK("relock_reset_by_no_clock", again == 217, "first again at %d", again);
+		/* capturing: nothing */
+		struct relock s3 = { 0 };
+		n = 0;
+		for (int t = 0; t < 100; t++)
+			n += relock_step(&s3, 1, 1, 148500000, t, 15);
+		CHECK("relock_capturing", n == 0, "%d", n);
+	}
 	return fails != 0;
 }

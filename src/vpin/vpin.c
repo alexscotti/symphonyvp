@@ -22,13 +22,14 @@
  * list is /sys/class/amhdmitx/amhdmitx0/disp_cap; nothing is changed when the
  * output already matches.
  *
- * Relock (--relock-s, 15 by default; 0 off): when the input stays unstable
- * (a source is there, but the receiver never locks) that long without capture
- * running, the input is re-announced (HDMI_IOC_EDID_UPDATE_WITH_PORT: a
- * hot-plug pulse with the EDID it already has), so the source handshakes
- * again. Measured once after a Dolby Vision title stopped: the receiver
- * cycled unstable until a re-announce. At most every --relock-s, every 60 s
- * after 3 tries in a row. "No signal" (no source) is left alone.
+ * Relock (--relock-s, 15 by default; 0 off): when a source drives the link
+ * (the receiver's TMDS clock) but the receiver does not lock that long
+ * without capture running, the input is re-announced
+ * (HDMI_IOC_EDID_UPDATE_WITH_PORT: a hot-plug pulse with the EDID it already
+ * has), so the source handshakes again. Measured once after a Dolby Vision
+ * title stopped: the receiver cycled unstable until a re-announce. At most
+ * every --relock-s, every 60 s after 3 tries in a row. A source in standby (no
+ * clock) is left alone, whatever the status says (logic.h relock_step).
  *
  * Placement (/run/symphonyvp/geometry, written by vpapi; one line
  * "crop T L B R window X Y W H stretch S"): the input picture less the crop
@@ -1057,8 +1058,9 @@ int main(int argc, char **argv)
 	int start_fails = 0;		/* START_DEC refused in a row */
 	double next_start = 0, next_rate_read = 0;
 	struct rate_watch rw = { 0 };
-	double unstable_since = 0, last_relock = 0;
-	int relocks = 0;
+	struct relock rl = { 0 };
+	double next_clock_read = 0;
+	int clock_hz = 0;
 	struct tvin_info_s cur;
 	memset(&cur, 0, sizeof(cur));
 	struct timespec nap = { poll_ms / 1000, (long)(poll_ms % 1000) * 1000000L };
@@ -1128,8 +1130,9 @@ int main(int argc, char **argv)
 			 * 2160p24hz: Cannot allocate memory"). Capture is stopped here,
 			 * its buffers released. */
 			static char rx[2048];
-			int vact = 0, rate = 0;
+			int vact = 0, rate = 0, interlaced = 0;
 			if (read_file(RX_INFO, rx, sizeof(rx)) == 0) {
+				interlaced = rx_field(rx, "Interlace") == 1;
 				src_w = rx_field(rx, "Hactive");
 				if (strstr(rx, "YUV420"))
 					src_w *= 2;	/* the receiver counts 4:2:0 at half width */
@@ -1162,7 +1165,7 @@ int main(int argc, char **argv)
 				logf_("vpin: 3D: frame packed input, %d lines an eye", eye);
 			int force = set_3d(eye, rate, match) | pending_force;
 			pending_force = 0;
-			out_h = eye ? eye : vact;
+			out_h = eye ? eye : out_height(vact, interlaced);	/* src_h stays the field */
 			out_rate = rate;
 			if (match && match_output(out_h, out_rate, force) < 0 && force && out_3d == 1) {
 				/* the 3D switch is not left on a plain mode: the left eye
@@ -1191,24 +1194,18 @@ int main(int argc, char **argv)
 		} else if (!started && changed) {
 			describe("waiting", &info);
 		}
-		/* relock: a source is there but the receiver does not lock */
-		int unstable = !started && (info.status == TVIN_SIG_STATUS_UNSTABLE ||
-					    info.status == TVIN_SIG_STATUS_NOTSUP);
-		if (started)
-			relocks = 0;
-		if (!unstable) {
-			unstable_since = 0;
-		} else if (relock_s > 0) {
-			double t = now_s();
-			int wait = relocks >= 3 ? 60 : relock_s;
-			if (unstable_since == 0)
-				unstable_since = t;
-			if (t - unstable_since >= relock_s && t - last_relock >= wait) {
-				relocks++;
-				logf_("vpin: relock: input %s for %.0f s; re-announcing it (try %d)",
-				      status_str(info.status), t - unstable_since, relocks);
+		/* relock: a source drives the link but the receiver does not lock */
+		if (!started && now_s() >= next_clock_read) {	/* its clock once a second */
+			static char rxc[2048];
+			next_clock_read = now_s() + 1;
+			clock_hz = read_file(RX_INFO, rxc, sizeof(rxc)) == 0 ? rx_field(rxc, "TMDS clock") : 0;
+		}
+		{
+			double t = now_s(), since = rl.since;
+			if (relock_step(&rl, started, stable, clock_hz, t, relock_s)) {
+				logf_("vpin: relock: input %s with a %d MHz link for %.0f s; re-announcing it (try %d)",
+				      status_str(info.status), clock_hz / 1000000, t - (since ? since : t), rl.tries);
 				reannounce(port_num);
-				last_relock = t;
 			}
 		}
 		{

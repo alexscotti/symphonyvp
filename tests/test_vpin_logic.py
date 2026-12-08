@@ -44,8 +44,14 @@ class VpinLogicTest(unittest.TestCase):
     def test_rates(self):
         self.check('rate_class', 'rate_60_not_fractional', 'median3', 'rate_watch_measured_60', 'rate_watch_three', 'rate_watch_steady', 'rate_watch_unknown_start', 'rate_watch_lines')
 
+    def test_relock(self):
+        self.check('relock_standby_never', 'relock_backoff', 'relock_reset_by_no_clock', 'relock_capturing')
+
     def test_frame_packing_layout(self):
         self.check('fp_layout')
+
+    def test_interlaced_output_height(self):
+        self.check('out_height_interlaced')
 
     def test_colour_depth(self):
         self.check('tx_attr_depths', 'tx_attr_automatic')

@@ -116,4 +116,51 @@ static inline int rate_watch_step(struct rate_watch *w, int rate_x100, int lines
 	}
 	return ++w->differ >= 3;
 }
+/* The output height for an input of `vactive` lines: the receiver counts an
+ * interlaced input's FIELD (1080i: Interlace 1, Vactive 540, measured
+ * 2026-12-08 from an Oppo at 1080i 59.94, which went out as 480p60), so its
+ * frame is twice that. */
+static inline int out_height(int vactive, int interlaced)
+{
+	return interlaced ? vactive * 2 : vactive;
+}
+
+/* The relock watchdog: a source driving the link (TMDS clock above
+ * RELOCK_CLOCK_HZ) that the receiver will not lock while capture is off is
+ * re-announced after relock_s, then every relock_s, every 60 s after 3 tries
+ * in a row. Measured 2026-12-08: a source in standby reads a clock of 0 (now
+ * and then a few tens of kHz of noise) while the status flips between
+ * unstable and no signal, so the status alone cannot tell a sleeping source
+ * from a stuck receiver; a locked-out receiver reports no signal after ~6 s
+ * of unstable (rx_nosig_monitor), so no signal WITH a clock counts too. */
+#define RELOCK_CLOCK_HZ 20000000		/* the slowest HDMI link is 25 MHz */
+
+struct relock {
+	double since, last;	/* stuck since; the last re-announce (0: none) */
+	int tries;		/* re-announces in a row */
+};
+
+/* 1: re-announce the input now */
+static inline int relock_step(struct relock *r, int started, int stable, int clock_hz, double t, int relock_s)
+{
+	int active = clock_hz > RELOCK_CLOCK_HZ;
+
+	if (started || !active) {
+		r->since = 0;
+		r->tries = 0;		/* a new source, or a lock: start counting again */
+		return 0;
+	}
+	if (stable || relock_s <= 0) {
+		r->since = 0;
+		return 0;
+	}
+	if (r->since == 0)
+		r->since = t;
+	if (t - r->since >= relock_s && t - r->last >= (r->tries >= 3 ? 60 : relock_s)) {
+		r->tries++;
+		r->last = t;
+		return 1;
+	}
+	return 0;
+}
 #endif

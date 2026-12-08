@@ -339,11 +339,6 @@ PROCESSOR_SCHEMA = [
      'unit': 'nits', 'choices': [[n, f'{n:,}'] for n in edidedit.LLDV_ALL], 'default': 3857,
      'when': {'edid_lldv': 'on', 'lldv_mode': 'custom'},
      'help': 'The peak the player maps the picture to: every value the Dolby Vision block can hold.'},
-    {'key': 'lldv_12bit', 'group': 'INPUT', 'label': 'LLDV 12-bit', 'type': 'choice',
-     'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off',
-     'help': 'A Dolby Vision low latency picture arrives with 12 bits a colour. Off: the processor '
-             'works on 10 of them. On (experimental): all 12 reach the tone mapping, for a picture '
-             'sent as YCbCr 4:2:2. Changing it restarts the input: the picture blinks.'},
 ]
 KNEE = {'low': 0.2, 'medium': 0.4, 'high': 0.7}
 KNEE_RANGE = {'narrow': (0.2, 0.7), 'normal': (0.1, 0.8), 'wide': (0.05, 0.9)}
@@ -684,12 +679,6 @@ class Store:
             if read_text(path) != proc.get('stereo', 'auto') + '\n':
                 with open(path + '.tmp', 'w') as f:
                     f.write(proc.get('stereo', 'auto') + '\n')
-                os.replace(path + '.tmp', path)
-            path = os.path.join(self.run_dir, 'lldv_12bit')        # vpin: LLDV's 12 bits through the tunnel
-            want = '1\n' if proc.get('lldv_12bit', 'off') == 'on' else '0\n'
-            if read_text(path) != want:
-                with open(path + '.tmp', 'w') as f:
-                    f.write(want)
                 os.replace(path + '.tmp', path)
             path = os.path.join(self.run_dir, 'output_depth')      # vpin: the output's colour depth
             if read_text(path) != f"{p.get('output_depth', 0)}\n":

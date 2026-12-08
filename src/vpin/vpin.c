@@ -163,12 +163,14 @@ static void route_to_video(void)
 /* The output's colour depth (from vpapi): "8", "10" or "12", else the
  * driver's own choice. Read at each mode set; a change sets the mode again. */
 #define OUT_DEPTH "/run/symphonyvp/output_depth"
-/* LLDV's 12 bits (from vpapi): "1" has vdin carry a Dolby Vision low latency
- * 4:2:2 input as the receiver's 8-bit 4:4:4 tunnel, which a core in front of
- * the video layer unpacks (kernel patch 0013); "0" or no file, vdin stores it
- * at 10 bits. The kernel reads its parameter when capture starts. */
-#define LLDV_12BIT "/run/symphonyvp/lldv_12bit"
-#define LLDV_TUNNEL "/sys/module/aml_media/parameters/vp_lldv_tunnel"
+/* A YCbCr 4:2:2 input's 12 bits (HDMI carries 4:2:2 at 12 whatever the
+ * source's depth): "1" has vdin, which stores 10 bits at most, carry it as
+ * the receiver's 8-bit 4:4:4 tunnel, which a core in front of the video
+ * layer unpacks (kernel patch 0013). The kernel reads it when capture
+ * starts. Set for every progressive 2D 4:2:2 input; not for frame packing
+ * (stored 8-bit, and shown by the kernel's own 3D path) or an interlaced
+ * input (the deinterlacer would work on the packed bytes). */
+#define TUNNEL_422 "/sys/module/aml_media/parameters/vp_422_tunnel"
 #define FP422_FLAG "/run/symphonyvp/fp422"		/* to vpapi: withdraw 4:2:2 from the EDID (logic.h) */
 #define OE_SEQ "/sys/module/aml_media/parameters/vp_oe_seq"
 #define DISP_CAP_3D "/sys/class/amhdmitx/amhdmitx0/disp_cap_3d"
@@ -935,9 +937,9 @@ static void apply_geometry(int force)
 		}
 		pt = (int)lround(vt); pb += (int)lround(vb); pl = (int)lround(hl); pr = (int)lround(hr);
 		/* The left edge on an even pixel: a 4:2:2 picture's Cb and Cr
-		 * alternate from the first pixel shown, and LLDV's 12-bit tunnel is
+		 * alternate from the first pixel shown, and the 12-bit tunnel is
 		 * unpacked from there (an odd edge exchanged them: red for blue,
-		 * measured 2026-12-08). */
+		 * measured 2026-12-08; the kernel keeps its own start even too). */
 		pl &= ~1;
 		snprintf(axis, sizeof(axis), "%ld %ld %ld %ld", lround(x0), lround(y0),
 			 lround(x1) - 1, lround(y1) - 1);
@@ -1101,15 +1103,8 @@ int main(int argc, char **argv)
 		 * so the output mode is set the proven way, with capture stopped
 		 * (its buffers released). */
 		{
-			static long long depth_mtime = -1, stereo_mtime = -1, tunnel_mtime = -1;
-			long long m = mtime_of(LLDV_12BIT);
-
-			if (m != tunnel_mtime) {	/* LLDV's 12 bits: the start reads it */
-				if (tunnel_mtime != -1)
-					restart_capture |= started;
-				tunnel_mtime = m;
-			}
-			m = mtime_of(OUT_DEPTH);
+			static long long depth_mtime = -1, stereo_mtime = -1;
+			long long m = mtime_of(OUT_DEPTH);
 
 			if (m != depth_mtime) {		/* a new colour depth: the mode again */
 				if (depth_mtime != -1) {
@@ -1189,12 +1184,8 @@ int main(int argc, char **argv)
 			 * which is frame packing whatever the format): HDR10 and Dolby
 			 * Vision low latency were tone mapped from 8 bits. */
 			write_file("/sys/class/vdin/vdin0/attr", eye ? "color_depth 8" : "color_depth 0");
-			if (access(LLDV_TUNNEL, W_OK) == 0) {
-				char want[8] = "0";
-
-				read_file(LLDV_12BIT, want, sizeof(want));
-				write_file(LLDV_TUNNEL, want[0] == '1' ? "1" : "0");
-			}
+			if (access(TUNNEL_422, W_OK) == 0)
+				write_file(TUNNEL_422, tunnel_422(cap_422, eye, interlaced) ? "1" : "0");
 			if (eye)
 				logf_("vpin: 3D: frame packed input, %d lines an eye", eye);
 			int force = set_3d(eye, rate, match) | pending_force;

@@ -447,6 +447,7 @@ static int stamp_same(struct fstamp a, struct fstamp b)
 }
 
 #define PEAK_FLOOR_PQ 0.5
+#define GAP_NS 1000000000ULL	/* more than this between measured frames: another stream */
 #define DARK_BOOST_MAX_EV 2.0
 #define LLDV_OVER 1.05		/* an LLDV picture's peak may read this much above its target */
 #define LLDV_DISTRUST 1.25	/* ... but not this much: the player did not map to our target */
@@ -658,6 +659,7 @@ struct engine {
 	double s_peak, s_avg;		/* smoothed, PQ; s_peak < 0: no frame yet */
 	double s_raw;			/* the peak not floored, smoothed the same way */
 	double s_cavg;			/* the curve's average (curve_avg_pq), smoothed the same way */
+	uint64_t last_ns;		/* the last measured frame's time (a gap: start afresh) */
 };
 
 struct step {
@@ -714,6 +716,14 @@ static int engine_frame(struct engine *e, const struct opts *o,
 		double cap = nits_to_pq(lim);
 		r->peak_pq = fmin(r->peak_pq, fmax(cap, peak_floor(o)));
 		r->raw_peak_pq = fmin(r->raw_peak_pq, cap);
+	}
+	/* A gap in the frames (an HDMI re-sync, another stream; a pause still
+	 * delivers frames): nothing is carried over from before it. */
+	int gap = e->last_ns && f->time_ns > e->last_ns && f->time_ns - e->last_ns > GAP_NS;
+	e->last_ns = f->time_ns;
+	if (gap && e->s_peak >= 0) {
+		e->s_peak = -1;
+		r->cut = r->la_break = 1;
 	}
 	if (e->s_peak < 0) {
 		e->s_peak = r->peak_pq;

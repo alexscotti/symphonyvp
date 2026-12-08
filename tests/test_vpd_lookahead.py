@@ -120,6 +120,18 @@ class LookaheadTest(unittest.TestCase):
         self.assertGreater(sp[100], sp[130])
         self.assertGreater(sp[130], 213)
 
+    def test_gap_starts_afresh(self):
+        # one stream, then another a minute later with the same average and a brighter peak: nothing is
+        # carried over the gap (the smoothed peak starts at the new frame's, a cut), and with look-ahead
+        # the old stream's last frames do not rise toward the new one's highlight
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, b74=3000)} for i in range(40)]
+        frames += [{'f': 40 + i, 't': 60 + i / 24, 'h': self.hist(b30=1000000, b110=3000)} for i in range(40)]
+        for la in (0, 10):
+            got = self.replay(la, frames, smoothing=80)
+            self.assertEqual(got[40]['cut'], 1, f'lookahead {la}')
+            self.assertAlmostEqual(got[40]['sp'], got[40]['pk'], delta=0.01 * got[40]['pk'], msg=f'lookahead {la}')
+            self.assertAlmostEqual(got[39]['sp'], got[20]['sp'], delta=1, msg=f'lookahead {la}')
+
     def test_source_peak_limit(self):
         frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b100=3000), 'cll': 600, 'mmax': 1000}
                   for i in range(30)]

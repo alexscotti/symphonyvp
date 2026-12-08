@@ -23,6 +23,20 @@ int main(void)
 		}
 		CHECK("rate_class", bad < 0, "%d", bad >= 0 ? in[bad] : 0);
 	}
+	{	/* a 60.00 source reads 5998 and 5999 (measured): 60, not 59.94; lone low readings */
+		int f1, f2, f3;
+		rate_class(5998, &f1); rate_class(5999, &f2); rate_class(5994, &f3);
+		CHECK("rate_60_not_fractional", !f1 && !f2 && f3, "%d %d %d", f1, f2, f3);
+		CHECK("median3", median3(5998, 5987, 5999) == 5998 && median3(5987, 5999, 5998) == 5998 &&
+		      median3(5994, 5994, 5980) == 5994, "%d", median3(5998, 5987, 5999));
+		struct rate_watch w;
+		static const int seq[] = { 5998, 5999, 5998, 5987, 5999, 5998, 5999, 5988, 5998, 5999, 5999, 5998 };
+		int n = 0;
+		rate_watch_start(&w, 5998, 1080);
+		for (int i = 0; i < 12; i++)
+			n += rate_watch_step(&w, seq[i], 1080);
+		CHECK("rate_watch_measured_60", n == 0, "%d restarts", n);
+	}
 	{	/* frame packing layouts: the second eye's first line, the packed total */
 		static const int vd[] = { 1080, 720, 576, 480 }, vt[] = { 1125, 750, 625, 525 };
 		static const int eye2[] = { 1125, 750, 625, 525 }, total[] = { 2205, 1470, 1201, 1005 };

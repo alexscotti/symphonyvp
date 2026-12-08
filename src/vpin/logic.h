@@ -9,8 +9,10 @@
 #include <string.h>
 
 /* A rate in 1/100 Hz to the output's class: 24/25/30/50/60 and whether it is
- * the /1.001 one (23.976, 29.97, 59.94). The one split match_output,
- * display_has_fp and the rate watch share. */
+ * the /1.001 one (23.976, 29.97, 59.94), split at the midpoints. The one
+ * split match_output, display_has_fp and the rate watch share. The 60 Hz
+ * split was 5999 until 2026-12-08: a 60.00 source (a Raspberry Pi at
+ * 148.47 MHz) reads 5998 and 5999 alike, and went out as 59.94. */
 static inline int rate_class(int rate_x100, int *fractional)
 {
 	int f = 0, rate;
@@ -19,10 +21,19 @@ static inline int rate_class(int rate_x100, int *fractional)
 	else if (rate_x100 < 2750) rate = 25;
 	else if (rate_x100 < 4000) { rate = 30; f = rate_x100 < 2999; }
 	else if (rate_x100 < 5500) rate = 50;
-	else { rate = 60; f = rate_x100 < 5999; }
+	else { rate = 60; f = rate_x100 < 5997; }
 	if (fractional)
 		*fractional = f;
 	return rate;
+}
+
+/* The middle of three readings: the receiver's rate reads now and then a
+ * single one 0.1-0.2 Hz low (measured: 13 of 300, never two in a row). */
+static inline int median3(int a, int b, int c)
+{
+	if (a > b) { int t = a; a = b; b = t; }
+	if (b > c) { int t = b; b = c; c = t; }
+	return a > b ? a : b;
 }
 
 /* The same class: the rate and its /1.001 alike (a change of either is a new

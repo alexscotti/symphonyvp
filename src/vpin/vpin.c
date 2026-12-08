@@ -1135,6 +1135,15 @@ int main(int argc, char **argv)
 					src_w *= 2;	/* the receiver counts 4:2:0 at half width */
 				vact = src_h = rx_field(rx, "Vactive");
 				rate = rx_field(rx, "Frame Rate");
+				/* the middle of three readings, 50 ms apart (median3) */
+				int r[2] = { rate, rate };
+				for (int k = 0; k < 2; k++) {
+					struct timespec t50 = { 0, 50 * 1000000L };
+					nanosleep(&t50, NULL);
+					if (read_file(RX_INFO, rx, sizeof(rx)) == 0)
+						r[k] = rx_field(rx, "Frame Rate");
+				}
+				rate = median3(rate, r[0], r[1]);
 			}
 			int eye = fp_eye_height(info.fmt, vact);
 			pic_h = eye ? eye : src_h;

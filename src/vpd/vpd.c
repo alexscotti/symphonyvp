@@ -623,7 +623,7 @@ static int la_active;		/* the look-ahead is making the curves now */
 static void write_status(const char *path, const struct opts *o, const struct vp_tm_frame *f,
 			 const struct vp_tm_curve *c, double out_scale, double fps, double peak_pq,
 			 double avg_pq, double s_peak, double src_peak, double active,
-			 uint32_t lost, uint32_t cuts, double applied, double boost_ev)
+			 uint32_t lost, uint32_t cuts, double applied, double boost_ev, const char *curve_source)
 {
 	char tmp[512];
 	struct timespec now;
@@ -638,12 +638,12 @@ static void write_status(const char *path, const struct opts *o, const struct vp
 		"\"smoothed_peak_nits\":%.1f,\"source_peak_nits\":%.1f,\"picture_share\":%.3f,"
 		"\"curve\":\"%s\",\"display_peak\":%.1f,\"display_black\":%.4f,"
 		"\"output_curve\":\"%s\",\"output_scale\":%.3f,\"display_gamma\":\"%s\","
-		"\"lookahead\":%g,\"lookahead_active\":%d,\"dark_boost_ev\":%.3f,\"gamut\":\"%s\",\"gamut_map\":\"%s\",\"lldv_target\":%g,\"lldv_trusted\":%d,"
+		"\"lookahead\":%g,\"lookahead_active\":%d,\"curve_source\":\"%s\",\"dark_boost_ev\":%.3f,\"gamut\":\"%s\",\"gamut_map\":\"%s\",\"lldv_target\":%g,\"lldv_trusted\":%d,"
 		"\"light\":{\"on\":%d,\"wanted\":%.4f,\"applied\":%.4f,\"floor\":%.4f},\"hist\":[",
 		now.tv_sec + now.tv_nsec / 1e9, f->frame, fps, lost, cuts, applied,
 		pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak), src_peak, active,
 		o->curve, o->display_peak, o->display_black, out_scale > 1 ? "scaled" : "normal",
-		out_scale, o->gamma, o->lookahead, la_active, boost_ev, o->gamut, o->gamut_map, o->lldv_target,
+		out_scale, o->gamma, o->lookahead, la_active, curve_source, boost_ev, o->gamut, o->gamut_map, o->lldv_target,
 		o->lldv_target > 0 && !lldv.dropped, light.on, light.wanted, light.applied, light.floor);
 	for (int i = 0; i < VP_TM_BINS; i++)
 		fprintf(j, "%s%u", i ? "," : "", f->hist[i]);
@@ -1691,6 +1691,60 @@ static int dump_curve(const char *arg, const struct opts *o)
 #define RECORD_OUT "/run/symphonyvp/record.jsonl"
 #define RECORD_MAX_BYTES (64L << 20)
 
+/* The tagged curves written last, by sequence number: what status reports
+ * while the look-ahead makes the curves. */
+struct sent_curve {
+	uint32_t seq;
+	int have;
+	double peak_nits, boost_ev;
+	struct vp_tm_curve c;
+};
+static struct sent_curve sent[LA_MAX];
+
+/* The frames leaving the look-ahead window (more than `n` queued, or all
+ * with flush) get their curves, tagged with their sequence numbers. */
+static void la_drain(int fd, struct la *la, const struct opts *o, const struct pl_tone_map_function *fn,
+		     double out_scale, unsigned int n, int flush, double mono, FILE *rec)
+{
+	struct la_frame x;
+	double pk, avg, raw;
+
+	while (la_pop(la, o, n, flush, &x, &pk, &avg, &raw)) {
+		struct vp_tm_curve tc;
+		double boost = dark_boost_ev(o, raw);
+		if (light.on) {		/* the frame shown: its level with its own curve */
+			struct opts ob = *o;
+			ob.boost_ev = boost;
+			x.lvl = light_need(&ob, fn, pk, avg, &x.f,
+					   curve_out(&ob, fn, pk, avg, pq_to_nits(x.st.raw_peak_pq)));
+		}
+		/* Only while frames are tone mapped (HDR): on SDR nothing
+		 * compensates, so nothing is asked for and the controller gives
+		 * the light back. */
+		if (light.on && mono - light.shown_at < 1.0) {	/* the window ahead decides */
+			double need = x.lvl;
+			for (unsigned int q = 0; q < la->count; q++)
+				need = fmax(need, la->w[(la->head + q) % LA_MAX].lvl);
+			light_step(o, need, mono);
+		}
+		struct opts oc = light_opts(o, now_real() + la->count * light.frame_s);
+		oc.boost_ev = boost;
+		make_curve(&oc, fn, out_scale, pk, avg, x.f.frame, &tc);
+		tc.seq = x.f.seq;
+		tc.flags = VP_TM_CURVE_SEQ;
+		if (write(fd, &tc, sizeof(tc)) != sizeof(tc))
+			printf("vpd: write: %s\n", strerror(errno));
+		struct sent_curve *sc = &sent[x.f.seq % LA_MAX];
+		sc->seq = x.f.seq;
+		sc->have = 1;
+		sc->peak_nits = pk;
+		sc->boost_ev = boost;
+		sc->c = tc;
+		if (rec)	/* the peak this frame's curve is made for */
+			fprintf(rec, "{\"k\":2,\"s\":%u,\"sp\":%.1f}\n", x.f.seq, pk);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	struct opts o = {
@@ -1772,7 +1826,7 @@ int main(int argc, char **argv)
 	la_reset(&la);
 	FILE *rec = NULL;                     /* a recording in progress */
 	double rec_until = 0;
-	uint32_t status_every = 0, s_n = 0, s_applied = 0, s_lost = 0, s_cuts = 0;
+	uint32_t house_every = 0, status_every = 0, s_n = 0, s_applied = 0, s_lost = 0, s_cuts = 0;
 	struct timespec s_t0;
 	clock_gettime(CLOCK_MONOTONIC, &s_t0);
 	uint32_t last = 0, lost = 0, n = 0, applied = 0, cuts = 0;
@@ -1796,6 +1850,58 @@ int main(int argc, char **argv)
 		struct timespec mt;
 		clock_gettime(CLOCK_MONOTONIC, &mt);
 		double mono = mt.tv_sec + mt.tv_nsec / 1e9;
+		/* Housekeeping every 6th record of either kind (captured frames
+		 * alone, look-ahead with nothing shown, do it too). */
+		if (++house_every >= 6) {
+			house_every = 0;
+			/* A recording asked for (vpapi writes RECORD with its end time). */
+			if (!rec) {
+				char buf[64] = "";
+				FILE *rf = fopen(RECORD, "r");
+				if (rf) {
+					if (!fgets(buf, sizeof(buf), rf))
+						buf[0] = 0;
+					fclose(rf);
+					rec_until = strtod(buf, NULL);
+					struct timespec rt;
+					clock_gettime(CLOCK_REALTIME, &rt);
+					if (rec_until <= rt.tv_sec)	/* asked for while no HDR came: over */
+						unlink(RECORD);
+					else if ((rec = fopen(RECORD_OUT ".tmp", "w"))) {
+						opts_json(rec, &o);
+						rename(RECORD_OUT ".tmp", RECORD_OUT);
+						printf("vpd: recording\n");
+					}
+				}
+			} else if (access(RECORD, F_OK) != 0) {	/* stopped early */
+				fclose(rec);
+				rec = NULL;
+				printf("vpd: recording stopped\n");
+			}
+			/* The share the projector reached (vpapi, from the controller). */
+			if (!light.on)
+				light.applied = 1;
+			/* A changed config file applies from the next frame. */
+			struct fstamp m;
+			if (config && !stamp_same(m = stamp_of(config), config_stamp)) {
+				config_stamp = m;
+				read_config(&o, config);
+				/* the window is kept (a reset would leave the frames in it
+				 * without their curves); a shorter look-ahead drains at the
+				 * next frame, none at all drains now */
+				fn = pl_find_tone_map_function(o.curve);
+				light_configure(&o);
+				out_scale = light_out_scale(&o);
+				if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
+					printf("vpd: cannot set the output curve: %s\n", strerror(errno));
+				describe_opts(&o, out_scale);
+				if (o.lookahead <= 0 && la.count) {
+					la_drain(fd, &la, &o, fn, out_scale, 0, 1, mono, rec);
+					la_reset(&la);
+				}
+				send_lut3d(fd, &o);
+			}
+		}
 		if (f.kind == VP_TM_CAPTURED) {
 			/* Look-ahead: measured when captured; the frames leaving the
 			 * window get their curves, tagged, before they are shown. */
@@ -1805,8 +1911,6 @@ int main(int argc, char **argv)
 			if (light.on)
 				light_poll_applied(&o);
 			if (o.lookahead > 0 && la_push(&la, &o, &f)) {
-				struct la_frame x;
-				double pk, avg, raw;
 				if (light.on) {		/* the level the new frame will need, as far as known now */
 					struct la_frame *nf = &la.w[(la.head + la.count - 1) % LA_MAX];
 					struct opts ob = o;
@@ -1815,34 +1919,7 @@ int main(int argc, char **argv)
 							     curve_out(&ob, fn, nf->st.src_peak, la.e.s_cavg,
 								       pq_to_nits(nf->st.raw_peak_pq)));
 				}
-				while (la_pop(&la, &o, (unsigned int)o.lookahead, 0, &x, &pk, &avg, &raw)) {
-					struct vp_tm_curve tc;
-					double boost = dark_boost_ev(&o, raw);
-					if (light.on) {		/* the frame shown: its level with its own curve */
-						struct opts ob = o;
-						ob.boost_ev = boost;
-						x.lvl = light_need(&ob, fn, pk, avg, &x.f,
-								   curve_out(&ob, fn, pk, avg, pq_to_nits(x.st.raw_peak_pq)));
-					}
-					/* Only while frames are tone mapped (HDR): on SDR
-					 * nothing compensates, so nothing is asked for and
-					 * the controller gives the light back. */
-					if (light.on && mono - light.shown_at < 1.0) {	/* the window ahead decides */
-						double need = x.lvl;
-						for (unsigned int q = 0; q < la.count; q++)
-							need = fmax(need, la.w[(la.head + q) % LA_MAX].lvl);
-						light_step(&o, need, mono);
-					}
-					struct opts oc = light_opts(&o, now_real() + la.count * light.frame_s);
-					oc.boost_ev = boost;
-					make_curve(&oc, fn, out_scale, pk, avg, x.f.frame, &tc);
-					tc.seq = x.f.seq;
-					tc.flags = VP_TM_CURVE_SEQ;
-					if (write(fd, &tc, sizeof(tc)) != sizeof(tc))
-						printf("vpd: write: %s\n", strerror(errno));
-					if (rec)	/* the peak this frame's curve is made for */
-						fprintf(rec, "{\"k\":2,\"s\":%u,\"sp\":%.1f}\n", x.f.seq, pk);
-				}
+				la_drain(fd, &la, &o, fn, out_scale, (unsigned int)o.lookahead, 0, mono, rec);
 			}
 			if (rec) {
 				struct step cs = { 0 };
@@ -1858,7 +1935,10 @@ int main(int argc, char **argv)
 		int ahead = o.lookahead > 0 && mono - captured_at < 1.0;
 		if (ahead != la_active) {
 			la_active = ahead;
-			la_reset(&la);
+			/* on: the frames captured before the first one shown keep
+			 * their place (their curves are made as they leave) */
+			if (!ahead)
+				la_reset(&la);
 			printf("vpd: look-ahead %s\n", ahead ? "on: curves made before frames are shown"
 				: o.lookahead > 0 ? "set, but no frames measured at capture: reacting as before"
 				: "off");
@@ -1915,53 +1995,19 @@ int main(int argc, char **argv)
 		if (status && ++status_every >= 6) {
 			double sdt = (t.tv_sec - s_t0.tv_sec) + (t.tv_nsec - s_t0.tv_nsec) / 1e9;
 			status_every = 0;
-			write_status(status, &o, &f, &c, out_scale, sdt > 0 ? s_n / sdt : 0, peak_pq, avg_pq,
-				     s_peak, src_peak, active, s_lost, s_cuts, s_n ? (double)s_applied / s_n : 0,
-				     st.boost_ev);
+			/* look-ahead: the curve applied is the tagged one */
+			const struct sent_curve *sc = &sent[f.seq % LA_MAX];
+			if (ahead && sc->have && sc->seq == f.seq)
+				write_status(status, &o, &f, &sc->c, out_scale, sdt > 0 ? s_n / sdt : 0, peak_pq,
+					     avg_pq, nits_to_pq(sc->peak_nits), sc->peak_nits, active, s_lost, s_cuts,
+					     s_n ? (double)s_applied / s_n : 0, sc->boost_ev, "lookahead");
+			else
+				write_status(status, &o, &f, &c, out_scale, sdt > 0 ? s_n / sdt : 0, peak_pq,
+					     avg_pq, s_peak, src_peak, active, s_lost, s_cuts,
+					     s_n ? (double)s_applied / s_n : 0, st.boost_ev, "reacting");
 			if (sdt >= 2) {
 				s_n = s_applied = s_lost = s_cuts = 0;
 				s_t0 = t;
-			}
-			/* A recording asked for (vpapi writes RECORD with its end time). */
-			if (!rec) {
-				char buf[64] = "";
-				FILE *rf = fopen(RECORD, "r");
-				if (rf) {
-					if (!fgets(buf, sizeof(buf), rf))
-						buf[0] = 0;
-					fclose(rf);
-					rec_until = strtod(buf, NULL);
-					struct timespec rt;
-					clock_gettime(CLOCK_REALTIME, &rt);
-					if (rec_until <= rt.tv_sec)	/* asked for while no HDR came: over */
-						unlink(RECORD);
-					else if ((rec = fopen(RECORD_OUT ".tmp", "w"))) {
-						opts_json(rec, &o);
-						rename(RECORD_OUT ".tmp", RECORD_OUT);
-						printf("vpd: recording\n");
-					}
-				}
-			} else if (access(RECORD, F_OK) != 0) {	/* stopped early */
-				fclose(rec);
-				rec = NULL;
-				printf("vpd: recording stopped\n");
-			}
-			/* The share the projector reached (vpapi, from the controller). */
-			if (!light.on)
-				light.applied = 1;
-			/* A changed config file applies from the next frame. */
-			struct fstamp m;
-			if (config && !stamp_same(m = stamp_of(config), config_stamp)) {
-				config_stamp = m;
-				read_config(&o, config);
-				la_reset(&la);		/* new settings: a new window */
-				fn = pl_find_tone_map_function(o.curve);
-				light_configure(&o);
-				out_scale = light_out_scale(&o);
-				if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
-					printf("vpd: cannot set the output curve: %s\n", strerror(errno));
-				describe_opts(&o, out_scale);
-				send_lut3d(fd, &o);
 			}
 		}
 		double dt = (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) / 1e9;

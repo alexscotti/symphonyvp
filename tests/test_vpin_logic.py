@@ -44,6 +44,9 @@ class VpinLogicTest(unittest.TestCase):
     def test_rates(self):
         self.check('rate_class', 'rate_60_not_fractional', 'median3', 'rate_watch_measured_60', 'rate_watch_three', 'rate_watch_steady', 'rate_watch_unknown_start', 'rate_watch_lines')
 
+    def test_3d_422_flag(self):
+        self.check('fp422_cycle', 'fp422_444_never')
+
     def test_relock(self):
         self.check('relock_standby_never', 'relock_backoff', 'relock_reset_by_no_clock', 'relock_capturing')
 

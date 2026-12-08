@@ -931,6 +931,9 @@ class Live:
 
 # ---- the input EDID -------------------------------------------------------------
 
+FP422_FLAG = 'fp422'          # in the run directory: vpin, while a 3D input arrives as 4:2:2
+
+
 class InputEdid:
     """Keeps the HDMI input's EDID what the settings say (edid.py has the modes).
 
@@ -944,6 +947,7 @@ class InputEdid:
     def __init__(self, store, settings_dir, builtin_path, read_display=edidlib.read_display,
                  loader=edidlib.load, poll=2.0):
         self.store, self.dir, self.builtin_path = store, settings_dir, builtin_path
+        self.no422 = False
         self.read_display, self.loader, self.poll = read_display, loader, poll
         self.lock = threading.RLock()
         self.custom_path = os.path.join(settings_dir, 'edid_custom.bin')
@@ -1012,6 +1016,15 @@ class InputEdid:
                 raw = edidedit.add_lldv(raw, self.store.lldv_target())
             except edidedit.EditError as e:
                 note = ' '.join(x for x in (note, f'LLDV not added: {e}.') if x)
+        # A frame packed 3D input arriving as 4:2:2 comes out of the receiver
+        # with its chroma unsplit (every colour on one green-magenta axis,
+        # measured 2026-12-08; 4:4:4 and 2D 4:2:2 are right). While vpin
+        # flags one, 4:2:2 is withdrawn from the EDID, and the source sends
+        # 4:4:4; vpin clears the flag once a 2D input runs again.
+        self.no422 = bool(raw) and os.path.exists(os.path.join(self.store.run_dir, FP422_FLAG))
+        if self.no422:
+            raw = edidlib.without_ycbcr422(raw)
+            note = ' '.join(x for x in (note, 'YCbCr 4:2:2 withheld while a 3D source plays.') if x)
         return raw, source, note
 
     def base(self):
@@ -1045,7 +1058,8 @@ class InputEdid:
                     note = f'The input EDID could not be loaded: {e}'
                     print(f'vpapi: {note}', flush=True)
             self.state = {'mode': self.store.data['processor']['edid_mode'], 'source': source,
-                          'note': note, 'display_connected': self.display_connected}
+                          'note': note, 'display_connected': self.display_connected,
+                          'no_ycbcr422_for_3d': self.no422}
         self.store.follow_served(self.dv_target())     # outside our lock: the store's is taken
         return loaded
 

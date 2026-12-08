@@ -163,6 +163,7 @@ static void route_to_video(void)
 /* The output's colour depth (from vpapi): "8", "10" or "12", else the
  * driver's own choice. Read at each mode set; a change sets the mode again. */
 #define OUT_DEPTH "/run/symphonyvp/output_depth"
+#define FP422_FLAG "/run/symphonyvp/fp422"		/* to vpapi: withdraw 4:2:2 from the EDID (logic.h) */
 #define OE_SEQ "/sys/module/aml_media/parameters/vp_oe_seq"
 #define DISP_CAP_3D "/sys/class/amhdmitx/amhdmitx0/disp_cap_3d"
 #define TX_CONFIG "/sys/class/amhdmitx/amhdmitx0/config"
@@ -1063,6 +1064,9 @@ int main(int argc, char **argv)
 	double next_start = 0, next_rate_read = 0;
 	struct rate_watch rw = { 0 };
 	struct relock rl = { 0 };
+	struct fp422 f422 = { 0 };
+	int cap_fp = 0, cap_422 = 0;	/* the input being captured: frame packed, 4:2:2 */
+	f422.flagged = access(FP422_FLAG, F_OK) == 0;	/* a restart mid-3D: cleared at the next 2D */
 	double next_clock_read = 0;
 	int clock_hz = 0;
 	struct tvin_info_s cur;
@@ -1153,6 +1157,8 @@ int main(int argc, char **argv)
 				rate = median3(rate, r[0], r[1]);
 			}
 			int eye = fp_eye_height(info.fmt, vact);
+			cap_fp = eye != 0;
+			cap_422 = strstr(rx, "YUV422") != NULL;
 			pic_h = eye ? eye : src_h;
 			/* A frame packed input is stored 8 bits a component (it is 8 bits:
 			 * HDMI 1.4 3D). Left automatic, vdin sometimes stored it 10 bit
@@ -1197,6 +1203,23 @@ int main(int argc, char **argv)
 			}
 		} else if (!started && changed) {
 			describe("waiting", &info);
+		}
+		switch (fp422_step(&f422, started, cap_fp, cap_422, now_s())) {
+		case 1:
+			{
+				int ffd = open(FP422_FLAG, O_WRONLY | O_CREAT | O_TRUNC, 0644);	/* write_file is for sysfs: no create */
+				if (ffd < 0 || write(ffd, "1\n", 2) != 2)
+					logf_("vpin: %s: %s", FP422_FLAG, strerror(errno));
+				if (ffd >= 0)
+					close(ffd);
+			}
+			logf_("vpin: 3D arrives as 4:2:2 (its colours do not survive the receiver): "
+			      "4:2:2 withdrawn from the input's EDID, the source sends 4:4:4");
+			break;
+		case -1:
+			unlink(FP422_FLAG);
+			logf_("vpin: 2D again: 4:2:2 back in the input's EDID");
+			break;
 		}
 		/* relock: a source drives the link but the receiver does not lock */
 		if (!started && now_s() >= next_clock_read) {	/* its clock once a second */

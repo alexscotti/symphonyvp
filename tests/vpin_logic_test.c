@@ -93,6 +93,23 @@ int main(void)
 	}
 	CHECK("out_height_interlaced", out_height(540, 1) == 1080 && out_height(240, 1) == 480 &&
 	      out_height(1080, 0) == 1080 && out_height(2160, 0) == 2160, "%d %d", out_height(540, 1), out_height(240, 1));
+	{	/* 3D arriving as 4:2:2: flag it, keep it through the re-announce, clear it after 5 s of 2D */
+		struct fp422 f = { 0 };
+		int a = fp422_step(&f, 1, 1, 1, 100);		/* 3D 4:2:2 captured: set */
+		int b = fp422_step(&f, 0, 0, 0, 101);		/* the re-announce: capture restarts */
+		int c = fp422_step(&f, 1, 1, 0, 103);		/* 3D 4:4:4 now: kept */
+		int d = fp422_step(&f, 1, 0, 0, 200);		/* 2D */
+		int e = fp422_step(&f, 1, 0, 0, 203);
+		int g = fp422_step(&f, 1, 1, 0, 204);		/* 3D again within 5 s: kept */
+		int h = fp422_step(&f, 1, 0, 0, 300), i = fp422_step(&f, 1, 0, 0, 305.5);
+		CHECK("fp422_cycle", a == 1 && !b && !c && !d && !e && !g && !h && i == -1 && !f.flagged,
+		      "%d %d %d %d %d %d %d %d", a, b, c, d, e, g, h, i);
+		struct fp422 z = { 0 };
+		int n = 0;
+		for (int t = 0; t < 50; t++)
+			n += fp422_step(&z, 1, t % 2, 0, 1000 + t) != 0;	/* 2D and 3D 4:4:4 only */
+		CHECK("fp422_444_never", n == 0, "%d", n);
+	}
 	{	/* the relock watchdog */
 		struct relock r = { 0 };
 		int n = 0;

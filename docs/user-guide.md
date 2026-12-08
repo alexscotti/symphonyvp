@@ -245,6 +245,13 @@ A player sends 3D only when it is told the display takes it. The built-in
 EDID does not offer 3D: use Follow Display with a 3D display, or a custom
 EDID with 3D switched on (Edit EDID, under Input EDID).
 
+3D is always passed on at 8 bits, whatever Colour Depth says (3D Blu-ray is
+8 bits, and some projectors refuse 3D at 12). A player that sends 3D as
+YCbCr 4:2:2 is asked for 4:4:4 instead: the box's input cannot keep the
+colours of 4:2:2 3D, so when 3D arrives that way the box re-announces its
+EDID without 4:2:2 (one extra re-sync as the film starts), and puts 4:2:2
+back once 2D plays again. Everything else in the EDID stays as you set it.
+
 ## Copy protection (HDCP)
 
 The box uses the Cube's own HDCP keys, loaded from its Fire OS at start-up,

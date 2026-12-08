@@ -243,6 +243,27 @@ class InputEdidTest(unittest.TestCase):
         self.store.change(lambda d: d['processor'].update(edid_mode='follow'))
         self.assertEqual(target(), '0')
 
+    def test_3d_422_withdrawn_while_flagged(self):
+        # vpin flags a frame packed 3D input arriving as 4:2:2: 4:2:2 is withdrawn, nothing else changes
+        x = self.make(); x.refresh()
+        plain = self.loads[-1]
+        self.assertTrue(plain[131] & 0x10, 'the display offers 4:2:2')
+        flag = os.path.join(self.dir, 'run', vpapi.FP422_FLAG)
+        os.makedirs(os.path.dirname(flag), exist_ok=True)
+        open(flag, 'w').write('1')
+        self.assertTrue(x.refresh(), 're-announced')
+        got = self.loads[-1]
+        self.assertFalse(got[131] & 0x10)
+        self.assertTrue(got[131] & 0x20, '4:4:4 still offered')
+        self.assertEqual(E.validate(got), got, 'checksums right')
+        self.assertEqual(bytes(b for i, b in enumerate(got) if i not in (131, 255)),
+                         bytes(b for i, b in enumerate(plain) if i not in (131, 255)), 'nothing else changed')
+        self.assertTrue(x.view()['no_ycbcr422_for_3d'])
+        os.unlink(flag)
+        self.assertTrue(x.refresh())
+        self.assertEqual(self.loads[-1], plain, 'back exactly')
+        self.assertFalse(x.refresh(), 'and not again')
+
     def test_never_seen_a_display(self):
         self.display = None
         x = self.make()

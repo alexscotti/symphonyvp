@@ -928,6 +928,7 @@ struct la {
 	struct la_frame past[LA_MAX];	/* the last shown, newest first */
 	unsigned int past_count;
 	unsigned int scene;
+	double fall_pk, fall_rk;	/* the fall after the scene's earlier peaks, at the last frame out (-1: none) */
 };
 
 static void la_reset(struct la *la)
@@ -976,17 +977,25 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 		sum += x->st.curve_avg_pq;
 		m++;
 	}
-	for (unsigned int d = 1; d <= la->past_count; d++) {		/* behind */
+	for (unsigned int d = 1; d <= n && d <= la->past_count; d++) {	/* behind: the average */
 		const struct la_frame *x = &la->past[d - 1];
 		if (x->scene != out->scene)
 			break;
-		pk = fmax(pk, x->st.peak_pq - slope * d);
-		rk = fmax(rk, x->st.raw_peak_pq - slope * d);
-		if (d <= n) {
-			sum += x->st.curve_avg_pq;
-			m++;
-		}
+		sum += x->st.curve_avg_pq;
+		m++;
 	}
+	/* Behind: the fall after a brighter frame, max(p - slope * d) over the
+	 * scene's frames already shown, carried as state so it lasts its whole
+	 * length (past[] holds only LA_MAX of them). */
+	double g = -1, gr = -1;
+	if (la->past_count && la->past[0].scene == out->scene) {
+		g = fmax(la->fall_pk, la->past[0].st.peak_pq) - slope;
+		gr = fmax(la->fall_rk, la->past[0].st.raw_peak_pq) - slope;
+	}
+	la->fall_pk = g;
+	la->fall_rk = gr;
+	pk = fmax(pk, g);
+	rk = fmax(rk, gr);
 	*avg_pq = sum / m;
 	*peak_nits = fixed_of(o) > 0 ? fixed_of(o) : pq_to_nits(pk);
 	*raw_nits = pq_to_nits(rk);

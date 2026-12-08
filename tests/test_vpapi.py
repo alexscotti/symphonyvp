@@ -59,6 +59,16 @@ class StoreTest(unittest.TestCase):
             json.dump({'schema_version': vpapi.SCHEMA_VERSION, 'profiles': [1]}, f)
         self.assertEqual(vpapi.Store(self.settings, self.run, kernel_params=self.params).active()['display_peak'], 300)
 
+    def test_when_keys_are_choices_of_the_same_list(self):
+        # the web page redraws a form when a setting others' `when` names changes; it can only do so
+        # without rebuilding a slider mid-drag because every such setting is a choice
+        for schema in (vpapi.PROFILE_SCHEMA, vpapi.PROCESSOR_SCHEMA):
+            by_key = {e['key']: e for e in schema}
+            for e in schema:
+                for k in e.get('when') or {}:
+                    self.assertIn(k, by_key, f"{e['key']}: when {k}")
+                    self.assertEqual(by_key[k]['type'], 'choice', f"{e['key']}: when {k}")
+
     def test_bad_file_falls_back_to_the_previous_good_copy(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         s.change(lambda d: d['profiles'][0].update(display_peak=300))

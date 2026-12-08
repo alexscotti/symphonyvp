@@ -80,6 +80,7 @@
  * light, to the display's peak.
  */
 #include <errno.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <math.h>
 #include <signal.h>
@@ -1605,33 +1606,113 @@ static int build_lut3d(const struct opts *o, struct vp_tm_lut3d *l)
 	return 1;
 }
 
-/* The table for these settings to the module, when it differs from the last one sent. */
-static void send_lut3d(int fd, const struct opts *o)
-{
-	static struct vp_tm_lut3d last, now;
-	static int have;
-	static char key[160];
-	char k[160];
+/* The 3D LUT sent to the module. Building one takes 1.5-4 s on the box
+ * (measured 2026-12-08), so a change during a film is built on a thread
+ * while the frame loop keeps making curves (lut3d_request, lut3d_poll), and
+ * a change of anything else does not build one at all (the key). */
+static struct {
+	struct vp_tm_lut3d sent;	/* the last table written */
+	int have;
+	char key[160];			/* its inputs */
+	pthread_t th;
+	int running;			/* a build in flight */
+	int done;			/* (atomic) it finished */
+	struct opts o;			/* what it builds for */
+	char bkey[160];
+	struct vp_tm_lut3d built;
+	int pending;			/* a newer request waits for it */
+	struct opts next;
+} lut3d;
 
-	/* the table's inputs (build_lut3d, lut_ctx_init, disp_signal): building
-	 * it takes over a second, so not again for a change of anything else */
-	snprintf(k, sizeof(k), "%s|%s|%s|%.9g|%.9g", o->gamut, o->gamut_map, o->gamma,
-		 o->display_peak, o->display_black);
-	if (have && !strcmp(k, key))
-		return;
-	build_lut3d(o, &now);
-	if (have && !memcmp(&now, &last, sizeof(now))) {
-		snprintf(key, sizeof(key), "%s", k);
+/* the table's inputs (build_lut3d, lut_ctx_init, disp_signal) */
+static void lut3d_key(const struct opts *o, char *k, size_t n)
+{
+	snprintf(k, n, "%s|%s|%s|%.9g|%.9g", o->gamut, o->gamut_map, o->gamma, o->display_peak, o->display_black);
+}
+
+/* A table built for `k` to the module, unless it is the one there. */
+static void lut3d_write(int fd, const struct vp_tm_lut3d *t, const char *k)
+{
+	if (lut3d.have && !memcmp(t, &lut3d.sent, sizeof(*t))) {
+		snprintf(lut3d.key, sizeof(lut3d.key), "%s", k);
 		return;
 	}
-	if (write(fd, &now, sizeof(now)) != sizeof(now)) {
+	if (write(fd, t, sizeof(*t)) != sizeof(*t)) {
 		printf("vpd: 3D LUT: %s\n", strerror(errno));
 		return;
 	}
-	last = now;
-	have = 1;
-	snprintf(key, sizeof(key), "%s", k);
-	printf("vpd: colours %s\n", now.flags ? "mapped into the display's gamut (3D LUT)" : "as BT.2020 (no 3D LUT)");
+	lut3d.sent = *t;
+	lut3d.have = 1;
+	snprintf(lut3d.key, sizeof(lut3d.key), "%s", k);
+	printf("vpd: colours %s\n", t->flags ? "mapped into the display's gamut (3D LUT)" : "as BT.2020 (no 3D LUT)");
+}
+
+/* Now, on this thread: at start and at exit. */
+static void send_lut3d(int fd, const struct opts *o)
+{
+	static struct vp_tm_lut3d now;
+	char k[160];
+
+	lut3d_key(o, k, sizeof(k));
+	if (lut3d.have && !strcmp(k, lut3d.key))
+		return;
+	build_lut3d(o, &now);
+	lut3d_write(fd, &now, k);
+}
+
+static void *lut3d_worker(void *arg)
+{
+	(void)arg;
+	build_lut3d(&lut3d.o, &lut3d.built);
+	__atomic_store_n(&lut3d.done, 1, __ATOMIC_RELEASE);
+	return NULL;
+}
+
+/* A settings reload: the table for `o`, built on a thread. */
+static void lut3d_request(int fd, const struct opts *o)
+{
+	char k[160];
+
+	lut3d_key(o, k, sizeof(k));
+	if (lut3d.running) {			/* the one in flight is then out of date */
+		lut3d.pending = strcmp(k, lut3d.bkey) != 0;
+		lut3d.next = *o;
+		return;
+	}
+	if (lut3d.have && !strcmp(k, lut3d.key))
+		return;
+	lut3d.o = *o;
+	snprintf(lut3d.bkey, sizeof(lut3d.bkey), "%s", k);
+	__atomic_store_n(&lut3d.done, 0, __ATOMIC_RELAXED);
+	if (pthread_create(&lut3d.th, NULL, lut3d_worker, NULL)) {
+		send_lut3d(fd, o);		/* no thread: as before */
+		return;
+	}
+	lut3d.running = 1;
+}
+
+/* Each frame: a finished build to the module (or the newer one started). */
+static void lut3d_poll(int fd)
+{
+	if (!lut3d.running || !__atomic_load_n(&lut3d.done, __ATOMIC_ACQUIRE))
+		return;
+	pthread_join(lut3d.th, NULL);
+	lut3d.running = 0;
+	if (lut3d.pending) {
+		lut3d.pending = 0;
+		lut3d_request(fd, &lut3d.next);
+		return;
+	}
+	lut3d_write(fd, &lut3d.built, lut3d.bkey);
+}
+
+/* Exit: no build left running. */
+static void lut3d_finish(void)
+{
+	if (lut3d.running) {
+		pthread_join(lut3d.th, NULL);
+		lut3d.running = 0;
+	}
 }
 
 /* --dump-lut3d 1: the table, one JSON line: {"on":0|1,"data":[...]} (for tests). */
@@ -1850,6 +1931,7 @@ int main(int argc, char **argv)
 		struct timespec mt;
 		clock_gettime(CLOCK_MONOTONIC, &mt);
 		double mono = mt.tv_sec + mt.tv_nsec / 1e9;
+		lut3d_poll(fd);
 		/* Housekeeping every 6th record of either kind (captured frames
 		 * alone, look-ahead with nothing shown, do it too). */
 		if (++house_every >= 6) {
@@ -1899,7 +1981,7 @@ int main(int argc, char **argv)
 					la_drain(fd, &la, &o, fn, out_scale, 0, 1, mono, rec);
 					la_reset(&la);
 				}
-				send_lut3d(fd, &o);
+				lut3d_request(fd, &o);
 			}
 		}
 		if (f.kind == VP_TM_CAPTURED) {
@@ -2020,6 +2102,7 @@ int main(int argc, char **argv)
 			t0 = t;
 		}
 	}
+	lut3d_finish();
 	snprintf(o.gamut, sizeof(o.gamut), "bt2020");		/* no 3D LUT without us */
 	send_lut3d(fd, &o);
 	close(fd);

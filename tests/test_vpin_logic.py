@@ -42,7 +42,7 @@ class VpinLogicTest(unittest.TestCase):
                 self.assertEqual(self.results[n][0], 'ok', self.results[n][1])
 
     def test_rates(self):
-        self.check('rate_class', 'rate_watch_three', 'rate_watch_steady', 'rate_watch_unknown_start', 'rate_watch_lines')
+        self.check('rate_class', 'rate_60_not_fractional', 'median3', 'rate_watch_measured_60', 'rate_watch_three', 'rate_watch_steady', 'rate_watch_unknown_start', 'rate_watch_lines')
 
     def test_frame_packing_layout(self):
         self.check('fp_layout')

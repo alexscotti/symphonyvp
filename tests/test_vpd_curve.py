@@ -52,6 +52,21 @@ class CurveTest(unittest.TestCase):
         """The display's light at the LUT point nearest `nits` of input."""
         return cls.point(points, nits)['nits']
 
+    def test_rounding_stays_within_a_gain_step(self):
+        # The gain is a whole number rounded to nearest, so on dim displays and with a large lift the
+        # light may step DOWN between neighbouring points (each point can be half a gain step off, in
+        # opposite directions). A rounding that never steps down was tried and ratchets the highlights
+        # up by 17 to 100 % in light: worse. This pins the bound so it cannot grow unnoticed: a drop is
+        # at most one gain step (1 / gain) of the lower point's light. Measured worst today: 0.67.
+        for peak in (20, 48, 100, 200):
+            for src in (1000, 4000, 10000):
+                for settings in ({}, {'light': 1}, {'brightness': 2, 'shadow_lift': 1, 'dark_boost': 0.75}):
+                    _, pts = self.dump(src, 20, display_peak=peak, **settings)
+                    for a, b in zip(pts, pts[1:]):
+                        if b['nits'] < a['nits']:
+                            self.assertLessEqual((a['nits'] - b['nits']) / b['nits'] * b['gain'], 1.0,
+                                                 f'{peak} {src} {settings}: {a} {b}')
+
     def test_monotonic(self):
         for settings in ({}, {'brightness': 1}, {'brightness': -1}, {'gamma': '2.4'}, {'gamma': 'bt1886'},
                          {'display_peak': 50}):

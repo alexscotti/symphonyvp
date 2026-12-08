@@ -465,7 +465,7 @@ static struct {
 	int over, dropped;
 } lldv;
 
-static int lldv_trusted(const struct opts *o, double measured_peak_nits)
+static int lldv_trusted(const struct opts *o, double measured_peak_nits, int count)
 {
 	if (o->lldv_target != lldv.target) {
 		lldv.target = o->lldv_target;
@@ -473,8 +473,14 @@ static int lldv_trusted(const struct opts *o, double measured_peak_nits)
 	}
 	if (o->lldv_target <= 0)
 		return 0;
-	if (!lldv.dropped && measured_peak_nits > o->lldv_target * LLDV_DISTRUST &&
-	    ++lldv.over >= LLDV_DISTRUST_FRAMES) {
+	if (!count || lldv.dropped)
+		return !lldv.dropped;
+	/* a leaky count: a picture that stays above the target still reaches
+	 * it, scattered bright frames across a film do not add up */
+	if (measured_peak_nits <= o->lldv_target * LLDV_DISTRUST) {
+		if (lldv.over > 0)
+			lldv.over--;
+	} else if (++lldv.over >= LLDV_DISTRUST_FRAMES) {
 		lldv.dropped = 1;
 		fprintf(stderr, "vpd: the picture is brighter than the LLDV target (%.0f nits against %.0f): "
 			"the player is not mapping to this box's EDID; the target is not used\n",
@@ -660,6 +666,7 @@ struct engine {
 	double s_raw;			/* the peak not floored, smoothed the same way */
 	double s_cavg;			/* the curve's average (curve_avg_pq), smoothed the same way */
 	uint64_t last_ns;		/* the last measured frame's time (a gap: start afresh) */
+	int lldv_quiet;			/* another engine counts these pictures for the LLDV target */
 };
 
 struct step {
@@ -710,7 +717,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	 * (measured with a Dune at target 203: the 99.995 % peak 204, single
 	 * pixels to 248). */
 	double lim = o->peak_limit == 1 ? f->max_cll : o->peak_limit == 2 ? f->master_max : 0;
-	if (lldv_trusted(o, pq_to_nits(r->peak_pq)))
+	if (lldv_trusted(o, pq_to_nits(r->peak_pq), !e->lldv_quiet))
 		lim = o->lldv_target * LLDV_OVER;
 	if (lim >= META_MIN_NITS && lim <= 10000) {
 		double cap = nits_to_pq(lim);
@@ -723,6 +730,8 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	e->last_ns = f->time_ns;
 	if (gap && e->s_peak >= 0) {
 		e->s_peak = -1;
+		if (!e->lldv_quiet)
+			lldv.over = 0;
 		r->cut = r->la_break = 1;
 	}
 	if (e->s_peak < 0) {
@@ -1858,6 +1867,7 @@ int main(int argc, char **argv)
 		if (light.on)
 			light_poll_applied(&o);
 		struct opts oc = light_opts(&o, now_real());
+		eng.lldv_quiet = ahead;		/* look-ahead counted this picture when captured */
 		if (!engine_frame(&eng, &oc, fn, out_scale, &f, &c, &st))
 			continue;
 		if (light.on && !ahead) {	/* reacting: this frame alone decides */

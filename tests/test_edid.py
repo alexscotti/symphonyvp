@@ -44,6 +44,32 @@ TV21 = with_blocks(SAMSUNG, [
 ])
 
 
+def edid_of(base, exts):
+    """An EDID of `base`'s first block and the extension blocks `exts`."""
+    b = bytearray(base[:128])
+    b[126] = len(exts)
+    E.fix_checksum(b)
+    return bytes(b) + b''.join(bytes(x) for x in exts)
+
+
+def eeodb(base, n_ext):
+    """`base` (two blocks) with an HDMI Forum EEODB saying it has `n_ext`
+    extensions, and that many: the base block still says 1."""
+    blk = SAMSUNG[128:256]
+    dbs, dtds = E.cta_blocks(blk)
+    first = E.cta_build((blk[0], blk[1], blk[3]), [E.mk_db(7, [n_ext], 0x78)] + dbs, dtds)
+    more = [E.cta_build((2, 3, 0), [E.mk_db(7, [0x05, 0x01], 6)], []) for _ in range(n_ext - 1)]
+    d = bytearray(edid_of(base, [first] + more))
+    d[126] = 1
+    E.fix_checksum(memoryview(d)[:128])
+    return bytes(d)
+
+
+def vpapi_engine(d):
+    with open(os.path.join(d, 'run', 'engine.conf')) as f:
+        return dict(line.strip().split('=', 1) for line in f if '=' in line and not line.startswith('#'))
+
+
 class EdidTest(unittest.TestCase):
     def test_validate(self):
         self.assertEqual(E.validate(SAMSUNG), SAMSUNG)
@@ -63,6 +89,15 @@ class EdidTest(unittest.TestCase):
         self.assertEqual((t['frl'], t['max_tmds_mhz']), (6, 1200))
         self.assertIn(120, next(m['rates'] for m in t['modes'] if m['mode'] == '3840x2160p'))
         self.assertEqual(E.summary(b'nope')['valid'], False)
+
+    def test_hdmi_forum_block_count_override(self):
+        three = eeodb(SAMSUNG, 2)
+        self.assertEqual(len(E.validate(three)), 384)
+        self.assertEqual(E.summary(three)['blocks'], 3)
+        self.assertIn('HDR10', E.summary(three)['hdr'], 'the third block is read')
+        with self.assertRaisesRegex(E.EdidError, '5 blocks; the input takes at most 4'):
+            E.validate(eeodb(SAMSUNG, 4))
+        self.assertEqual(len(E.validate(three[:256])), 256, 'a short read: the base count')
 
     def test_port_file(self):
         f = E.port_file(SAMSUNG)
@@ -189,6 +224,24 @@ class InputEdidTest(unittest.TestCase):
         self.assertEqual(dvs[0]['interface'], 'low_latency')
         expect = {k: v for k, v in X.DEFAULT_DV.items() if k not in ('target_max_pq_raw',)}
         self.assertEqual({k: dvs[0].get(k) for k in expect}, expect, 'the TV\'s block is replaced by ours')
+
+    def test_engine_lldv_target_is_the_one_served(self):
+        import edidedit as X
+        x = self.make(); x.refresh()
+        self.store.follow_lldv(True)
+        target = lambda: vpapi_engine(self.dir)['lldv_target']
+        self.store.change(lambda d: d['processor'].update(edid_lldv='on', lldv_shared=500))
+        self.assertEqual(target(), '499', 'Add LLDV: the Shared level the block holds')
+        # a custom EDID with its own Dolby Vision block, Add LLDV off: that block's target
+        dv = X.add_lldv(SAMSUNG, 3857)
+        self.store.change(lambda d: d['processor'].update(edid_lldv='off', edid_mode='custom'))
+        x.set_custom(dv)
+        self.assertEqual(target(), '3857')
+        self.store.change(lambda d: d['profiles'][0].update(mode='fixed'))
+        self.assertEqual(vpapi_engine(self.dir)['fixed_peak'], '3857')
+        # no Dolby Vision block: nothing known, no ceiling
+        self.store.change(lambda d: d['processor'].update(edid_mode='follow'))
+        self.assertEqual(target(), '0')
 
     def test_never_seen_a_display(self):
         self.display = None

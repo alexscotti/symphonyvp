@@ -496,6 +496,7 @@ class Store:
         self.on_change = None            # called after every saved change (the input EDID)
         self.rate = None                 # the input's frame rate, last seen (look-ahead in time)
         self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
+        self.lldv_served = None          # the target in the EDID the input presents (None: not known yet)
         self.data = self._load()
         if not os.path.exists(self.path):
             self.save()                  # a new store keeps its store_id from the start
@@ -591,8 +592,8 @@ class Store:
                  f"smoothing={p['smoothing']}", f"scene_low={low}", f"scene_high={high}",
                  # an LLDV picture was mapped to the EDID's target: the engine's ceiling for the measured
                  # peak, and the source peak itself in Static mode
-                 f"lldv_target={self.lldv_target() if self.lldv else 0}",
-                 f"fixed_peak={(self.lldv_target() if self.lldv else p['fixed_source_peak']) if p['mode'] == 'fixed' else 0}",
+                 f"lldv_target={self.lldv_in_use() if self.lldv else 0}",
+                 f"fixed_peak={((self.lldv and self.lldv_in_use()) or p['fixed_source_peak']) if p['mode'] == 'fixed' else 0}",
                  f"gamma={'pq' if p['output_mode'] == 'hdr10' else p['display_gamma']}",
                  f"gamut={gamut_of(p)[0]}", f"gamut_map={gamut_of(p)[1]}",
                  f"knee_default={p['knee_position']}",
@@ -702,6 +703,22 @@ class Store:
         if mode == 'shared':
             return edidedit.LLDV_SHARED[proc.get('lldv_shared', edidedit.LLDV_SHARED_DEFAULT)]
         return edidedit.LLDV_ALL[-1] if mode == 'processor' else proc['edid_lldv_nits']
+
+    def lldv_in_use(self):
+        """The peak the source maps an LLDV picture to: what the EDID the input
+        presents says (0: it has no Dolby Vision v2 block, so nothing is known);
+        the settings' target until the input EDID is known."""
+        return self.lldv_target() if self.lldv_served is None else self.lldv_served
+
+    def follow_served(self, nits):
+        """The Dolby Vision target in the EDID the input presents now (InputEdid)."""
+        nits = int(nits or 0)
+        if nits == self.lldv_served:
+            return
+        with self.lock:
+            self.lldv_served = nits
+            if self.lldv:
+                self.write_engine()
 
     def follow_lldv(self, lldv):
         """Is the input Dolby Vision low latency now? The engine then knows the
@@ -934,7 +951,9 @@ class InputEdid:
         self.applied_path = os.path.join(settings_dir, 'edid_port0.bin')
         self.display_connected = False
         self.state = {}
+        self.dv_cache = (None, None)
         self.applied = self._applied_at_boot()
+        self.store.follow_served(self.dv_target())
 
     @staticmethod
     def _read(path):
@@ -957,7 +976,7 @@ class InputEdid:
             with open(self.applied_path, 'rb') as f:
                 raw = f.read()
             n = edidlib.MAX_BLOCKS * edidlib.BLOCK
-            return edidlib.validate(raw[1:1 + n][:(raw[1 + 126] + 1) * edidlib.BLOCK])
+            return edidlib.validate(raw[1:1 + n][:edidlib.block_count(raw[1:1 + n]) * edidlib.BLOCK])
         except (OSError, IndexError, edidlib.EdidError):
             return self._read(self.builtin_path)
 
@@ -1027,7 +1046,8 @@ class InputEdid:
                     print(f'vpapi: {note}', flush=True)
             self.state = {'mode': self.store.data['processor']['edid_mode'], 'source': source,
                           'note': note, 'display_connected': self.display_connected}
-            return loaded
+        self.store.follow_served(self.dv_target())     # outside our lock: the store's is taken
+        return loaded
 
     def run(self):
         while True:
@@ -1062,11 +1082,14 @@ class InputEdid:
 
     def dv_target(self):
         """The Dolby Vision target max (nits) in the EDID the input presents, or None."""
-        try:
-            v = edidedit.handle({'json': edidedit.to_json(self.applied), 'op': 'validate'})
-            return v['dv'] and v['dv'].get('max_cdm2')
-        except Exception:
-            return None
+        applied = self.applied
+        if self.dv_cache[0] != applied:
+            try:
+                v = edidedit.handle({'json': edidedit.to_json(applied), 'op': 'validate'})
+                self.dv_cache = (applied, v['dv'] and v['dv'].get('max_cdm2'))
+            except Exception:
+                self.dv_cache = (applied, None)
+        return self.dv_cache[1]
 
     def file(self, which):
         return {'advertised': lambda: self.applied, 'display': lambda: self._read(self.display_path),

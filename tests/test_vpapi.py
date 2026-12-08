@@ -425,3 +425,21 @@ class MaintenanceTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)
+
+
+def test_input_depth_of_422_is_the_links_12_bits(monkeypatch):
+    """The receiver reports its deep colour mode (8 for 4:2:2, which HDMI
+    carries at 12 bits a component): the status gives 12, and the receiver's
+    figure for the other formats."""
+    import vpapi
+    info = ('Color Space: %s\nHactive: 3840\nVactive: 2160\nColor Depth: %s\n'
+            'Frame Rate: 2397\nHDR EOTF: SDR\nDolby Vision: 1\n')
+    files = {}
+    monkeypatch.setattr(vpapi, 'read_text', lambda path: files.get(path))
+    monkeypatch.setattr(vpapi, 'hdr_metadata', lambda: {})
+    files['/sys/class/hdmirx/hdmirx0/info'] = info % ('1-YUV422', '8')
+    assert vpapi.input_signal()['depth'] == 12
+    files['/sys/class/hdmirx/hdmirx0/info'] = info % ('2-YUV444', '10')
+    assert vpapi.input_signal()['depth'] == 10
+    files['/sys/class/hdmirx/hdmirx0/info'] = info % ('0-RGB', '8')
+    assert vpapi.input_signal()['depth'] == 8

@@ -798,11 +798,16 @@ def input_signal():
     if cs and 'YUV420' in cs:
         width *= 2                       # the receiver counts 4:2:0 at half width
     eotf = field('HDR EOTF') or ''
+    # The receiver's Color Depth is the link's deep colour mode. HDMI carries
+    # 4:2:2 at 12 bits a component in the 8-bit mode, so it reads 8 there.
+    depth = int(field('Color Depth')) if (field('Color Depth') or '').isdigit() else None
+    if cs and 'YUV422' in cs:
+        depth = 12
     lldv = 'lowlatency' in (read_text('/sys/class/hdmirx/hdmirx0/hdmi_hdr_status') or '').lower()
     return {'present': True, 'width': width, 'height': height,
             'rate': round(int(fr) / 100, 3) if fr and fr.isdigit() else None,
             'colour_format': cs.split('-', 1)[-1] if cs else None,
-            'depth': int(field('Color Depth')) if (field('Color Depth') or '').isdigit() else None,
+            'depth': depth,
             # LLDV is PQ video with no HDR infoframe (the kernel's vp_lldv labels it so)
             'eotf': 'PQ' if lldv or '2048' in eotf or '2084' in eotf else ('HLG' if 'HLG' in eotf else 'SDR'),
             'dolby_vision': (field('Dolby Vision') or '0') != '0',

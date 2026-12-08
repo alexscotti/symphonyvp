@@ -80,7 +80,9 @@ fi
 say "unpatched dtb reproduces the official one"
 for p in /repo/image/patches/common_drivers/*.patch; do patch -s -p1 -d "$W/cd" < "$p"; echo "   applied $(basename "$p")"; done
 dtb "$W/cd" "$W/dtb.img"
-dtc -q -I dtb -O dts "$W/dtb.img" | grep -q 'compatible = "amlogic, hdmirx_t7"' || { echo "patched dtb has no hdmirx" >&2; exit 1; }
+# Through a file: under pipefail, grep -q leaving at its first match can fail dtc's write.
+dtc -q -I dtb -O dts "$W/dtb.img" > "$W/patched.dts"
+grep -q 'compatible = "amlogic, hdmirx_t7"' "$W/patched.dts" || { echo "patched dtb has no hdmirx" >&2; exit 1; }
 say "Cube dtb with the HDMI input: $(stat -c%s "$W/dtb.img") bytes"
 
 # --- 3. the boot partition: FAT32, 8KB clusters, A/B slots -------------------

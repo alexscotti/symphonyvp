@@ -649,7 +649,7 @@ static int match_output(int height, int rate_x100, int force)
 			int oh = atoi(other[i]), orate = atoi(strchr(other[i], 'p') + 1);
 			if (strcmp(other[i], mode) && display_has(caps, oh, orate)) {
 				if (drm_set_mode(other[i], 0, 0) == 0)
-					logf_("vpin: output: through %s to apply the 3D switch", other[i]);
+					logf_("vpin: output: through %s to apply the change (3D switch, colour depth)", other[i]);
 				break;
 			}
 		}

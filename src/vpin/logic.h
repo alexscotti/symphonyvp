@@ -125,6 +125,15 @@ static inline int out_height(int vactive, int interlaced)
 	return interlaced ? vactive * 2 : vactive;
 }
 
+/* Is this input captured through the 12-bit tunnel (vpin.c TUNNEL_422)? A
+ * progressive 2D YCbCr 4:2:2 one: HDMI carries it at 12 bits and the
+ * capture stores 10 otherwise. Not frame packing (`eye`: its eye height) or
+ * an interlaced input. */
+static inline int tunnel_422(int yuv422, int eye, int interlaced)
+{
+	return yuv422 && !eye && !interlaced;
+}
+
 /* 3D arriving as 4:2:2: the receiver leaves a frame packed 4:2:2 stream's
  * chroma unsplit (every colour on one green-magenta axis; measured
  * 2026-12-08, 2D 4:2:2 and 3D 4:4:4 are right), so while one is captured

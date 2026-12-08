@@ -31,6 +31,8 @@ Measured on the Cube 2026-12-08 (AM9, LLDV 2160p24 4:2:2, one paused frame):
   it reach the HDR block: with the block made luma-only and a steep output
   ramp, one slice of brightness shows 7 input codes on the 10-bit path and
   31 through the tunnel, the 7 on every fourth of the 31.
+- vp_tun_core=2 tries the T7's TV core in core1a's place (its wrapper has a
+  4:2:2 input switch; parameters vp_tv_*). Not measured yet.
 - NOT SOLVED: chroma. The picture leaves core1a as 4:2:2 (Cb and Cr on
   alternate pixels of one channel, which the video layer takes as both), so
   the colours are wrong. No bit of SWAP_CTRL5 (5-13) or of register 0xe7
@@ -38,39 +40,51 @@ Measured on the Cube 2026-12-08 (AM9, LLDV 2160p24 4:2:2, one paused frame):
 
 diff -ru a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c
 --- a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c	2026-12-08 13:20:17
-+++ b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c	2026-12-08 13:21:57
-@@ -6510,3 +6510,124 @@
++++ b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c	2026-12-08 14:08:02
+@@ -6510,3 +6510,230 @@
  module_param(bypass_core1b_composer, uint, 0664);
  MODULE_PARM_DESC(bypass_core1b_composer, "\n bypass_core1b_composer\n");
  
 +
-+/* SymphonyVP, experimental: core1a as the unpacker of vdin's 12-bit tunnel.
++/* SymphonyVP, experimental: a Dolby core as the unpacker of vdin's 12-bit tunnel.
 + *
 + * vdin carries a 12-bit 4:2:2 HDMI input as 8-bit 4:4:4 (vp_lldv_tunnel,
-+ * frames marked VIDTYPE_EXT_VP_TUNNEL). On T7 the block that turns that back
-+ * into a 12-bit picture is at the input of the Dolby core1a
-+ * (AMDV_CORE1A_SWAP_CTRL5, "tm2 revb/T7: use core1 do detunnel"), which sits
-+ * in the vd1 path in front of the video layer's HDR block. This programs
-+ * the unpack and nothing of Dolby Vision: the core's composer, colour
-+ * conversion and display mapping are bypassed (control register bits 0-2),
-+ * so no table from the Dolby module is used and the module need not be
-+ * loaded. What the silicon then hands on is what the experiment measures;
-+ * the values are parameters so they can be tried on the box:
-+ *   vp_tun_core    1: run this for tunnelled frames (default); 0: leave
-+ *                  core1a alone (the packed bits reach the screen)
++ * frames marked VIDTYPE_EXT_VP_TUNNEL). On T7 the blocks that turn that back
++ * into a 12-bit picture are at the input of the Dolby cores in the vd1 path,
++ * in front of the video layer's HDR block: core1a (AMDV_CORE1A_SWAP_CTRL5,
++ * "tm2 revb/T7: use core1 do detunnel") and the TV core (AMDV_TV_SWAP_CTRL5
++ * bit 4, with a 4:2:2 input switch, AMDV_TV_SWAP_CTRL6 bit 29). This programs
++ * the unpack and nothing of Dolby Vision: no table from the Dolby module is
++ * used and the module need not be loaded. The values are parameters so they
++ * can be tried on the box:
++ *   vp_tun_core    0: leave the cores alone (the packed bits reach the
++ *                  screen); 1: core1a; 2: the TV core
++ *   vp_tun_gen     write any new value to program the core again
++ * core1a (measured 2026-12-08: unpacks, 12 bits of luma reach the HDR block,
++ * but hands on 4:2:2 with Cb and Cr on alternate pixels):
 + *   vp_tun_swap5   AMDV_CORE1A_SWAP_CTRL5 (stock detunnel 0xb0b4001a; 0xa off)
 + *   vp_tun_ctrl1   core1a control register 1 (0x70 | bypass: 1 composer,
 + *                  2 colour conversion, 4 display mapping)
 + *   vp_tun_diag    core1a register 0xe7 (written when vp_tun_diag_wr): 3 hands
 + *                  the unpacked picture on; 0 runs the core's own stages (black)
 + *   vp_tun_bypass  AMDV_CORE1A_SWAP_CTRL0 bit 24
-+ *   vp_tun_gen     write any new value to program the core again
++ * the TV core (routed and powered as the stock driver does in T7's TV mode;
++ * its register table over DMA is not loaded):
++ *   vp_tv_run      its run mode register (stock HDMI 2160p 0x43; bit 12
++ *                  bypasses its colour conversion, bit 13 its display mapping)
++ *   vp_tv_diag     its register 0xe7 (AMDV_TV_DIAG_CTRL), written when vp_tv_diag_wr
++ *   vp_tv_swap0    AMDV_TV_SWAP_CTRL0 (stock 0x101: base layer, no composer)
++ *   vp_tv_swap5    AMDV_TV_SWAP_CTRL5 (bits 31-14 the nibble order, bit 4 the
++ *                  detunnel, 0xa)
++ *   vp_tv_422      AMDV_TV_SWAP_CTRL6 bit 29 (the input is 4:2:2)
++ *   vp_tv_swap6    when vp_tv_swap6_wr, the whole of AMDV_TV_SWAP_CTRL6 first
++ *   vp_tv_bits     AMDV_TV_SWAP_CTRL7 bits 3-0 (input depth, stock 12)
 + * Called once a vsync from the video layer with vd1's frame and the size
 + * the core sees.
 + */
 +static uint vp_tun_core = 1;
 +module_param(vp_tun_core, uint, 0664);
-+MODULE_PARM_DESC(vp_tun_core, "\n core1a unpacks vp_lldv_tunnel frames\n");
++MODULE_PARM_DESC(vp_tun_core, "\n vp tunnel: 0 no core, 1 core1a, 2 the TV core unpacks\n");
 +static uint vp_tun_swap5 = 0xb0b4001a;
 +module_param(vp_tun_swap5, uint, 0664);
 +MODULE_PARM_DESC(vp_tun_swap5, "\n vp tunnel: AMDV_CORE1A_SWAP_CTRL5\n");
@@ -88,58 +102,69 @@ diff -ru a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c b/c
 +MODULE_PARM_DESC(vp_tun_bypass, "\n vp tunnel: AMDV_CORE1A_SWAP_CTRL0 bit 24\n");
 +static uint vp_tun_gen;
 +module_param(vp_tun_gen, uint, 0664);
-+MODULE_PARM_DESC(vp_tun_gen, "\n vp tunnel: change to program core1a again\n");
-+/* read-only state: 0 off, 1 core1a unpacking; and the size it was given */
++MODULE_PARM_DESC(vp_tun_gen, "\n vp tunnel: change to program the core again\n");
++static uint vp_tv_run = 0x3043;
++module_param(vp_tv_run, uint, 0664);
++MODULE_PARM_DESC(vp_tv_run, "\n vp tunnel: the TV core's run mode\n");
++static uint vp_tv_diag;
++module_param(vp_tv_diag, uint, 0664);
++MODULE_PARM_DESC(vp_tv_diag, "\n vp tunnel: AMDV_TV_DIAG_CTRL\n");
++static uint vp_tv_diag_wr;
++module_param(vp_tv_diag_wr, uint, 0664);
++MODULE_PARM_DESC(vp_tv_diag_wr, "\n vp tunnel: write vp_tv_diag\n");
++static uint vp_tv_swap0 = 0x101;
++module_param(vp_tv_swap0, uint, 0664);
++MODULE_PARM_DESC(vp_tv_swap0, "\n vp tunnel: AMDV_TV_SWAP_CTRL0\n");
++static uint vp_tv_swap5 = 0xb0b4001a;
++module_param(vp_tv_swap5, uint, 0664);
++MODULE_PARM_DESC(vp_tv_swap5, "\n vp tunnel: AMDV_TV_SWAP_CTRL5\n");
++static uint vp_tv_422 = 1;
++module_param(vp_tv_422, uint, 0664);
++MODULE_PARM_DESC(vp_tv_422, "\n vp tunnel: AMDV_TV_SWAP_CTRL6 bit 29\n");
++static uint vp_tv_swap6;
++module_param(vp_tv_swap6, uint, 0664);
++MODULE_PARM_DESC(vp_tv_swap6, "\n vp tunnel: AMDV_TV_SWAP_CTRL6\n");
++static uint vp_tv_swap6_wr;
++module_param(vp_tv_swap6_wr, uint, 0664);
++MODULE_PARM_DESC(vp_tv_swap6_wr, "\n vp tunnel: write vp_tv_swap6\n");
++static uint vp_tv_bits = 12;
++module_param(vp_tv_bits, uint, 0664);
++MODULE_PARM_DESC(vp_tv_bits, "\n vp tunnel: AMDV_TV_SWAP_CTRL7 bits 3-0\n");
++/* read-only state: 0 off, 1 core1a, 2 the TV core unpacking; the size it was given */
 +static uint vp_tun_state;
 +module_param(vp_tun_state, uint, 0444);
-+MODULE_PARM_DESC(vp_tun_state, "\n vp tunnel: core1a is unpacking\n");
++MODULE_PARM_DESC(vp_tun_state, "\n vp tunnel: the core that is unpacking\n");
 +static uint vp_tun_size;
 +module_param(vp_tun_size, uint, 0444);
-+MODULE_PARM_DESC(vp_tun_size, "\n vp tunnel: the size core1a was given\n");
++MODULE_PARM_DESC(vp_tun_size, "\n vp tunnel: the size the core was given\n");
 +
 +#define VP_TUN_PROGRAM_VSYNCS 4	/* the stock driver repeats its set-up too */
 +
-+void vp_core1a_tunnel_proc(struct vframe_s *vf, u32 hsize, u32 vsize)
++static void vp_tunnel_core_off(void)
 +{
-+	static u32 last_gen, left;
-+	u32 size = (hsize << 16) | vsize;
-+	bool want;
-+
-+	if (!is_aml_t7())
-+		return;
-+	want = vp_tun_core && vf && (vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) &&
-+	       hsize && vsize && !dolby_vision_on;
-+	if (!want) {
-+		if (!vp_tun_state)
-+			return;
-+		/* as the stock driver turns core1a off on T7 */
-+		VSYNC_WR_DV_REG_BITS(VPP_VD1_DSC_CTRL, 1, 4, 1);
++	/* as the stock driver turns the cores off on T7 */
++	VSYNC_WR_DV_REG_BITS(VPP_VD1_DSC_CTRL, 1, 4, 1);
++	if (vp_tun_state == 1) {
 +		VSYNC_WR_DV_REG(AMDV_CORE1A_SWAP_CTRL0, 0);
 +		VSYNC_WR_DV_REG(AMDV_CORE1A_CLKGATE_CTRL, 0x55555455);
 +		dv_mem_power_off(VPU_DOLBY1A);
 +		dv_mem_power_off(VPU_PRIME_DOLBY_RAM);
-+		vp_tun_state = 0;
-+		vp_tun_size = 0;
-+		pr_info("vp tunnel: core1a off\n");
-+		return;
++	} else if (vp_tun_state == 2) {
++		VSYNC_WR_DV_REG(AMDV_TV_SWAP_CTRL0, 0);
++		VSYNC_WR_DV_REG_BITS(AMDV_TV_SWAP_CTRL7, 0xf, 4, 4);
++		VSYNC_WR_DV_REG(AMDV_TV_CLKGATE_CTRL, 0x55555455);
++		dv_mem_power_off(VPU_DOLBY0);
++		/* vd1's swap back to core1a's side, where it is at rest */
++		VSYNC_WR_DV_REG_BITS(AMDV_PATH_SWAP_CTRL1, 0, 0, 3);
++		VSYNC_WR_DV_REG_BITS(AMDV_PATH_SWAP_CTRL1, 0, 12, 3);
 +	}
-+	if (!vp_tun_state || size != vp_tun_size || last_gen != vp_tun_gen) {
-+		left = VP_TUN_PROGRAM_VSYNCS;
-+		if (!vp_tun_state) {
-+			dv_mem_power_on(VPU_DOLBY1A);
-+			dv_mem_power_on(VPU_PRIME_DOLBY_RAM);
-+			amdv_core_reset(AMDV_CORE1A);
-+		}
-+		pr_info("vp tunnel: core1a unpacks %ux%u, swap5 %x ctrl1 %x diag %x(%u) bypass %u\n",
-+			hsize, vsize, vp_tun_swap5, vp_tun_ctrl1, vp_tun_diag,
-+			vp_tun_diag_wr, vp_tun_bypass);
-+		vp_tun_state = 1;
-+		vp_tun_size = size;
-+		last_gen = vp_tun_gen;
-+	}
-+	if (!left)
-+		return;
-+	left--;
++	pr_info("vp tunnel: core %u off\n", vp_tun_state);
++	vp_tun_state = 0;
++	vp_tun_size = 0;
++}
++
++static void vp_tunnel_core1a(u32 hsize, u32 vsize)
++{
 +	VSYNC_WR_DV_REG(AMDV_CORE1A_CLKGATE_CTRL, 0);
 +	VSYNC_WR_DV_REG(AMDV_CORE1A_SWAP_CTRL1,
 +			((hsize + 0x80) << 16) | (vsize + 0x40));
@@ -161,12 +186,95 @@ diff -ru a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv_hw.c b/c
 +	VSYNC_WR_DV_REG_BITS(AMDV_PATH_SWAP_CTRL2, 3, 4, 2);	/* no second layer */
 +	VSYNC_WR_DV_REG_BITS(AMDV_PATH_SWAP_CTRL2, 0, 18, 2);	/* its output: vd1 */
 +	VSYNC_WR_DV_REG_BITS(AMDV_PATH_SWAP_CTRL1, 0, 12, 3);	/* vd1 from core1a */
-+	VSYNC_WR_DV_REG_BITS(VPP_VD1_DSC_CTRL, 0, 4, 1);	/* core1a in the path */
++	VSYNC_WR_DV_REG_BITS(VPP_VD1_DSC_CTRL, 0, 4, 1);	/* the core in the path */
 +	VSYNC_WR_DV_REG(AMDV_CORE1A_SWAP_CTRL0, 1 | (vp_tun_bypass ? 1 << 24 : 0));
++}
++
++static void vp_tunnel_tvcore(u32 hsize, u32 vsize, bool first)
++{
++	/* as tv_dv_core1_set does in T7's TV mode */
++	VSYNC_WR_DV_REG_BITS(AMDV_TV_SWAP_CTRL7, 0, 4, 9);
++	VSYNC_WR_DV_REG_BITS(AMDV_TV_SWAP_CTRL7, 0, 14, 4);	/* comp on, mempd on */
++	VSYNC_WR_DV_REG(AMDV_TV_CLKGATE_CTRL, 0x2800);
++	if (first) {
++		amdv_core_reset(AMDV_TVCORE);
++		VSYNC_WR_DV_REG(AMDV_TV_CLKGATE_CTRL, 0x2800);
++	}
++	VSYNC_WR_DV_REG(AMDV_TV_SWAP_CTRL0, vp_tv_swap0);
++	VSYNC_WR_DV_REG(AMDV_TV_SWAP_CTRL1,
++			((hsize + 0x80) << 16) | (vsize + 0x40));
++	VSYNC_WR_DV_REG(AMDV_TV_SWAP_CTRL3, (hwidth << 16) | vwidth);
++	VSYNC_WR_DV_REG(AMDV_TV_SWAP_CTRL4, (hpotch << 16) | vpotch);
++	VSYNC_WR_DV_REG(AMDV_TV_SWAP_CTRL2, (hsize << 16) | vsize);
++	VSYNC_WR_DV_REG(AMDV_TV_SWAP_CTRL5, vp_tv_swap5);
++	if (vp_tv_swap6_wr)
++		VSYNC_WR_DV_REG(AMDV_TV_SWAP_CTRL6, vp_tv_swap6);
++	VSYNC_WR_DV_REG_BITS(AMDV_TV_SWAP_CTRL6, vp_tv_422 ? 1 : 0, 29, 1);
++	VSYNC_WR_DV_REG_BITS(AMDV_TV_SWAP_CTRL7, vp_tv_bits, 0, 4);
++	VSYNC_WR_DV_REG(AMDV_TV_REG_START + 1, vp_tv_run);
++	if (vp_tv_diag_wr)
++		VSYNC_WR_DV_REG(AMDV_TV_DIAG_CTRL, vp_tv_diag);
++	/* vd1 through the TV core, no enhancement layer: T7's TV mode routing */
++	VSYNC_WR_DV_REG_BITS(VPP_VD1_DSC_CTRL, 0, 4, 1);	/* the core in the path */
++	VSYNC_WR_DV_REG_BITS(AMDV_PATH_SWAP_CTRL1, 1, 0, 3);	/* vd1 to the TV core */
++	VSYNC_WR_DV_REG_BITS(AMDV_PATH_SWAP_CTRL2, 0, 6, 2);	/* its input: vd1 */
++	VSYNC_WR_DV_REG_BITS(AMDV_PATH_SWAP_CTRL2, 3, 8, 2);	/* no second layer */
++	VSYNC_WR_DV_REG_BITS(AMDV_PATH_SWAP_CTRL2, 0, 20, 2);	/* its output: vd1 */
++	VSYNC_WR_DV_REG_BITS(AMDV_PATH_SWAP_CTRL1, 1, 12, 3);	/* vd1 from the TV core */
++}
++
++void vp_core1a_tunnel_proc(struct vframe_s *vf, u32 hsize, u32 vsize)
++{
++	static u32 last_gen, left;
++	u32 size = (hsize << 16) | vsize;
++	u32 core = vp_tun_core;
++	bool want, first = false;
++
++	if (!is_aml_t7())
++		return;
++	want = (core == 1 || core == 2) && vf &&
++	       (vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) &&
++	       hsize && vsize && !dolby_vision_on;
++	if (vp_tun_state && (!want || vp_tun_state != core))
++		vp_tunnel_core_off();
++	if (!want)
++		return;
++	if (!vp_tun_state || size != vp_tun_size || last_gen != vp_tun_gen) {
++		left = VP_TUN_PROGRAM_VSYNCS;
++		if (!vp_tun_state) {
++			first = true;
++			if (core == 1) {
++				dv_mem_power_on(VPU_DOLBY1A);
++				dv_mem_power_on(VPU_PRIME_DOLBY_RAM);
++				amdv_core_reset(AMDV_CORE1A);
++			} else {
++				dv_mem_power_on(VPU_DOLBY0);
++			}
++		}
++		if (core == 1)
++			pr_info("vp tunnel: core1a unpacks %ux%u, swap5 %x ctrl1 %x diag %x(%u) bypass %u\n",
++				hsize, vsize, vp_tun_swap5, vp_tun_ctrl1, vp_tun_diag,
++				vp_tun_diag_wr, vp_tun_bypass);
++		else
++			pr_info("vp tunnel: the TV core unpacks %ux%u, run %x diag %x(%u) swap0 %x swap5 %x 422 %u swap6 %x(%u) bits %u\n",
++				hsize, vsize, vp_tv_run, vp_tv_diag, vp_tv_diag_wr,
++				vp_tv_swap0, vp_tv_swap5, vp_tv_422, vp_tv_swap6,
++				vp_tv_swap6_wr, vp_tv_bits);
++		vp_tun_state = core;
++		vp_tun_size = size;
++		last_gen = vp_tun_gen;
++	}
++	if (!left)
++		return;
++	left--;
++	if (core == 1)
++		vp_tunnel_core1a(hsize, vsize);
++	else
++		vp_tunnel_tvcore(hsize, vsize, first);
 +}
 diff -ru a/common_drivers/drivers/media/video_sink/video_func.c b/common_drivers/drivers/media/video_sink/video_func.c
 --- a/common_drivers/drivers/media/video_sink/video_func.c	2026-12-08 13:20:17
-+++ b/common_drivers/drivers/media/video_sink/video_func.c	2026-12-08 13:21:42
++++ b/common_drivers/drivers/media/video_sink/video_func.c	2026-12-08 14:08:02
 @@ -603,6 +603,8 @@
  	return ret;
  }
@@ -213,7 +321,7 @@ diff -ru a/common_drivers/drivers/media/video_sink/video_func.c b/common_drivers
  		u32 frame_size_1 = 0, h_size, v_size;
 diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
 --- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-08 13:20:17
-+++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-08 13:20:40
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-08 14:08:02
 @@ -797,6 +797,8 @@
  	/*hw test:vdin de-tunnel to 422 12bit*/
  	//if (devp->dtdata->ipt444_to_422_12bit && vdin_cfg_444_to_422_wmif_en)
@@ -274,7 +382,7 @@ diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c b/common_driver
  bool vdin_is_dolby_signal_in(struct vdin_dev_s *devp)
 diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.h b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.h
 --- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.h	2026-12-08 13:20:17
-+++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.h	2026-12-08 13:20:40
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.h	2026-12-08 14:08:02
 @@ -322,6 +322,7 @@
  bool vdin_is_dolby_tunnel_444_input(struct vdin_dev_s *devp);
  bool vdin_is_dolby_signal_in(struct vdin_dev_s *devp);
@@ -285,7 +393,7 @@ diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.h b/common_driver
  void vdin_wr_frame_en(unsigned int ch, unsigned int on_off);
 diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c
 --- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c	2026-12-08 13:20:17
-+++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c	2026-12-08 13:20:40
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c	2026-12-08 14:08:02
 @@ -894,6 +894,10 @@
  			vf->type_ext |= VIDTYPE_EXT_BYPASS_DETUNNEL;
  		else
@@ -299,7 +407,7 @@ diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c b/common_driver
  		     (!(devp->parm.flag & TVIN_PARM_FLAG_2D_TO_3D) &&
 diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_hdr.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_hdr.c
 --- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_hdr.c	2026-12-08 13:20:17
-+++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_hdr.c	2026-12-08 13:20:40
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_hdr.c	2026-12-08 14:08:02
 @@ -257,6 +257,8 @@
   */
  bool vdin_dv_is_need_tunnel(struct vdin_dev_s *devp)
@@ -311,7 +419,7 @@ diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_hdr.c b/common_driver
  	    (is_amdv_stb_mode() && !is_hdmi_ll_as_hdr10())) &&
 diff -ru a/common_drivers/include/linux/amlogic/media/vfm/vframe.h b/common_drivers/include/linux/amlogic/media/vfm/vframe.h
 --- a/common_drivers/include/linux/amlogic/media/vfm/vframe.h	2026-12-08 13:20:17
-+++ b/common_drivers/include/linux/amlogic/media/vfm/vframe.h	2026-12-08 13:20:40
++++ b/common_drivers/include/linux/amlogic/media/vfm/vframe.h	2026-12-08 14:08:02
 @@ -67,6 +67,7 @@
  #define VIDTYPE_EXT_BYPASS_DETUNNEL	0x4
  #define VIDTYPE_EXT_VDIN_HDCP		0x8

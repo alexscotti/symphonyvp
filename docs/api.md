@@ -5,8 +5,10 @@ API: nothing it does is private. No password (a LAN product; optional
 password is planned).
 
 Errors answer `{"error": "<why>"}` with 400 (bad value: the change is not
-made), 404 (no such profile, area or endpoint) or 409 (an update already in
-progress, or nothing to go back to).
+made, or the body is not a JSON object), 404 (no such profile, area or
+endpoint), 409 (an update already in progress, or nothing to go back to) or
+500 (the box failed to handle the request; the reason is in the answer and
+the log).
 
 ## Finding the box
 
@@ -40,15 +42,15 @@ controller can browse for that service instead of using the name.
 |---|---|
 | `PUT /api/light` | `{"applied": share}`, 0 < share <= 1: the share of full light the projector reached. Report it after each change and at least every few seconds: after 5 s without a report the box makes the picture for full light again |
 | `PATCH /api/profiles/{id}` | `{key: value, ...}`, any profile keys and `name`; all or nothing |
-| `POST /api/profiles` | `{"copy_from": id?, "name": text?}`: a new profile (a copy, or defaults); answers 201 with `created` |
+| `POST /api/profiles` | `{"copy_from": id?, "name": text?}`: a new profile (a copy, or defaults); answers 201 with `created`. 404 when `copy_from` names no profile, 400 for a blank name or one over 40 characters |
 | `DELETE /api/profiles/{id}` | not the last one; deleting the active profile activates the first remaining |
 | `POST /api/profiles/order` | `{"ids": [...]}`: every profile once |
 | `POST /api/active` | `{"id": id}` |
 | `PATCH /api/processor` | `{key: value}` of the processor settings (`edid_mode`) |
 | `POST /api/undo` | undo the last change (up to 20; not kept across restarts) |
-| `POST /api/import` | a file from `/api/export`: replaces everything (values outside the schema are repaired to defaults) |
+| `POST /api/import` | a file from `/api/export`: replaces everything (values outside the schema are repaired to defaults; a profile id that is not 1-32 letters, digits, `_` or `-`, or that repeats, gets a new one; a blank name becomes "Profile"). 400 for a file of another `schema_version` or shape |
 | `PUT /api/edid/custom` | the body is an EDID (raw bytes, 1 to 4 blocks of 128 with valid checksums), or `application/json` `{"json": ...}` from the editor; stored, and used when `edid_mode` is `custom`. Answers the new `/api/edid` |
-| `POST /api/update` | the body is a `.vpupdate` file (raw bytes). Answers 202 once received; it is then checked and installed in the background (`GET /api/update`), and the box restarts into it on trial. 400 when it cannot be received (no space), 409 when an update is already in progress |
+| `POST /api/update` | the body is a `.vpupdate` file (raw bytes). Answers 202 once received; it is then checked and installed in the background (`GET /api/update`), and the box restarts into it on trial. 400 when it cannot be received (no space) or stops arriving for 60 s (it is then abandoned), 409 when an update is already in progress or the version just installed is still on trial |
 | `POST /api/update/goback` | start the other slot's version (202; the box restarts). 409 when the other slot is empty or predates per-slot software |
 | `POST /api/edid/decode` | body: an EDID file (raw bytes); answers as `GET /api/edid/*.json` |
 | `POST /api/edid/edit` | `{"json": ..., "op": "validate" \| "features" \| "dv", "set": {...}}`: `features` sets any of the feature flags (`{"hdr10": true}`), `dv` sets Dolby Vision v2 values (`max_cdm2`, `min_pq`, `backlt_cdm2`, `dm_version`, `interface`, `s444`, `yuv422`, `backlight_control`, `global_dimming`, `Rx`..`By`; snapped to what the block stores). Answers as `GET /api/edid/*.json`; 400 with the reason when the JSON does not make an EDID the input takes (at most 4 blocks) |

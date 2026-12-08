@@ -51,6 +51,14 @@ class StoreTest(unittest.TestCase):
         self.assertNotEqual(os.stat(path).st_ino, ino)
         self.assertEqual(engine(self.run)['display_peak'], '300')
 
+    def test_settings_of_the_wrong_shape_fall_back_to_the_previous_copy(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        s.change(lambda d: d['profiles'][0].update(display_peak=300))
+        s.change(lambda d: d['profiles'][0].update(display_peak=400))
+        with open(self.settings, 'w') as f:
+            json.dump({'schema_version': vpapi.SCHEMA_VERSION, 'profiles': [1]}, f)
+        self.assertEqual(vpapi.Store(self.settings, self.run, kernel_params=self.params).active()['display_peak'], 300)
+
     def test_bad_file_falls_back_to_the_previous_good_copy(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         s.change(lambda d: d['profiles'][0].update(display_peak=300))
@@ -406,6 +414,84 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((code, body), (200, b'<html>vp</html>'))
         self.assertEqual(self.call('GET', '/../vpapi.py')[0], 404)
 
+
+
+class RobustnessTest(ApiTest):
+    """Requests of the wrong shape answer 400 with a reason; a handler that
+    fails answers 500; the store survives a settings file of the wrong shape."""
+
+    def raw(self, method, path, data):
+        req = urllib.request.Request(f'http://127.0.0.1:{self.port}{path}', method=method, data=data,
+                                     headers={'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.loads(r.read() or b'{}')
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_bodies_that_are_not_objects(self):
+        pid = self.call('GET', '/api/settings')[1]['profiles'][0]['id']
+        for method, path in (('PATCH', f'/api/profiles/{pid}'), ('PATCH', '/api/processor'),
+                             ('POST', '/api/profiles'), ('PUT', '/api/light'), ('POST', '/api/import')):
+            for body in (b'[1, 2]', b'"text"', b'3', b'null'):
+                code, d = self.raw(method, path, body)
+                self.assertEqual(code, 400, f'{method} {path} {body}')
+                self.assertIn('error', d)
+
+    def test_a_handler_that_fails_answers_500(self):
+        def boom(*a, **k):
+            raise RuntimeError('broken on purpose')
+        orig = vpapi.Handler.settings_view
+        vpapi.Handler.settings_view = boom
+        try:
+            code, d = self.call('GET', '/api/settings')
+        finally:
+            vpapi.Handler.settings_view = orig
+        self.assertEqual(code, 500)
+        self.assertIn('broken on purpose', d['error'])
+        self.assertEqual(self.call('GET', '/api/schema')[0], 200, 'the server still answers')
+
+    def test_import_of_the_wrong_shape(self):
+        code, d = self.call('POST', '/api/import', {'schema_version': vpapi.SCHEMA_VERSION, 'profiles': [1]})
+        self.assertEqual(code, 400)
+
+    def test_profile_ids_are_unique_and_addressable(self):
+        code, exp = self.call('GET', '/api/export')
+        prof = exp['profiles'][0]
+        exp['profiles'] = [dict(prof, id='a', name='A'), dict(prof, id='a', name='A2'), dict(prof, id='b/c', name=' C ')]
+        exp['active_profile'] = 'a'
+        self.assertEqual(self.call('POST', '/api/import', exp)[0], 200)
+        st = self.call('GET', '/api/settings')[1]
+        ids = [p['id'] for p in st['profiles']]
+        self.assertEqual(len(set(ids)), 3)
+        self.assertEqual(ids[0], 'a')
+        self.assertEqual(st['active_profile'], 'a')
+        self.assertEqual(st['profiles'][2]['name'], 'C')
+        for pid in ids:
+            self.assertEqual(self.call('PATCH', f'/api/profiles/{pid}', {'display_peak': 150})[0], 200, pid)
+        self.assertEqual(self.call('POST', '/api/profiles', {'copy_from': 'nope'})[0], 404)
+        self.assertEqual(self.call('POST', '/api/profiles', {'name': '   '})[0], 400)
+
+
+class AtomicWriteTest(unittest.TestCase):
+    def test_writers_at_once_do_not_collide(self):
+        with tempfile.TemporaryDirectory() as d:
+            light = vpapi.Light(d)
+            errors = []
+
+            def run():
+                for _ in range(200):
+                    try:
+                        light.set_applied({'applied': 0.5})
+                    except Exception as e:
+                        errors.append(e)
+            ts = [threading.Thread(target=run) for _ in range(4)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+            self.assertEqual(errors, [])
+            self.assertEqual([f for f in os.listdir(os.path.dirname(light.applied_path)) if f.endswith('.tmp')], [])
 
 
 class MaintenanceTest(unittest.TestCase):

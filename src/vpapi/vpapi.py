@@ -20,6 +20,9 @@ import gzip
 import io
 import subprocess
 import tarfile
+import tempfile
+import traceback
+import zlib
 import json
 import os
 import re
@@ -389,6 +392,7 @@ SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1
 # Light Speed: (light_fall stops a second, light_hold share) for vpd
 LIGHT_SPEED = {'slow': (0.15, 0.25), 'medium': (0.25, 0.15), 'fast': (0.5, 0.05)}
 PROFILE_NAME_MAX = 40
+PROFILE_ID = re.compile(r'[A-Za-z0-9_-]{1,32}')     # what /api/profiles/<id> can address
 UNDO_DEPTH = 20
 
 
@@ -424,11 +428,25 @@ class Light:
         share = body.get('applied')
         if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < share <= 1:
             raise ValueError('applied: a share of full light, 0 < x <= 1')
-        tmp = self.applied_path + '.tmp'
-        os.makedirs(os.path.dirname(self.applied_path), exist_ok=True)
-        with open(tmp, 'w') as f:
-            f.write(f'{share:.4f} {time.time():.3f}\n')
-        os.replace(tmp, self.applied_path)
+        write_atomic(self.applied_path, f'{share:.4f} {time.time():.3f}\n')
+
+
+def write_atomic(path, text):
+    """Write a small file whole: a temporary file of its own (two requests at
+    once never share one), then renamed over `path`."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + '.', suffix='.tmp', dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, 'w') as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def profile_defaults():
@@ -498,6 +516,9 @@ class Store:
         """The stored data, repaired key by key against the schema."""
         if not isinstance(d, dict) or d.get('schema_version') != SCHEMA_VERSION:
             raise ValueError('not a settings file of this version')
+        if not isinstance(d.get('processor', {}), dict) or not isinstance(d.get('profiles', []), list) \
+                or not all(isinstance(p, dict) for p in d.get('profiles', [])):
+            raise ValueError('not a settings file: processor is an object, profiles a list of objects')
         out = self._fresh()
         if isinstance(d.get('store_id'), str) and re.fullmatch(r'[0-9a-f]{32}', d['store_id']):
             out['store_id'] = d['store_id']
@@ -507,10 +528,14 @@ class Store:
                     out['processor'][k] = check_value(e, d['processor'][k])
                 except ValueError:
                     pass
-        profiles = []
+        profiles, ids = [], set()
         for p in d.get('profiles', []):
-            q = dict(id=str(p.get('id') or uuid.uuid4().hex[:8]),
-                     name=str(p.get('name') or 'Profile')[:PROFILE_NAME_MAX], **profile_defaults())
+            pid = p.get('id')
+            if not isinstance(pid, str) or not PROFILE_ID.fullmatch(pid) or pid in ids:
+                pid = uuid.uuid4().hex[:8]           # an id the API cannot address, or one used twice
+            ids.add(pid)
+            name = p.get('name') if isinstance(p.get('name'), str) else ''
+            q = dict(id=pid, name=name.strip()[:PROFILE_NAME_MAX] or 'Profile', **profile_defaults())
             for k, e in SCHEMA_BY_KEY.items():
                 if k in p:
                     try:
@@ -535,9 +560,9 @@ class Store:
                     self.data = data
                     self.save()
                 return data
-            except (OSError, ValueError) as e:
+            except Exception as e:             # whatever is wrong with it: the previous copy, then defaults
                 if os.path.exists(path):
-                    print(f'vpapi: {path}: {e}', flush=True)
+                    print(f'vpapi: {path}: {e!r}', flush=True)
         return self._fresh()
 
     def save(self):
@@ -1207,10 +1232,7 @@ class Recorder:
         n = (body or {}).get('seconds', 60) if isinstance(body, dict) else None
         if isinstance(n, bool) or not isinstance(n, (int, float)) or not 1 <= n <= RECORD_MAX_S:
             raise ValueError(f'seconds: 1 to {RECORD_MAX_S}')
-        os.makedirs(os.path.dirname(self.flag), exist_ok=True)
-        with open(self.flag + '.tmp', 'w') as f:
-            f.write(f'{time.time() + n:.3f}\n')
-        os.replace(self.flag + '.tmp', self.flag)
+        write_atomic(self.flag, f'{time.time() + n:.3f}\n')
         return self.view()
 
     def stop(self):
@@ -1229,7 +1251,10 @@ class Recorder:
             except OSError:
                 raise ValueError('no recording yet')
         if data[:2] == b'\x1f\x8b':
-            data = gzip.decompress(data)
+            try:
+                data = gzip.decompress(data)
+            except (OSError, EOFError, zlib.error) as e:
+                raise ValueError(f'not a recording (gzip: {e})')
         lines = data.decode('utf-8', 'replace').splitlines()
         if not lines:
             raise ValueError('an empty recording')
@@ -1375,10 +1400,7 @@ class Pattern:
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
                 raise ValueError(f'{k}: {lo} to {hi}')
             d[k] = float(v)
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        with open(self.path + '.tmp', 'w') as f:
-            json.dump(d, f)
-        os.replace(self.path + '.tmp', self.path)
+        write_atomic(self.path, json.dumps(d))
         return self.view()
 
     def clear(self):
@@ -1686,7 +1708,14 @@ class Handler(BaseHTTPRequestHandler):
         if n > 1 << 20:
             raise ValueError('request too large')
         raw = self.rfile.read(n) if n else b''
-        return json.loads(raw) if raw else {}
+        obj = json.loads(raw) if raw else {}
+        if not isinstance(obj, dict):
+            raise ValueError('a JSON object is needed')
+        return obj
+
+    def send_response(self, code, message=None):
+        self.answered = True
+        super().send_response(code, message)
 
     @property
     def store(self):
@@ -1967,7 +1996,10 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(n)
         try:
             if (self.headers.get('Content-Type') or '').startswith('application/json'):
-                body = edidedit.encode(edidedit.parse(json.loads(body or b'{}').get('json')))
+                obj = json.loads(body or b'{}')
+                if not isinstance(obj, dict):
+                    raise ValueError('a JSON object is needed')
+                body = edidedit.encode(edidedit.parse(obj.get('json')))
             self.server.edid.set_custom(body)
         except (edidlib.EdidError, edidedit.EditError, ValueError) as e:
             return self.fail(400, str(e))
@@ -1977,7 +2009,7 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split('?', 1)[0]
         try:
             b = self.body()
-            m = re.fullmatch(r'/api/profiles/([\w-]+)', path)
+            m = re.fullmatch(r'/api/profiles/([A-Za-z0-9_-]+)', path)
             if method == 'PATCH' and path == '/api/processor':
                 def f(d):
                     for k, v in b.items():
@@ -2003,12 +2035,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.store.change(f)
             elif method == 'POST' and path == '/api/profiles':
                 def f(d):
-                    src = next((p for p in d['profiles'] if p['id'] == b.get('copy_from')), None) \
-                        if b.get('copy_from') else None
+                    src = None
+                    if b.get('copy_from') is not None:
+                        src = next((p for p in d['profiles'] if p['id'] == b['copy_from']), None)
+                        if src is None:
+                            raise LookupError('no such profile')
                     q = dict(src) if src else dict(name='Profile', **profile_defaults())
                     q['id'] = uuid.uuid4().hex[:8]
-                    name = b.get('name') or (src['name'] + ' copy' if src else 'Profile')
-                    q['name'] = str(name)[:PROFILE_NAME_MAX]
+                    name = b.get('name', (src['name'] + ' copy')[:PROFILE_NAME_MAX] if src else 'Profile')
+                    if not isinstance(name, str) or not name.strip() or len(name) > PROFILE_NAME_MAX:
+                        raise ValueError(f'name: 1-{PROFILE_NAME_MAX} characters')
+                    q['name'] = name.strip()
                     d['profiles'].append(q)
                     return q['id']
                 pid = self.store.change(f)
@@ -2090,6 +2127,27 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+def _guard(fn):
+    """A handler that fails still answers: 500 with the reason (and the
+    traceback in the log), unless the answer had begun."""
+    def run(self):
+        self.answered = False
+        try:
+            return fn(self)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
+        except Exception as e:
+            print(f'vpapi: {self.command} {self.path}: {e!r}\n{traceback.format_exc()}', flush=True)
+            self.close_connection = True
+            if not self.answered:
+                self.fail(500, f'internal error: {e!r}')
+    return run
+
+
+for _m in ('do_GET', 'do_POST', 'do_PUT', 'do_PATCH', 'do_DELETE'):
+    setattr(Handler, _m, _guard(getattr(Handler, _m)))
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):

@@ -549,3 +549,23 @@ def test_input_depth_of_422_is_the_links_12_bits(monkeypatch):
     assert vpapi.input_signal()['depth'] == 10
     files['/sys/class/hdmirx/hdmirx0/info'] = info % ('0-RGB', '8')
     assert vpapi.input_signal()['depth'] == 8
+
+
+def test_input_lldv_survives_the_receivers_flag_gap(monkeypatch):
+    """The receiver's status reads SDR for a moment about every ten frames of
+    an LLDV input: one such reading must not make the input non-LLDV."""
+    info = 'Hactive: 3840\nVactive: 2160\nFrame Rate: 2397\nColor Space: 3-YUV422\nColor Depth: 8\nDolby Vision: 0\n'
+    reads = []
+    def fake(path, seq):
+        if path == vpapi.RX_HDR_STATUS:
+            reads.append(1)
+            return seq[min(len(reads), len(seq)) - 1]
+        return info if path.endswith('hdmirx0/info') else None
+    monkeypatch.setattr(vpapi, 'LLDV_REREAD_S', 0)
+    for seq, want, n in ((['DolbyVision-Lowlatency'], True, 1), (['SDR', 'DolbyVision-Lowlatency'], True, 2),
+                         (['SDR', 'SDR', 'DolbyVision-Lowlatency'], True, 3), (['SDR'], False, 3), (['HDR10'], False, 3)):
+        reads.clear()
+        monkeypatch.setattr(vpapi, 'read_text', lambda path, seq=seq: fake(path, seq))
+        sig = vpapi.input_signal()
+        assert (sig['lldv'], sig['dolby_vision'], len(reads)) == (want, want, n), seq
+        assert sig['eotf'] == ('PQ' if want else 'SDR')

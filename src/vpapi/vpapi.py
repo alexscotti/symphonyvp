@@ -842,6 +842,25 @@ def hdr_metadata(path='/sys/module/tonemap/parameters/hdr_meta'):
     return out
 
 
+RX_HDR_STATUS = '/sys/class/hdmirx/hdmirx0/hdmi_hdr_status'
+LLDV_REREAD_S = 0.012
+
+
+def input_lldv():
+    """Is the input Dolby Vision low latency? From the receiver's hdmi_hdr_status.
+    The capture clears the receiver's packet flags about every ten frames and
+    they are read again from the next packet: for some 10 ms in every 400 the
+    attribute says SDR for an LLDV input (measured on the Cube: 62 of 1966
+    readings 10 ms apart). So a reading that is not LLDV is taken twice more,
+    12 ms apart, and any one that says LLDV counts."""
+    for attempt in range(3):
+        if 'lowlatency' in (read_text(RX_HDR_STATUS) or '').lower():
+            return True
+        if attempt < 2:
+            time.sleep(LLDV_REREAD_S)
+    return False
+
+
 def input_signal():
     """The HDMI input as the receiver reports it (absent fields: unknown)."""
     t = read_text('/sys/class/hdmirx/hdmirx0/info') or ''
@@ -861,14 +880,14 @@ def input_signal():
     depth = int(field('Color Depth')) if (field('Color Depth') or '').isdigit() else None
     if cs and 'YUV422' in cs:
         depth = 12
-    lldv = 'lowlatency' in (read_text('/sys/class/hdmirx/hdmirx0/hdmi_hdr_status') or '').lower()
+    lldv = input_lldv()
     return {'present': True, 'width': width, 'height': height,
             'rate': round(int(fr) / 100, 3) if fr and fr.isdigit() else None,
             'colour_format': cs.split('-', 1)[-1] if cs else None,
             'depth': depth,
             # LLDV is PQ video with no HDR infoframe (the kernel's vp_lldv labels it so)
             'eotf': 'PQ' if lldv or '2048' in eotf or '2084' in eotf else ('HLG' if 'HLG' in eotf else 'SDR'),
-            'dolby_vision': (field('Dolby Vision') or '0') != '0',
+            'dolby_vision': lldv or (field('Dolby Vision') or '0') != '0',   # the same flags: see input_lldv
             **hdr_metadata(),
             'lldv': lldv,
             # frame packed 3D: two eyes and the space between them (1080p, 720p, 576p, 480p)

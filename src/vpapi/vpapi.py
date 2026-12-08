@@ -1915,17 +1915,45 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get('Content-Length') or 0)
         if n <= 0:
             return self.fail(400, 'send the update file as the request body')
+        # An upload that stops arriving ends here (and gives the lock back), not never.
+        self.connection.settimeout(float(os.environ.get('VPAPI_UPLOAD_TIMEOUT', 60)))
         try:
-            path = u.receive(self.rfile, n)
+            return self._receive_update(u, n)
+        finally:
+            self.connection.settimeout(None)
+
+    def _receive_update(self, u, n):
+        try:
+            u.begin(n)                            # the lock and the space: nothing read yet
         except vpupdate.UpdateError as e:
-            self.close_connection = True          # the rest of the body is not read
+            # Read the upload and drop it, so the client is still there to hear why
+            # (a browser that is cut off mid-upload reports a network error instead).
+            left = n
+            while left > 0:
+                try:
+                    b = self.rfile.read(min(1 << 20, left))
+                except OSError:
+                    break
+                if not b:
+                    break
+                left -= len(b)
+            self.close_connection = True
             return self.fail(409 if 'in progress' in str(e) else 400, str(e))
+        try:
+            path = u.receive(self.rfile, n, begun=True)
+        except (vpupdate.UpdateError, OSError) as e:      # the upload stopped, or stalled (the socket's timeout)
+            self.close_connection = True
+            return self.fail(400, str(e))
         def run():
             try:
                 u.install(path)
             except Exception as e:
                 print(f'vpapi: update failed: {e}', flush=True)
-        threading.Thread(target=run, daemon=True, name='update').start()
+        try:
+            threading.Thread(target=run, daemon=True, name='update').start()
+        except RuntimeError as e:                 # no thread: install() will never release the lock
+            u.abandon(str(e))
+            return self.fail(500, str(e))
         return self.send_json(self.update_view(), 202)
 
     def do_PATCH(self):

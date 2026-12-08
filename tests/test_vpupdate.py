@@ -233,6 +233,98 @@ class InstallTest(unittest.TestCase):
         self.u.go_back(reboot=False)
         self.assertEqual(self.b.vp_version(), 'v2')
 
+    def test_failed_software_change_leaves_the_box_on_its_version(self):
+        real = self.b.box.apply_layers
+        calls = []
+
+        def once(tar, ver):
+            calls.append(ver)
+            if len(calls) == 1:
+                raise OSError(28, 'No space left on device')
+            return real(tar, ver)
+        self.b.box.apply_layers = once
+        with self.assertRaises(OSError):
+            self.install(make_update('v2'))
+        self.assertEqual(self.b.box.next_slot(), 'B', 'still set to start what it runs')
+        self.assertIsNone(self.b.box.trial())
+        self.assertEqual(self.b.vp_version(), 'v1')
+        self.assertEqual(self.u.state['phase'], 'failed')
+        self.assertEqual(U.sync(self.b.box)[:13], 'layers match ')
+        self.assertEqual(self.b.reboots, [])
+
+    def test_cut_before_the_switch(self):
+        # the power goes after the new software is in /storage, before trial.ini and slot.ini
+        real = self.b.box.write_text
+
+        def cut(path, text):
+            if path.endswith('trial.ini'):
+                raise KeyboardInterrupt('power cut')
+            return real(path, text)
+        self.b.box.write_text = cut
+        with self.assertRaises(KeyboardInterrupt):
+            self.install(make_update('v2'))
+        self.b.box.write_text = real
+        self.assertEqual(self.b.box.next_slot(), 'B')
+        self.b.boot('B')
+        self.assertIn('restored', U.sync(self.b.box))
+        self.assertEqual(self.b.vp_version(), 'v1')
+        self.assertEqual(self.b.reboots, [1])
+        self.assertEqual(U.sync(self.b.box)[:13], 'layers match ')
+
+    def test_cut_inside_the_software_change(self):
+        real = self.b.box.install_units
+        self.b.box.install_units = lambda: (_ for _ in ()).throw(KeyboardInterrupt('power cut'))
+        with self.assertRaises(KeyboardInterrupt):
+            self.install(make_update('v2'))
+        self.b.box.install_units = real
+        self.assertEqual(self.b.box.layers_version(), 'changing')
+        self.b.boot('B')
+        self.assertIn('restored', U.sync(self.b.box))
+        self.assertEqual(self.b.vp_version(), 'v1')
+
+    def test_go_back_that_fails_changes_nothing(self):
+        self.install(make_update('v2'))
+        self.b.boot('A'); U.check(self.b.box, health=lambda box, v: (True, ''))
+        real = self.b.box.apply_layers
+        calls = []
+
+        def once(tar, ver):
+            calls.append(ver)
+            if len(calls) == 1:
+                raise OSError(28, 'No space left on device')
+            return real(tar, ver)
+        self.b.box.apply_layers = once
+        with self.assertRaises(U.UpdateError):
+            self.u.go_back(reboot=False)
+        self.assertEqual(self.b.box.next_slot(), 'A')
+        self.assertEqual(self.b.vp_version(), 'v2')
+        self.u.go_back(reboot=False)
+        self.assertEqual(self.b.box.next_slot(), 'B')
+        self.assertEqual(self.b.vp_version(), 'v1')
+
+    def test_not_enough_space(self):
+        import shutil
+        real = shutil.disk_usage
+        shutil.disk_usage = lambda p: real(p)._replace(free=1 << 20)
+        try:
+            data = make_update('v2')
+            with self.assertRaisesRegex(U.UpdateError, 'not enough space'):
+                self.u.receive(io.BytesIO(data), len(data))
+        finally:
+            shutil.disk_usage = real
+        self.assertEqual(self.b.box.next_slot(), 'B')
+        self.install(make_update('v2'))                # the lock was released
+
+    def test_no_install_while_on_trial(self):
+        self.install(make_update('v2'))
+        self.b.boot('A')                               # started; vpupdate check has not kept it yet
+        self.b.box.uptime = lambda: 60
+        data = make_update('v3')
+        with self.assertRaisesRegex(U.UpdateError, 'still being checked'):
+            self.u.receive(io.BytesIO(data), len(data))
+        self.assertEqual(self.b.read(os.path.join(self.b.flash, 'kernel_B.img')), b'old kernel B',
+                         'the fallback slot is untouched')
+
     def test_update_without_symphony_layer_keeps_it(self):
         self.install(make_update('v2', symphony=False))
         p = os.path.join(self.b.storage, '.symphony', 'current', 'EXT_VERSION')
@@ -285,6 +377,31 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((s['next_slot'], s['slots']['A']['version']), ('A', 'v2'))
         time.sleep(2.3)
         self.assertEqual(self.b.reboots, [1])
+
+    def test_a_stalled_upload_gives_the_lock_back(self):
+        import socket
+        os.environ['VPAPI_UPLOAD_TIMEOUT'] = '1'
+        try:
+            sk = socket.create_connection(('127.0.0.1', self.port))
+            sk.sendall(b'POST /api/update HTTP/1.1\r\nHost: x\r\nContent-Length: 100000\r\n\r\n' + b'x' * 1000)
+            time.sleep(1.5)
+            self.assertEqual(self.call('GET', '/api/update')[1]['progress']['phase'], 'failed')
+            sk.close()
+            self.assertEqual(self.call('POST', '/api/update', make_update('v2'))[0], 202)
+        finally:
+            del os.environ['VPAPI_UPLOAD_TIMEOUT']
+
+    def test_a_refused_upload_is_heard(self):
+        import http.client
+        self.srv.updater.lock.acquire()                # an update in progress
+        try:
+            c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+            c.request('POST', '/api/update', body=b'x' * (8 << 20))
+            r = c.getresponse()
+            self.assertEqual(r.status, 409)
+            self.assertIn(b'in progress', r.read())
+        finally:
+            self.srv.updater.lock.release()
 
     def test_go_back_needs_layers(self):
         code, s = self.call('POST', '/api/update/goback')

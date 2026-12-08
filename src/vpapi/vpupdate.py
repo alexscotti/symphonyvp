@@ -52,10 +52,23 @@ MEMBERS = {'MANIFEST', 'SHA256SUMS', 'kernel.img', 'SYSTEM', 'vp.tar', 'symphony
 REQUIRED = {'MANIFEST', 'SHA256SUMS', 'kernel.img', 'SYSTEM', 'vp.tar'}
 LAYERS = ('.vp', '.symphony')
 CHUNK = 1 << 20
+TRIAL_S = 330            # check's own limit (the unit's TimeoutStartSec=300) and a little
+MARGIN = 32 << 20        # space left over after an update's files
 
 
 class UpdateError(Exception):
     pass
+
+
+def tree_size(path):
+    n = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                n += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return n
 
 
 def parse_kv(text):
@@ -137,6 +150,19 @@ class Box:
         except OSError:
             return None
 
+    def uptime(self):
+        try:
+            with open('/proc/uptime') as fh:
+                return float(fh.read().split()[0])
+        except (OSError, ValueError, IndexError):
+            return 1e9
+
+    def on_trial(self):
+        """Is the running slot still being checked (vpupdate check, at most
+        TRIAL_S after the start)? Its fallback slot must not be written then."""
+        tr = self.trial()
+        return bool(tr and tr.get('trial') == self.running_slot() and self.uptime() < TRIAL_S)
+
     def last_result(self):
         try:
             with open(self.result_path) as fh:
@@ -191,6 +217,8 @@ class Box:
         install their units. Running processes keep the files they have open."""
         new = os.path.join(self.storage, '.layers-new')
         shutil.rmtree(new, ignore_errors=True)
+        for name in LAYERS:                # the copies before the last change: their space is needed now
+            shutil.rmtree(os.path.join(self.storage, name + '.old'), ignore_errors=True)
         os.makedirs(new)
         with tarfile.open(tar_path) as t:
             for m in t.getmembers():
@@ -198,6 +226,9 @@ class Box:
                 if top not in LAYERS or m.name.startswith('/') or '..' in m.name.split('/'):
                     raise UpdateError(f'unexpected entry {m.name} in the layers')
             t.extractall(new)
+        # From here /storage is neither version: say so, so that a start in
+        # between (a power cut) puts the running slot's layers back (sync).
+        self.write_text(os.path.join(self.storage, '.layers-version'), 'changing\n')
         for name in LAYERS:
             src = os.path.join(new, name)
             if not os.path.isdir(src):
@@ -289,15 +320,36 @@ class Updater:
     def busy(self):
         return self.state['phase'] not in ('idle', 'failed', 'done')
 
-    def receive(self, stream, length):
-        """Store an upload (length bytes from stream) in /storage/.update."""
+    def begin(self, length):
+        """Take the lock for an upload of `length` bytes, or say why not; nothing
+        is read. The lock is held until install() ends (or receive() fails)."""
         if not self.lock.acquire(blocking=False):
             raise UpdateError('an update is already in progress')
         try:
+            if self.box.on_trial():
+                raise UpdateError('the version just installed is still being checked (an update is in progress): '
+                                  'try again in a few minutes')
+            shutil.rmtree(self.box.stage, ignore_errors=True)     # what a stopped upload left
             os.makedirs(self.box.stage, exist_ok=True)
             free = shutil.disk_usage(self.box.stage).free
-            if length + (64 << 20) > free:
-                raise UpdateError(f'not enough space on the box for the update ({free >> 20} MB free)')
+            if length + MARGIN > free:
+                raise UpdateError(f'not enough space on the box for the update ({free >> 20} MB free, '
+                                  f'{(length + MARGIN) >> 20} MB needed)')
+        except BaseException as e:
+            self.set(phase='failed', message=str(e))
+            self.lock.release()
+            raise
+
+    def abandon(self, why):
+        self.set(phase='failed', message=why)
+        self.lock.release()
+
+    def receive(self, stream, length, begun=False):
+        """Store an upload (length bytes from stream) in /storage/.update, under
+        begin()'s lock (taken here unless the caller has)."""
+        if not begun:
+            self.begin(length)
+        try:
             path = os.path.join(self.box.stage, 'upload.vpupdate')
             self.set(phase='receiving', message='Receiving the update', received=0, total=length, version=None)
             got = 0
@@ -328,6 +380,8 @@ class Updater:
             if run is None:
                 raise UpdateError('the box is not running from an A/B slot')
             o = b.other(run)
+            if b.on_trial():
+                raise UpdateError('the version just installed is still being checked: try again in a few minutes')
             if 'dtb.img' in members:
                 with tarfile.open(path) as t, open(b.f('dtb.img'), 'rb') as cur:
                     if t.extractfile(members['dtb.img']).read() != cur.read():
@@ -339,8 +393,17 @@ class Updater:
                     # the running slot predates per-slot layers: keep what runs now with it
                     b.snapshot_layers(b.f(f'LAYERS_{run}.tar'))
                 for n in (f'kernel_{o}.img', f'SYSTEM_{o}', f'SLOT_{o}.manifest', f'LAYERS_{o}.tar'):
-                    if os.path.exists(b.f(n)):
-                        os.remove(b.f(n))
+                    for leftover in (n, n + '.vpnew', n + '.tmp'):
+                        if os.path.exists(b.f(leftover)):
+                            os.remove(b.f(leftover))
+                # the layers once unpacked (first to make the slot's tar, then again for /storage)
+                unpacked = members['vp.tar'].size + (members['symphony.tar'].size if 'symphony.tar' in members
+                                                     else tree_size(os.path.join(b.storage, '.symphony')))
+                for where, need in ((b.flash, members['kernel.img'].size + members['SYSTEM'].size + unpacked + MARGIN),
+                                    (b.storage, unpacked + MARGIN)):
+                    free = shutil.disk_usage(where).free
+                    if need > free:
+                        raise UpdateError(f'not enough space on {where} ({free >> 20} MB free, {need >> 20} MB needed)')
                 with tarfile.open(path) as t:
                     for name, dest in (('kernel.img', f'kernel_{o}.img'), ('SYSTEM', f'SYSTEM_{o}')):
                         self.copy_verified(t, members[name], b.f(dest))
@@ -349,13 +412,24 @@ class Updater:
                     b.write_text(b.f(f'SLOT_{o}.manifest'), t.extractfile(members['MANIFEST']).read().decode())
                     if 'oemsplash-1080.png' in members:      # the start-up picture (both slots show it)
                         self.copy_verified(t, members['oemsplash-1080.png'], b.f('oemsplash-1080.png'))
-                b.write_text(b.f('trial.ini'), f'vptrial={o}\nvpprevious={run}\nvpversion={ver}\n')
-                b.set_next(o)
                 os.sync()
             finally:
                 b.flash_rw(False)
+            # /storage's layers before the switch: the step most likely to fail (space) can
+            # then fail with the box still set to start what it runs.
             self.set(phase='writing', message='Installing the processor software')
-            b.apply_layers(layers, ver)
+            try:
+                b.apply_layers(layers, ver)
+            except Exception:
+                self.restore_layers(run)
+                raise
+            b.flash_rw(True)
+            try:
+                b.write_text(b.f('trial.ini'), f'vptrial={o}\nvpprevious={run}\nvpversion={ver}\n')
+                b.set_next(o)                         # the switch: everything else is in place
+                os.sync()
+            finally:
+                b.flash_rw(False)
             b.record(result='installed', version=ver, slot=o, message=f'Version {ver} installed in slot {o}; on trial until it starts')
             shutil.rmtree(b.stage, ignore_errors=True)
             self.set(phase='rebooting', message=f'Restarting into version {ver}')
@@ -367,6 +441,17 @@ class Updater:
             raise
         finally:
             self.lock.release()
+
+    def restore_layers(self, slot):
+        """After a failed change of /storage's layers: the running slot's again
+        (best effort; sync does it at the next start otherwise)."""
+        b = self.box
+        try:
+            m = b.manifest(slot) or {}
+            if os.path.exists(b.f(f'LAYERS_{slot}.tar')):
+                b.apply_layers(b.f(f'LAYERS_{slot}.tar'), m.get('VERSION', ''))
+        except Exception as e:
+            print(f'vpupdate: the running slot\'s layers could not be put back now: {e}', flush=True)
 
     def copy_verified(self, t, member, dest):
         src = t.extractfile(member)
@@ -439,17 +524,26 @@ class Updater:
                 raise UpdateError(f'slot {o} holds no version')
             if not os.path.exists(b.f(f'LAYERS_{o}.tar')):
                 raise UpdateError(f'slot {o} predates per-slot software; go back with tools/vpdeploy goback')
+            if not os.path.exists(b.f(f'LAYERS_{run}.tar')):
+                b.flash_rw(True)
+                try:
+                    b.snapshot_layers(b.f(f'LAYERS_{run}.tar'))
+                    os.sync()
+                finally:
+                    b.flash_rw(False)
+            try:
+                b.apply_layers(b.f(f'LAYERS_{o}.tar'), m.get('VERSION', ''))
+            except Exception as e:
+                self.restore_layers(run)
+                raise UpdateError(f'could not go back to slot {o}: {e}')
             b.flash_rw(True)
             try:
-                if not os.path.exists(b.f(f'LAYERS_{run}.tar')):
-                    b.snapshot_layers(b.f(f'LAYERS_{run}.tar'))
                 if os.path.exists(b.f('trial.ini')):
                     os.remove(b.f('trial.ini'))
-                b.set_next(o)
+                b.set_next(o)                         # the switch, last
                 os.sync()
             finally:
                 b.flash_rw(False)
-            b.apply_layers(b.f(f'LAYERS_{o}.tar'), m.get('VERSION', ''))
             b.record(result='went_back', version=m.get('VERSION'), slot=o, message=f"Went back to version {m.get('VERSION')} (slot {o})")
             self.set(phase='rebooting', message=f"Restarting into version {m.get('VERSION')}", version=m.get('VERSION'))
             if reboot:

@@ -182,6 +182,7 @@ module_param(index_now, uint, 0444);
 MODULE_PARM_DESC(index_now, "what the hardware is set to: 0 max(R,G,B), 1 luminance");
 static u32 max_coef0, max_coef1;		/* the kernel's coefficients for max(R,G,B) */
 static bool max_coef_known;
+static bool index_ours;			/* the luminance mode now is the module's, not the kernel's */
 
 static void index_apply(bool luma)
 {
@@ -190,21 +191,30 @@ static void index_apply(bool luma)
 
 	if (!is_luma && (ctrl & ADPS_MODE_MASK) != 1)
 		return;				/* neither of the two modes: not ours to touch */
-	if (!is_luma && !max_coef_known) {	/* the kernel's own, to put back */
-		max_coef0 = aml_read_vcbus(VD1_HDR2_ADPS_COEF0);
-		max_coef1 = aml_read_vcbus(VD1_HDR2_ADPS_COEF1);
-		max_coef_known = true;
+	if (!is_luma) {
+		index_ours = false;		/* the kernel's mode (again) */
+		if (!max_coef_known) {		/* the kernel's own, to put back */
+			max_coef0 = aml_read_vcbus(VD1_HDR2_ADPS_COEF0);
+			max_coef1 = aml_read_vcbus(VD1_HDR2_ADPS_COEF1);
+			max_coef_known = true;
+		}
 	}
 	if (luma && !is_luma) {
 		aml_write_vcbus(VD1_HDR2_ADPS_COEF0, ADPS_YS_COEF0);
 		aml_write_vcbus(VD1_HDR2_ADPS_COEF1, ADPS_YS_COEF1);
 		aml_write_vcbus(VD1_HDR2_ADPS_CTRL, ctrl & ~ADPS_MODE_MASK);
-	} else if (!luma && is_luma && max_coef_known) {
+		index_ours = true;
+		is_luma = true;
+	} else if (!luma && is_luma && index_ours && max_coef_known) {
+		/* only a mode this module set is put back: one the kernel set
+		 * itself is the kernel's to keep */
 		aml_write_vcbus(VD1_HDR2_ADPS_COEF0, max_coef0);
 		aml_write_vcbus(VD1_HDR2_ADPS_COEF1, max_coef1);
 		aml_write_vcbus(VD1_HDR2_ADPS_CTRL, (ctrl & ~ADPS_MODE_MASK) | 1);
+		index_ours = false;
+		is_luma = false;
 	}
-	WRITE_ONCE(index_now, luma ? 1 : 0);
+	WRITE_ONCE(index_now, is_luma ? 1 : 0);	/* what the hardware is set to, not what was asked */
 }
 
 /* Starts as the kernel's static HDR->SDR curve (oo_y_lut_hdr_sdr_def). */

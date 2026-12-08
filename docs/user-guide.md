@@ -76,7 +76,7 @@ picture at once.
 | Mode | Dynamic: the curve follows each scene's measured peak. Static: a fixed source peak (1000 to 10000 nits). |
 | Peak Percentile | Which share of the brightest pixels count as the peak (99.995 by default). |
 | Smoothing | Over how many frames the measured peak is smoothed. |
-| Scene Cut | How readily a jump in brightness counts as a new scene. |
+| Scene Cut | How readily a jump in brightness counts as a new scene. Off: no jump does; the peak is always smoothed, and with Look-ahead the whole film is one scene. |
 | Source Peak Limit | Off (the default), MaxCLL or Mastering peak: the measured peak is never taken above the film's own figure, as the source sends it (the Dashboard shows both). The figures are missing or wrong on many discs, so Off trusts the measurement alone. |
 | Look-ahead Scene Break | With Look-ahead: how strong a change of brightness must be for the frames after it to count as a new scene, which the curve neither prepares for nor carries over. 1.0 (the default): a full scene cut only. Lower: smaller changes break the scene too, so the curve follows them on their frame and stops easing across them. |
 

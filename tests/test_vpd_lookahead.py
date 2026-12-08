@@ -94,6 +94,20 @@ class LookaheadTest(unittest.TestCase):
         self.assertGreater(broken[60]['sp'], broken[59]['sp'] * 2)
         self.assertAlmostEqual(broken[60]['sp'], whole[60]['sp'], delta=0.02 * whole[60]['sp'])
 
+    def test_scene_cut_off(self):
+        # Scene Cut Off (0/0): a small wobble of the average and a peak that keeps moving: no frame is a
+        # cut (smoothstep(0, 0, x) made every one a cut), and the curve's peak moves far less than the
+        # frame's own: smoothed (reacting), or held near the highest ahead (look-ahead)
+        peaks = (74, 80, 86, 92)
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(**{f'b{30 + i % 2}': 1000000, f'b{peaks[i % 4]}': 3000})}
+                  for i in range(60)]
+        for la in (0, 6):
+            got = self.replay(la, frames, scene_low=0, scene_high=0)
+            self.assertEqual(sum(got[i]['cut'] for i in got), 0, f'lookahead {la}: no cuts')
+            pk = [got[i]['pk'] for i in range(20, 40)]
+            sp = [got[i]['sp'] for i in range(20, 40)]
+            self.assertLess(max(sp) - min(sp), 0.25 * (max(pk) - min(pk)), f'lookahead {la}: {sp}')
+
     def test_source_peak_limit(self):
         frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b100=3000), 'cll': 600, 'mmax': 1000}
                   for i in range(30)]

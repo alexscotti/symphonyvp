@@ -708,8 +708,10 @@ static int engine_frame(struct engine *e, const struct opts *o,
 		e->s_avg += k * (r->avg_pq - e->s_avg);
 		e->s_raw += k * (r->raw_peak_pq - e->s_raw);
 		e->s_cavg += k * (r->curve_avg_pq - e->s_cavg);
-		double mix = smoothstep(o->scene_low * 1e-2, o->scene_high * 1e-2,
-					r->active * fabs(r->avg_pq - e->s_avg));
+		/* Scene Cut Off is 0/0: no cuts (smoothstep(0, 0, x) would be 1) */
+		double mix = o->scene_low > 0 && o->scene_high > 0 ?
+			smoothstep(o->scene_low * 1e-2, o->scene_high * 1e-2,
+				   r->active * fabs(r->avg_pq - e->s_avg)) : 0;
 		e->s_peak += mix * (r->peak_pq - e->s_peak);
 		e->s_avg += mix * (r->avg_pq - e->s_avg);
 		e->s_raw += mix * (r->raw_peak_pq - e->s_raw);

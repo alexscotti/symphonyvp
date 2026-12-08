@@ -491,7 +491,8 @@ static bool measure_window_do(const int *hist, u32 pixels, u32 *cur, u32 *want, 
 
 		memcpy(crop_seen, crop, sizeof(crop_seen));
 		crop_seen[sizeof(crop_seen) - 1] = 0;
-		if (sscanf(crop_seen, "%u %u %u %u", &t, &l, &b, &r) != 4)
+		if (sscanf(crop_seen, "%u %u %u %u", &t, &l, &b, &r) != 4 ||
+		    t > 8191 || l > 8191 || b > 8191 || r > 8191)	/* past any frame: none */
 			t = l = b = r = 0;
 		crop_t = t; crop_l = l; crop_b = b; crop_r = r;
 		flip = t > b;

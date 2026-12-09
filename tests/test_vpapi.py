@@ -244,6 +244,32 @@ class StoreTest(unittest.TestCase):
         s.change(lambda d: d['processor'].update(lookahead_ms=0))
         self.assertEqual(held(), ('0', '0'))
 
+    def test_low_latency_holds_nothing_for_a_while(self):
+        tm = os.path.join(self.tmp.name, 'tonemap')
+        os.makedirs(tm)
+        hold = os.path.join(tm, 'lookahead')
+        with open(hold, 'w') as f:
+            f.write('0\n')
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
+        s.change(lambda d: d['processor'].update(lookahead_ms=150))
+        s.follow_rate(60)
+        held = lambda: (open(hold).read().strip(), engine(self.run)['lookahead'])
+        self.assertEqual(held(), ('9', '9'))
+        self.assertEqual(s.low_latency({'seconds': 0.3})['low_latency_s'], 0.3)
+        self.assertEqual(held(), ('0', '0'), 'no look-ahead while it runs')
+        self.assertEqual(s.lookahead_frames(60), 0, 'what the status reports, for the lip sync')
+        self.assertEqual(s.data['processor']['lookahead_ms'], 150, 'the setting is unchanged')
+        time.sleep(0.6)
+        self.assertEqual(held(), ('9', '9'), 'ends by itself')
+        s.low_latency({'seconds': 60})
+        s.follow_rate(24)
+        self.assertEqual(held(), ('0', '0'), 'a rate change keeps it')
+        self.assertEqual(s.low_latency({'seconds': 0})['low_latency_s'], 0, '0 ends it at once')
+        self.assertEqual(held(), ('4', '4'))
+        for bad in ({'seconds': 601}, {'seconds': -1}, {'seconds': 'x'}, {'seconds': True}, {}, None):
+            with self.assertRaises(ValueError):
+                s.low_latency(bad)
+
     def test_lookahead_no_more_than_the_buffers_carry(self):
         tm = os.path.join(self.tmp.name, 'tonemap')
         os.makedirs(tm)

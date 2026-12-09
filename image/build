@@ -46,6 +46,7 @@ fi
 "$REPO/src/vpin/build" >/dev/null
 "$REPO/src/tonemap/build" >/dev/null
 "$REPO/src/vpd/build" >/dev/null
+"$REPO/src/vpaudio/build" >/dev/null
 mkdir -p "$BUILD"
 docker image inspect symphonyvp-build >/dev/null 2>&1 || docker build -q -t symphonyvp-build "$HERE" >/dev/null
 args=(-v "$REPO:/repo:ro" -v "$BUILD:/out" -e VERSION="$VERSION" -e KERNEL="$KERNEL" -e CHANNEL="$CHANNEL" -e STORAGE_MB="$STORAGE_MB" -e SSH="$SSH")

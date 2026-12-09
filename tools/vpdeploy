@@ -69,7 +69,7 @@ case "$cmd" in
     if [ "$VPONLY" = yes ]; then
       install_vp
       box "python3 /storage/.vp/vpapi/vpupdate.py snapshot $(running_slot)"
-      box "systemctl daemon-reload && systemctl stop kodi 2>/dev/null; systemctl restart symphonyvp-tonemap symphonyvp-vpd symphonyvp-input"
+      box "systemctl daemon-reload && systemctl stop kodi 2>/dev/null; systemctl restart symphonyvp-tonemap symphonyvp-vpd symphonyvp-input symphonyvp-audio"
       sleep 3; box "systemctl is-active symphonyvp-input; tail -3 /tmp/vpin.log 2>/dev/null; journalctl -u symphonyvp-input --no-pager | tail -4"
       exit 0
     fi

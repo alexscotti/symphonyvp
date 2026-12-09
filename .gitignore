@@ -1,5 +1,6 @@
 .DS_Store
 __pycache__/
 src/vpin/vpin
+src/vpaudio/vpaudio
 src/tonemap/tonemap.ko
 src/vpd/out/

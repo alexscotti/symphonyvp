@@ -244,6 +244,38 @@ class StoreTest(unittest.TestCase):
         s.change(lambda d: d['processor'].update(lookahead_ms=0))
         self.assertEqual(held(), ('0', '0'))
 
+    def test_audio_delay_follows_the_picture(self):
+        tm = os.path.join(self.tmp.name, 'tonemap')
+        os.makedirs(tm)
+        with open(os.path.join(tm, 'lookahead'), 'w') as f:
+            f.write('0\n')
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
+
+        def audio():
+            with open(os.path.join(self.run, 'audio.conf')) as f:
+                d = dict(l.strip().split('=', 1) for l in f)
+            return int(d['enabled']), int(d['delay_ms'])
+        self.assertEqual(audio(), (1, 125), "on by default; no input seen yet: the box's 3 frames at 24 Hz")
+        s.follow_rate(60)
+        self.assertEqual(audio(), (1, 50), 'the 3 frames at 60 Hz, though the look-ahead did not change')
+        s.change(lambda d: d['processor'].update(lookahead_ms=150))
+        self.assertEqual(audio(), (1, 200), '9 frames of look-ahead and 3 of the box at 60 Hz')
+        self.assertEqual(s.picture_delay_ms(60), 200)
+        s.low_latency({'seconds': 60})
+        self.assertEqual(audio(), (1, 50), 'no look-ahead: the sound is not held for it either')
+        s.low_latency({'seconds': 0})
+        self.assertEqual(audio(), (1, 200))
+        s.change(lambda d: d['processor'].update(audio_offset=20))
+        self.assertEqual(audio(), (1, 220))
+        s.change(lambda d: d['processor'].update(audio_offset=-200, lookahead_ms=0))
+        self.assertEqual(audio(), (1, 0), 'never negative (vpaudio holds its least)')
+        s.change(lambda d: d['processor'].update(audio='off', audio_offset=0))
+        self.assertEqual(audio(), (0, 50))
+        path = os.path.join(self.run, 'audio.conf')
+        ino = os.stat(path).st_ino
+        s.change(lambda d: d['processor'].update(osd_timeout=20))
+        self.assertEqual(os.stat(path).st_ino, ino, 'not rewritten when nothing in it changed')
+
     def test_low_latency_holds_nothing_for_a_while(self):
         tm = os.path.join(self.tmp.name, 'tonemap')
         os.makedirs(tm)
@@ -455,9 +487,22 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.call('DELETE', f'/api/profiles/{first}')[0], 400)   # never the last
 
     def test_status_without_engine(self):
+        self.srv.live.store = self.srv.store       # as main() joins them
         code, s = self.call('GET', '/api/status')
         self.assertEqual(code, 200)
         self.assertFalse(s['engine_running'])
+        self.assertEqual(s['audio']['setting'], 'on')
+        self.assertEqual(s['audio']['state'], 'not_running', 'no audio.json: vpaudio is not there')
+        self.assertEqual(s['audio']['delay_ms'], s['audio']['picture_ms'])
+        with open(os.path.join(self.run, 'audio.json'), 'w') as f:
+            json.dump({'state': 'running', 'rate': 48000, 'channels': 2, 'hbr': False, 'kind': 'ac3',
+                       'output': 'spdif', 'delay_ms': 125, 'measured_ms': 125.2, 'trim_ppm': 3.0, 'restarts': 0}, f)
+        a = self.call('GET', '/api/status')[1]['audio']
+        self.assertEqual((a['state'], a['kind'], a['rate']), ('running', 'ac3', 48000))
+        self.assertEqual(self.call('PATCH', '/api/processor', {'audio_offset': 40})[0], 200)
+        a = self.call('GET', '/api/status')[1]['audio']
+        self.assertEqual(a['delay_ms'], a['picture_ms'] + 40)
+        self.assertEqual(self.call('PATCH', '/api/processor', {'audio_offset': 900})[0], 400)
 
     def test_export_import_round_trip(self):
         pid = self.call('GET', '/api/settings')[1]['profiles'][0]['id']

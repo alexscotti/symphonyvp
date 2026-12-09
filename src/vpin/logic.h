@@ -53,17 +53,21 @@ static inline void fp_layout(int vdisplay, int vtotal, int *eye, int *gap)
 	*gap = vtotal - vdisplay;
 }
 
-/* The transmitter's attr for colour depth `depth` (0: the driver's own) on
- * the mode `name`: 4:4:4 at the depth; at 2160p50/60, where 4:4:4 above 8
- * bits does not fit HDMI 2.0, 4:2:2 (always 12 bits) for 10 and 12. The
- * driver's own choice is "\n": sysfs passes no write of length 0 to the
- * driver, and kernel patch 0011's store strips the newline to an empty
- * value. Returns 1 when a depth was asked for. */
-static inline int tx_attr_string(int depth, const char *name, char *out, size_t len)
+/* The transmitter's attr for colour depth `depth` (0: the driver's own) and
+ * colour format (`yuv422`: 4:2:2 asked for) on the mode `name`. 4:2:2 asked
+ * for: 4:2:2, which HDMI always carries at 12 bits, whatever the depth.
+ * Else 4:4:4 at the depth; at 2160p50/60, where 4:4:4 above 8 bits does not
+ * fit HDMI 2.0, 4:2:2 for 10 and 12. The driver's own choice is "\n": sysfs
+ * passes no write of length 0 to the driver, and kernel patch 0011's store
+ * strips the newline to an empty value. Returns 1 when something was asked
+ * for. */
+static inline int tx_attr_string(int depth, int yuv422, const char *name, char *out, size_t len)
 {
 	int fast4k = !strncmp(name, "2160p", 5) && atoi(name + 5) >= 50;
 
-	if (depth == 8)
+	if (yuv422)
+		snprintf(out, len, "422,12bit");
+	else if (depth == 8)
 		snprintf(out, len, "444,8bit");
 	else if (depth == 10 || depth == 12)
 		snprintf(out, len, fast4k ? "422,12bit" : "444,%dbit", depth);

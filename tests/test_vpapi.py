@@ -195,6 +195,11 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(open(os.path.join(self.run, 'output_depth')).read(), '0\n')
         s.change(lambda d: d['profiles'][0].update(output_depth=12))
         self.assertEqual(open(os.path.join(self.run, 'output_depth')).read(), '12\n')
+        # and the colour format
+        self.assertEqual(open(os.path.join(self.run, 'output_format')).read(), 'auto\n')
+        s.change(lambda d: d['profiles'][0].update(output_format='422'))
+        self.assertEqual(open(os.path.join(self.run, 'output_format')).read(), '422\n')
+        self.assertRaises(ValueError, vpapi.check_value, vpapi.SCHEMA_BY_KEY['output_format'], '444')
         self.assertRaises(ValueError, vpapi.check_value, vpapi.SCHEMA_BY_KEY['output_mode'], 'hdr')
 
     def test_display_gamma_reaches_the_engine(self):

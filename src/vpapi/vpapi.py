@@ -186,6 +186,14 @@ PROFILE_SCHEMA = [
      'help': "The output's bits a colour. Automatic: the transmitter's own choice for the display and "
              'the mode. A depth the display or the mode cannot carry is not taken (the Dashboard shows '
              'what is sent). Changing it sets the output mode again: the picture blinks.'},
+    {'key': 'output_format', 'group': 'OUTPUT', 'label': 'Colour Format', 'type': 'choice',
+     'choices': [['auto', 'Automatic'], ['422', '4:2:2']], 'default': 'auto',
+     'help': 'How colour is sent to the display. Automatic: full colour resolution (4:4:4), and 4:2:2 '
+             'only where 4:4:4 at the Colour Depth does not fit the link (2160p at 50 or 60 Hz above '
+             '8 bits). 4:2:2: always YCbCr 4:2:2, which HDMI carries at 12 bits whatever Colour Depth '
+             'says, for a display that handles it better; the display then rebuilds the colour '
+             "resolution. 3D is not affected. Changing it sets the output mode again: the picture "
+             'blinks.'},
     {'key': 'gamut_mapping', 'group': 'OUTPUT', 'label': 'Gamut Mapping', 'type': 'choice',
      'choices': [['perceptual', 'Perceptual'], ['softclip', 'Soft clip'], ['relative', 'Relative'],
                  ['saturation', 'Saturation'], ['desaturate', 'Desaturate'], ['darken', 'Darken'],
@@ -695,6 +703,11 @@ class Store:
             if read_text(path) != f"{p.get('output_depth', 0)}\n":
                 with open(path + '.tmp', 'w') as f:
                     f.write(f"{p.get('output_depth', 0)}\n")
+                os.replace(path + '.tmp', path)
+            path = os.path.join(self.run_dir, 'output_format')     # vpin: 4:2:2 asked for, or the depth's rule
+            if read_text(path) != f"{p.get('output_format', 'auto')}\n":
+                with open(path + '.tmp', 'w') as f:
+                    f.write(f"{p.get('output_format', 'auto')}\n")
                 os.replace(path + '.tmp', path)
         except OSError as e:
             print(f'vpapi: stereo: {e}', flush=True)

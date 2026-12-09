@@ -51,13 +51,19 @@ int main(void)
 	}
 	{	/* the transmitter's colour depth */
 		char a[16];
-		int ok = tx_attr_string(8, "1080p24hz", a, sizeof(a)) && !strcmp(a, "444,8bit");
-		ok = ok && tx_attr_string(10, "1080p24hz", a, sizeof(a)) && !strcmp(a, "444,10bit");
-		ok = ok && tx_attr_string(12, "2160p60hz", a, sizeof(a)) && !strcmp(a, "422,12bit");
-		ok = ok && tx_attr_string(10, "2160p50hz", a, sizeof(a)) && !strcmp(a, "422,12bit");
-		ok = ok && tx_attr_string(10, "2160p24hz", a, sizeof(a)) && !strcmp(a, "444,10bit");
+		int ok = tx_attr_string(8, 0, "1080p24hz", a, sizeof(a)) && !strcmp(a, "444,8bit");
+		ok = ok && tx_attr_string(10, 0, "1080p24hz", a, sizeof(a)) && !strcmp(a, "444,10bit");
+		ok = ok && tx_attr_string(12, 0, "2160p60hz", a, sizeof(a)) && !strcmp(a, "422,12bit");
+		ok = ok && tx_attr_string(10, 0, "2160p50hz", a, sizeof(a)) && !strcmp(a, "422,12bit");
+		ok = ok && tx_attr_string(10, 0, "2160p24hz", a, sizeof(a)) && !strcmp(a, "444,10bit");
 		CHECK("tx_attr_depths", ok, "%s", a);
-		int asked = tx_attr_string(0, "2160p24hz", a, sizeof(a));
+		/* 4:2:2 asked for: 4:2:2 at the link's 12 bits, whatever the depth and mode */
+		ok = tx_attr_string(0, 1, "2160p24hz", a, sizeof(a)) && !strcmp(a, "422,12bit");
+		ok = ok && tx_attr_string(8, 1, "1080p24hz", a, sizeof(a)) && !strcmp(a, "422,12bit");
+		ok = ok && tx_attr_string(12, 1, "2160p24hz", a, sizeof(a)) && !strcmp(a, "422,12bit");
+		ok = ok && tx_attr_string(10, 1, "2160p60hz", a, sizeof(a)) && !strcmp(a, "422,12bit");
+		CHECK("tx_attr_422", ok, "%s", a);
+		int asked = tx_attr_string(0, 0, "2160p24hz", a, sizeof(a));
 		CHECK("tx_attr_automatic", !asked && !strcmp(a, "\n"), "asked %d, '%s' (a write of length 0 never reaches the driver)", asked, a);
 	}
 	{	/* the old menu cleared on a smaller buffer: nothing past it */

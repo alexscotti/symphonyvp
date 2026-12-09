@@ -163,6 +163,9 @@ static void route_to_video(void)
 /* The output's colour depth (from vpapi): "8", "10" or "12", else the
  * driver's own choice. Read at each mode set; a change sets the mode again. */
 #define OUT_DEPTH "/run/symphonyvp/output_depth"
+/* The output's colour format (from vpapi): "422" sends YCbCr 4:2:2 (12 bits
+ * on the link) in every 2D mode; anything else, the rule the depth gives. */
+#define OUT_FORMAT "/run/symphonyvp/output_format"
 /* A YCbCr 4:2:2 input's 12 bits (HDMI carries 4:2:2 at 12 whatever the
  * source's depth): "1" has vdin, which stores 10 bits at most, carry it as
  * the receiver's 8-bit 4:4:4 tunnel, which a core in front of the video
@@ -345,21 +348,23 @@ static int drm_set_connector_prop(uint32_t conn_id, const char *pname, uint64_t 
  * transmitter wraps them in the frame packing timing. Measured 2026-12-05:
  * with the plain 1080p24 mode under "3dfp" the TV got a 2250-line signal
  * carrying a 1080-line picture (green, stripes). */
-/* The colour depth (OUT_DEPTH) for the mode `name`, into the transmitter's
- * attr, which the driver takes at the mode set that follows (kernel patch
- * 0011 makes it writable; the connector's color_depth property is overridden
- * by the driver's own choice under the HDR policy this box runs). 4:4:4 at
- * the depth asked for; at 2160p50/60, where 4:4:4 above 8 bits does not fit
- * HDMI 2.0, 4:2:2 (always carried at 12 bits) for 10 and 12. Empty: the
- * driver's own choice. Returns 1 when a depth was asked for. */
+/* The colour depth (OUT_DEPTH) and format (OUT_FORMAT) for the mode `name`,
+ * into the transmitter's attr, which the driver takes at the mode set that
+ * follows (kernel patch 0011 makes it writable; the connector's color_depth
+ * property is overridden by the driver's own choice under the HDR policy
+ * this box runs). 4:2:2 when that is asked for (always carried at 12 bits);
+ * else 4:4:4 at the depth asked for, and at 2160p50/60, where 4:4:4 above 8
+ * bits does not fit HDMI 2.0, 4:2:2 for 10 and 12. Empty: the driver's own
+ * choice. Returns 1 when something was asked for. */
 #define TX_ATTR "/sys/class/amhdmitx/amhdmitx0/attr"
 static int set_tx_attr(const char *name, int clear)
 {
-	char d[16] = "", a[16];
+	char d[16] = "", f[16] = "", a[16];
 	int asked;
 
 	read_file(OUT_DEPTH, d, sizeof(d));
-	asked = tx_attr_string(clear ? 0 : atoi(d), name, a, sizeof(a));
+	read_file(OUT_FORMAT, f, sizeof(f));
+	asked = tx_attr_string(clear ? 0 : atoi(d), !clear && !strncmp(f, "422", 3), name, a, sizeof(a));
 	write_file(TX_ATTR, a);
 	return asked;
 }
@@ -453,7 +458,7 @@ static int drm_set_mode(const char *name, int fractional, int fp)
 			if (asked) {
 				set_tx_attr(name, 1);
 				if (ioctl(drm_fd, DRM_IOCTL_MODE_SETCRTC, &crtc) == 0) {
-					logf_("vpin: output: %s does not take the colour depth asked for; "
+					logf_("vpin: output: %s does not take the colour depth or format asked for; "
 					      "the transmitter's own choice", name);
 					goto mode_set;
 				}
@@ -1109,7 +1114,7 @@ int main(int argc, char **argv)
 		 * so the output mode is set the proven way, with capture stopped
 		 * (its buffers released). */
 		{
-			static long long depth_mtime = -1, stereo_mtime = -1;
+			static long long depth_mtime = -1, stereo_mtime = -1, format_mtime = -1;
 			long long m = mtime_of(OUT_DEPTH);
 
 			if (m != depth_mtime) {		/* a new colour depth: the mode again */
@@ -1118,6 +1123,14 @@ int main(int argc, char **argv)
 					restart_capture |= started;
 				}
 				depth_mtime = m;
+			}
+			m = mtime_of(OUT_FORMAT);
+			if (m != format_mtime) {	/* a new colour format: the same */
+				if (format_mtime != -1) {
+					pending_force = 1;
+					restart_capture |= started;
+				}
+				format_mtime = m;
 			}
 			m = mtime_of(STEREO);
 			if (m != stereo_mtime) {	/* 3D or 2D: only a packed input cares */

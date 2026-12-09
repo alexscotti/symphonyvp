@@ -116,7 +116,10 @@ and sent as HDR10: PQ, BT.2020 and a DRM infoframe naming `display_peak` and
 display that takes HDR10; `display_gamma` does not apply), `output_depth`
 (0, the default: the transmitter's own choice; 8, 10 or 12 bits a colour,
 taken when the display and the mode can carry it; a change sets the output
-mode again) and `gamut_mapping` (for the last two: libplacebo's
+mode again), `output_format` (`auto`, the default: 4:4:4, and 4:2:2 only at
+2160p50/60 above 8 bits, where 4:4:4 does not fit; `422`: YCbCr 4:2:2 in
+every 2D mode, carried at 12 bits whatever `output_depth` says; a change
+sets the output mode again) and `gamut_mapping` (for the last two: libplacebo's
 `perceptual`, the default, `softclip`, `relative`, `saturation`,
 `desaturate`, `darken`, `clip`, applied through the output's 3D table, 17
 points an axis, which is on only while frames are tone mapped; or `matrix`,

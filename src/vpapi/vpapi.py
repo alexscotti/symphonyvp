@@ -45,6 +45,13 @@ SCHEMA_VERSION = 1
 # Look-ahead: the box holds at most LOOKAHEAD_MAX_FRAMES (vdin0's buffers, kernel
 # patch 0005), so a time is at most what that holds at 60 Hz.
 LOOKAHEAD_MAX_FRAMES = 10
+# The held frames stay in vdin0's buffers, which also needs this many for its
+# writer and the video layer (measured 2026-12-05: 15 buffers hold 10 frames
+# smoothly and not 12; with too few vdin drops frames). The buffers it gets
+# depend on the input: a 2160p one through the 12-bit tunnel is 3 bytes a
+# pixel, 2.5 otherwise, out of the same pool. vpin reports the count at each
+# capture start (run_dir/vdin_buffers) and no more frames are held than fit.
+LOOKAHEAD_SPARE_BUFFERS = 5
 LOOKAHEAD_MS = (0, 50, 100, 150)
 LOOKAHEAD_RATE = 24                    # the rate assumed before any input is seen
 
@@ -346,16 +353,19 @@ HIGHLIGHT = {'hue': (0, 1), 'balanced': (1, 0.5), 'luminance': (1, 0)}   # vpd i
 PEAK_LIMIT = {'off': 0, 'maxcll': 1, 'mastering': 2}
 DARK_BOOST = {'off': 0, 'low': 0.25, 'medium': 0.5, 'high': 0.75}   # share of the stops below Display Peak (at most 2)
 COMPARE_S = 30
-def lookahead_frames_of(proc, rate):
+def lookahead_frames_of(proc, rate, buffers=None):
     """The frames the hold keeps for these processor settings at this input rate:
     a time (lookahead_ms) gives the frames nearest it at this rate; frames
-    (lookahead) are kept whatever the rate."""
+    (lookahead) are kept whatever the rate. Never more than vdin0's `buffers`
+    carry (None or 0: not known)."""
     if proc.get('lookahead_unit') == 'frames':
-        return int(proc.get('lookahead', 0))
-    ms = proc.get('lookahead_ms', 0)
-    if not ms:
-        return 0
-    return max(1, min(LOOKAHEAD_MAX_FRAMES, int(ms * (rate or LOOKAHEAD_RATE) / 1000 + 0.5)))
+        n = int(proc.get('lookahead', 0))
+    else:
+        ms = proc.get('lookahead_ms', 0)
+        n = max(1, min(LOOKAHEAD_MAX_FRAMES, int(ms * (rate or LOOKAHEAD_RATE) / 1000 + 0.5))) if ms else 0
+    if buffers:
+        n = min(n, max(0, buffers - LOOKAHEAD_SPARE_BUFFERS))
+    return n
 
 
 # aml_media's scaler filters: (horz_scaler_filter_8tap, vert_scaler_filter);
@@ -495,6 +505,7 @@ class Store:
         self.undo = []
         self.on_change = None            # called after every saved change (the input EDID)
         self.rate = None                 # the input's frame rate, last seen (look-ahead in time)
+        self.buffers = None              # vdin0's buffers for the input captured (follow_buffers)
         self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
         self.lldv_served = None          # the target in the EDID the input presents (None: not known yet)
         self.data = self._load()
@@ -692,7 +703,7 @@ class Store:
         return max(0.0, self.compare_until - time.monotonic())
 
     def lookahead_frames(self, rate=None):
-        return lookahead_frames_of(self.data['processor'], rate or self.rate)
+        return lookahead_frames_of(self.data['processor'], rate or self.rate, self.buffers)
 
     def lldv_target(self):
         """The peak (nits) the EDID's Dolby Vision block names: by LLDV Tone Mapping."""
@@ -739,6 +750,22 @@ class Store:
         with self.lock:
             before = self.lookahead_frames()
             self.rate = rate
+            if self.lookahead_frames() != before:
+                self.write_engine()
+
+    def follow_buffers(self, text):
+        """vdin0's buffers for the input being captured (vpin's vdin_buffers file;
+        None or unreadable: the last count kept). The look-ahead holds no more
+        frames than they carry: the engine and the hold change with it."""
+        try:
+            n = int(text)
+        except (TypeError, ValueError):
+            return
+        if n <= 0 or n == self.buffers:
+            return
+        with self.lock:
+            before = self.lookahead_frames()
+            self.buffers = n
             if self.lookahead_frames() != before:
                 self.write_engine()
 
@@ -2288,6 +2315,7 @@ def main():
             try:
                 sig = input_signal()
                 srv.store.follow_rate(sig.get('rate'))   # look-ahead in time
+                srv.store.follow_buffers(read_text(os.path.join(a.run_dir, 'vdin_buffers')))
                 srv.store.follow_lldv(sig.get('lldv'))
                 if n % 5 == 0:
                     with srv.store.lock:

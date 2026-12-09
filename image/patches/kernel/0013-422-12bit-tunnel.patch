@@ -21,7 +21,12 @@ detunnel on, its register table not loaded, so nothing of the Dolby module
 is used (it need not be loaded). vp_422_tunnel_off (1) keeps the tunnel off
 whatever vpin says, to compare the two paths. The video layer reads such a
 frame from an even pixel on (the alignment the stock driver uses while Dolby
-Vision is on): an odd start exchanged Cb and Cr.
+Vision is on): an odd start exchanged Cb and Cr. It never skips every other
+pixel of one on the source side (a heavy downscale's hskip: the unpacker
+would get one of Cb and Cr only); where the frame has a small copy that is
+shown instead, and its top and bottom crop go by its own height ratio (a
+quarter, of a copy a third as wide). Neither was reached on the box: 2160p
+in went out at 2160p and 1080p.
 
 Measured on the Cube 2026-12-08 (AM9, LLDV 2160p24 4:2:2, paused frames and
 a minute of film):
@@ -347,8 +352,8 @@ diff -ru a/common_drivers/drivers/media/video_sink/video_func.c b/common_drivers
  	if (is_amdv_enable()) {
  		u32 frame_size_1 = 0, h_size, v_size;
 diff -ru a/common_drivers/drivers/media/video_sink/vpp.c b/common_drivers/drivers/media/video_sink/vpp.c
---- a/common_drivers/drivers/media/video_sink/vpp.c	2026-12-08 15:04:35
-+++ b/common_drivers/drivers/media/video_sink/vpp.c	2026-12-08 15:04:35
+--- a/common_drivers/drivers/media/video_sink/vpp.c	2026-12-08 22:23:17
++++ b/common_drivers/drivers/media/video_sink/vpp.c	2026-12-08 22:23:34
 @@ -1511,7 +1511,12 @@
  			force_check = true;
  	}
@@ -363,6 +368,60 @@ diff -ru a/common_drivers/drivers/media/video_sink/vpp.c b/common_drivers/driver
  	    par->VPP_line_in_length_ > 0) {
  		/* work around to skip the size check when sc enable */
  		if (has_el) {
+@@ -1640,6 +1645,7 @@
+ 	struct filter_info_s *cur_filter;
+ 	s32 vpp_zoom_center_x, vpp_zoom_center_y;
+ 	u32 crop_ratio = 1;
++	u32 crop_ratio_v = 1;	/* SymphonyVP: the small copy's height ratio */
+ 	u32 crop_left, crop_right, crop_top, crop_bottom;
+ 	u32 src_crop_right, src_crop_bottom;
+ 	u32 sar_width = 0, sar_height = 0;
+@@ -1790,8 +1796,8 @@
+ RESTART_ALL:
+ 	crop_left = video_source_crop_left / crop_ratio;
+ 	crop_right = video_source_crop_right / crop_ratio;
+-	crop_top = video_source_crop_top / crop_ratio;
+-	crop_bottom = video_source_crop_bottom / crop_ratio;
++	crop_top = video_source_crop_top / crop_ratio_v;
++	crop_bottom = video_source_crop_bottom / crop_ratio_v;
+ 
+ 	slice_num = get_slice_num(input->layer_id);
+ 	vd1s1_vd2_prebld_en = get_vd1s1_vd2_prebld_en(input->layer_id);
+@@ -2585,6 +2591,19 @@
+ 		}
+ 	}
+ 
++	/* SymphonyVP: a frame the 12-bit tunnel packed has Cb and Cr on alternate
++	 * pixels, and a source side skip of every other pixel hands the core
++	 * that unpacks it one of the two only. Such a frame is never skipped:
++	 * where it has a small copy (a 2160p input) that is shown instead, as
++	 * for a vskip above 1; the copy keeps the two apart (a third of the
++	 * width, vdin_set_h_shrink).
++	 */
++	if ((vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) &&
++	    next_frame_par->hscale_skip_count) {
++		next_frame_par->hscale_skip_count = 0;
++		force_dw = 1;
++	}
++
+ 	/* for 8k 4slice case, if scaler down too much, eg. 720x576*/
+ 	/* used force dw */
+ 	slice_num = get_slice_num(input->layer_id);
+@@ -2651,6 +2670,14 @@
+ 		next_frame_par->vscale_skip_count = 0;
+ 		if (vf->width && vf->compWidth)
+ 			crop_ratio = vf->compWidth / vf->width;
++		crop_ratio_v = crop_ratio;
++		/* SymphonyVP: the tunnel's small copy is a third of the width
++		 * and a quarter of the height: the top and bottom crop by its
++		 * own ratio (by the width's, 280 lines of bars cropped 372)
++		 */
++		if ((vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) &&
++		    vf->height && vf->compHeight)
++			crop_ratio_v = vf->compHeight / vf->height;
+ 		/* double write case switch from pi_enalbe 0-> 1 */
+ 		if (pi_enable_adj && !pi_enable_pre) {
+ 			width_out >>= 1;
 diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
 --- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-08 13:20:17
 +++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-08 15:05:03

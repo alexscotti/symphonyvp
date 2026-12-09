@@ -168,10 +168,16 @@ static void route_to_video(void)
  * the receiver's 8-bit 4:4:4 tunnel, which a core in front of the video
  * layer unpacks (kernel patch 0013). The kernel reads it when capture
  * starts. Set for every progressive 2D 4:2:2 input; not for frame packing
- * (stored 8-bit, and shown by the kernel's own 3D path) or an interlaced
- * input (the deinterlacer would work on the packed bytes). */
+ * (stored 8-bit, and shown by the kernel's own 3D path), an interlaced
+ * input (the deinterlacer would work on the packed bytes) or a 4096 wide
+ * one (its small copy cannot keep Cb and Cr apart: tunnel_422, logic.h). */
 #define TUNNEL_422 "/sys/module/aml_media/parameters/vp_422_tunnel"
 #define FP422_FLAG "/run/symphonyvp/fp422"		/* to vpapi: withdraw 4:2:2 from the EDID (logic.h) */
+/* To vpapi: the buffers vdin0 got for the input being captured. The
+ * look-ahead holds its frames in them, and they are fewer for a bigger
+ * buffer out of the same pool: a 2160p input through the 12-bit tunnel is 3
+ * bytes a pixel, 2.5 otherwise. vpapi holds no more frames than they carry. */
+#define VDIN_BUFFERS "/run/symphonyvp/vdin_buffers"
 #define OE_SEQ "/sys/module/aml_media/parameters/vp_oe_seq"
 #define DISP_CAP_3D "/sys/class/amhdmitx/amhdmitx0/disp_cap_3d"
 #define TX_CONFIG "/sys/class/amhdmitx/amhdmitx0/config"
@@ -1185,7 +1191,7 @@ int main(int argc, char **argv)
 			 * Vision low latency were tone mapped from 8 bits. */
 			write_file("/sys/class/vdin/vdin0/attr", eye ? "color_depth 8" : "color_depth 0");
 			if (access(TUNNEL_422, W_OK) == 0)
-				write_file(TUNNEL_422, tunnel_422(cap_422, eye, interlaced) ? "1" : "0");
+				write_file(TUNNEL_422, tunnel_422(cap_422, eye, interlaced, src_w, vact) ? "1" : "0");
 			if (eye)
 				logf_("vpin: 3D: frame packed input, %d lines an eye", eye);
 			int force = set_3d(eye, rate, match) | pending_force;
@@ -1214,6 +1220,22 @@ int main(int argc, char **argv)
 				start_fails = 0;
 				rate_watch_start(&rw, rate, vact);
 				describe("capturing", &info);
+				{
+					struct tvin_buf_info_s bi;
+					char text[16];
+					int bfd;
+
+					memset(&bi, 0, sizeof(bi));
+					if (ioctl(fd, TVIN_IOC_G_BUF_INFO, &bi) < 0)
+						logf_("vpin: TVIN_IOC_G_BUF_INFO: %s", strerror(errno));
+					snprintf(text, sizeof(text), "%u\n", bi.buf_count);	/* 0: not known */
+					bfd = open(VDIN_BUFFERS, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+					if (bfd < 0 || write(bfd, text, strlen(text)) != (ssize_t)strlen(text))
+						logf_("vpin: %s: %s", VDIN_BUFFERS, strerror(errno));
+					if (bfd >= 0)
+						close(bfd);
+					logf_("vpin: vdin0 has %u buffers", bi.buf_count);
+				}
 				apply_geometry(1);	/* the input or output may have a new size */
 			}
 		} else if (!started && changed) {

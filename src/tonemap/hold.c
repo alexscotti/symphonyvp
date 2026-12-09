@@ -17,7 +17,14 @@
  * drops it (counted in hold_state).
  *
  *   /sys/module/tonemap/parameters/lookahead   frames held (0-56)
- *   /sys/module/tonemap/parameters/hold_state  "held N in X out Y reset Z"
+ * More frames queued than that (the depth was lowered, or the input ran a
+ * little faster than the output) go back to vdin unshown, oldest first:
+ * the delay is the depth asked for, not the most it has ever been. Until
+ * 2026-12-09 a lowered depth left the queue as long as it was (measured: 8
+ * held at depth 4, the status saying 4), so the picture stayed late and
+ * vdin's buffers stayed taken.
+ *
+ *   /sys/module/tonemap/parameters/hold_state  "held N in X out Y reset Z drop D"
  */
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -35,7 +42,7 @@
 static uint lookahead;
 module_param(lookahead, uint, 0644);
 MODULE_PARM_DESC(lookahead, "frames held between capture and display (0-56)");
-static char hold_state[64] = "idle";
+static char hold_state[96] = "idle";
 module_param_string(hold_state, hold_state, sizeof(hold_state), 0444);
 
 static DEFINE_SPINLOCK(hold_lock);
@@ -43,7 +50,7 @@ static struct vframe_s *q[HOLD_MAX];
 static u32 qseq[HOLD_MAX];		/* each queued frame's capture count */
 static unsigned int q_head, q_count;
 static u32 next_seq, shown_seq;
-static unsigned long n_in, n_out, n_reset;
+static unsigned long n_in, n_out, n_reset, n_drop;
 static bool prov_up;
 static bool stopping;			/* hold_exit: nothing more is taken or handed out */
 
@@ -84,30 +91,63 @@ static void pull_locked(void)
 
 static void state_locked(void)
 {
-	scnprintf(hold_state, sizeof(hold_state), "held %u in %lu out %lu reset %lu",
-		  q_count, n_in, n_out, n_reset);
+	scnprintf(hold_state, sizeof(hold_state), "held %u in %lu out %lu reset %lu drop %lu",
+		  q_count, n_in, n_out, n_reset, n_drop);
+}
+
+/* The frames beyond the depth, oldest first, out of the queue and into
+ * `back` (HOLD_MAX long): the next one handed out is then `depth` frames
+ * behind the newest. One more than the depth is the queue's normal state
+ * between a capture and the next vsync. Called with hold_lock held; the
+ * caller gives them to vdin (trim_put) after unlocking. */
+static unsigned int trim_locked(struct vframe_s **back)
+{
+	unsigned int n = 0, d = depth();
+
+	if (stopping)
+		return 0;
+	while (q_count > d + 1) {
+		back[n++] = q[q_head];
+		q_head = (q_head + 1) % HOLD_MAX;
+		q_count--;
+		n_drop++;
+	}
+	return n;
+}
+
+static void trim_put(struct vframe_s **back, unsigned int n)
+{
+	unsigned int i;
+
+	for (i = 0; i < n; i++)
+		vf_put(back[i], HOLD_NAME);
 }
 
 static struct vframe_s *hold_peek(void *arg)
 {
-	struct vframe_s *vf = NULL;
+	struct vframe_s *vf = NULL, *back[HOLD_MAX];
 	unsigned long flags;
+	unsigned int n;
 
 	spin_lock_irqsave(&hold_lock, flags);
 	pull_locked();
+	n = trim_locked(back);		/* so that get hands out the frame peeked */
 	if (!stopping && q_count > depth())
 		vf = q[q_head];
 	spin_unlock_irqrestore(&hold_lock, flags);
+	trim_put(back, n);
 	return vf;
 }
 
 static struct vframe_s *hold_get(void *arg)
 {
-	struct vframe_s *vf = NULL;
+	struct vframe_s *vf = NULL, *back[HOLD_MAX];
 	unsigned long flags;
+	unsigned int n;
 
 	spin_lock_irqsave(&hold_lock, flags);
 	pull_locked();
+	n = trim_locked(back);
 	if (!stopping && q_count > depth()) {
 		vf = q[q_head];
 		WRITE_ONCE(shown_seq, qseq[q_head]);
@@ -117,6 +157,7 @@ static struct vframe_s *hold_get(void *arg)
 	}
 	state_locked();
 	spin_unlock_irqrestore(&hold_lock, flags);
+	trim_put(back, n);
 	return vf;
 }
 

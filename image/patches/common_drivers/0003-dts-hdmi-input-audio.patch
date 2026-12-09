@@ -1,0 +1,50 @@
+SymphonyVP: the HDMI input's audio capture device
+
+coreelec_common.dtsi deletes "extn" (the HDMI receiver's audio into the
+audio bus) for every box, so the sound card has no device to read the
+input's audio from. The Cube's dts brings it back as its own Fire OS
+(PS7706) device tree has it (same interrupt, GIC_SPI 42), with a sound card
+link: capture device hw:0,4 "EXTN-dummy".
+
+Tested 2026-12-09 as a hand-built dtb on the Cube (0.6.0): the box boots,
+the HDMIIN controls report the input's audio (stable, 44100, 2 channels,
+LPCM), and with "Audio In Source" = FRHDMIRX arecord on hw:0,4 reads the
+source's samples.
+
+--- a/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-09 18:38:29
++++ b/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-09 18:38:30
+@@ -557,4 +557,34 @@
+ 
+ &vdin1 {
+ 	status = "okay";
++};
++
++/* SymphonyVP: the HDMI input's audio. coreelec_common.dtsi deletes the
++ * capture device ("extn", the HDMI receiver's audio into the audio bus) for
++ * every box; the Cube's own Fire OS device tree has it (same interrupt),
++ * with a sound card link of its own ("alsaPORT-tv").
++ */
++&audiobus {
++	extn: extn {
++		compatible = "amlogic, t7-snd-extn";
++		#sound-dai-cells = <0>;
++		interrupts = <GIC_SPI 42 IRQ_TYPE_EDGE_RISING>;
++		interrupt-names = "irq_frhdmirx";
++		status = "okay";
++	};
++};
++
++/ {
++	auge_sound {
++		aml-audio-card,dai-link@4 {
++			mclk-fs = <256>;
++			cpu {
++				sound-dai = <&extn>;
++				system-clock-frequency = <12288000>;
++			};
++			codec {
++				sound-dai = <&dummy_codec>;
++			};
++		};
++	};
+ };

@@ -361,6 +361,7 @@ HIGHLIGHT = {'hue': (0, 1), 'balanced': (1, 0.5), 'luminance': (1, 0)}   # vpd i
 PEAK_LIMIT = {'off': 0, 'maxcll': 1, 'mastering': 2}
 DARK_BOOST = {'off': 0, 'low': 0.25, 'medium': 0.5, 'high': 0.75}   # share of the stops below Display Peak (at most 2)
 COMPARE_S = 30
+LOW_LATENCY_MAX_S = 600
 def lookahead_frames_of(proc, rate, buffers=None):
     """The frames the hold keeps for these processor settings at this input rate:
     a time (lookahead_ms) gives the frames nearest it at this rate; frames
@@ -509,6 +510,8 @@ class Store:
         self.tonemap_params, self.video_class = tonemap_params, video_class
         self.compare_until = 0.0         # monotonic time Compare ends (0: off)
         self.compare_timer = None
+        self.low_latency_until = 0.0     # monotonic time Low Latency ends (0: off)
+        self.low_latency_timer = None
         self.lock = threading.RLock()
         self.undo = []
         self.on_change = None            # called after every saved change (the input EDID)
@@ -716,7 +719,39 @@ class Store:
         return max(0.0, self.compare_until - time.monotonic())
 
     def lookahead_frames(self, rate=None):
+        if self.low_latency_left() > 0:
+            return 0
         return lookahead_frames_of(self.data['processor'], rate or self.rate, self.buffers)
+
+    def low_latency_left(self):
+        return max(0.0, self.low_latency_until - time.monotonic())
+
+    def low_latency(self, body):
+        """POST /api/lowlatency {"seconds": n}: no look-ahead for n s (0 to
+        LOW_LATENCY_MAX_S), then the setting again by itself; 0 ends it now. Not
+        saved: a controller showing an interactive picture (a menu) renews it
+        while the picture is up, so a controller that goes away leaves the box
+        as set. The look-ahead setting is unchanged."""
+        n = (body or {}).get('seconds') if isinstance(body, dict) else None
+        if isinstance(n, bool) or not isinstance(n, (int, float)) or not 0 <= n <= LOW_LATENCY_MAX_S:
+            raise ValueError(f'seconds: 0 to {LOW_LATENCY_MAX_S}')
+        with self.lock:
+            if self.low_latency_timer:
+                self.low_latency_timer.cancel()
+                self.low_latency_timer = None
+            self.low_latency_until = time.monotonic() + n if n else 0.0
+            if n:
+                self.low_latency_timer = threading.Timer(n + 0.05, self._low_latency_end)
+                self.low_latency_timer.daemon = True
+                self.low_latency_timer.start()
+            self.write_engine()             # rewrites only what changed
+        return {'low_latency_s': round(self.low_latency_left(), 1)}
+
+    def _low_latency_end(self):
+        with self.lock:
+            self.low_latency_timer = None
+            self.low_latency_until = 0.0
+            self.write_engine()
 
     def lldv_target(self):
         """The peak (nits) the EDID's Dolby Vision block names: by LLDV Tone Mapping."""
@@ -973,6 +1008,7 @@ class Live:
             la = self.store.lookahead_frames(rate)
             # the picture's extra delay, for the AVR's lip sync
             out['lookahead'] = {'frames': la, 'ms': round(la * 1000 / rate) if la and rate else 0}
+            out['low_latency_s'] = round(self.store.low_latency_left(), 1)
         pic = (read_text(os.path.join(TONEMAP_PARAMS, 'picture')) or '').split()
         bars = (read_text(os.path.join(TONEMAP_PARAMS, 'bars')) or '').split()
         if len(pic) == 4 and all(x.isdigit() for x in pic):
@@ -1996,6 +2032,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/compare':
             try:
                 return self.send_json(self.server.store.compare(self.body()))
+            except ValueError as e:
+                return self.fail(400, str(e))
+        if path == '/api/lowlatency':
+            try:
+                return self.send_json(self.server.store.low_latency(self.body()))
             except ValueError as e:
                 return self.fail(400, str(e))
         if path == '/api/update/goback':

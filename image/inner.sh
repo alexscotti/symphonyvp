@@ -140,7 +140,8 @@ X
 if [ -n "${AUTH_KEYS:-}" ]; then mkdir -p "$S/.ssh"; cp "$AUTH_KEYS" "$S/.ssh/authorized_keys"; chmod 700 "$S/.ssh"; chmod 600 "$S/.ssh/authorized_keys"; echo "   ssh keys: $(wc -l < "$S/.ssh/authorized_keys")"; fi
 # The processor itself: vpin (built by src/vpin/build), the tone curve module
 # tonemap.ko (src/tonemap/build), the curve daemon vpd + libplacebo
-# (src/vpd/build), the settings/API/web UI server vpapi (src/vpapi) and the
+# (src/vpd/build), the audio carrier vpaudio (src/vpaudio/build), the
+# settings/API/web UI server vpapi (src/vpapi) and the
 # input EDID,
 # also packed as vp.tar for the slot bundle (tools/vpdeploy installs it).
 # Kodi is masked: the processor owns the display.
@@ -150,6 +151,7 @@ cp /repo/src/vpin/vpin "$S/.vp/bin/vpin"; chmod 755 "$S/.vp/bin/vpin"
 mkdir -p "$S/.vp/modules"; cp /repo/src/tonemap/tonemap.ko "$S/.vp/modules/tonemap.ko"
 cp /repo/src/vpd/out/bin/vpd "$S/.vp/bin/vpd"; chmod 755 "$S/.vp/bin/vpd"
 mkdir -p "$S/.vp/lib"; cp /repo/src/vpd/out/lib/libplacebo.so.* "$S/.vp/lib/"
+cp /repo/src/vpaudio/vpaudio "$S/.vp/bin/vpaudio"; chmod 755 "$S/.vp/bin/vpaudio"
 mkdir -p "$S/.vp/vpapi"; cp /repo/src/vpapi/*.py "$S/.vp/vpapi/"   # every module (a new one must never be left out)
 mkdir -p "$S/.vp/vpapi/edidjson"; cp /repo/src/vpapi/edidjson/*.py /repo/src/vpapi/edidjson/VENDORED.txt "$S/.vp/vpapi/edidjson/"; cp -R /repo/src/vpapi/web "$S/.vp/vpapi/web"
 cp /repo/edid/symphonyvp.bin "$S/.vp/edid_builtin.bin"

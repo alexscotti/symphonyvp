@@ -122,6 +122,9 @@ The one difference is the compiler: CoreELEC builds with Android's clang
 17.0.2, we with Debian bookworm's clang 16.0.6 (`src/kernel/Dockerfile`).
 `src/vpd/build` builds libplacebo at the pin in `image/pins.env` (shared,
 CPU only, docker volume `symphonyvp-placebo`) and vpd against it.
+`src/vpaudio/build` builds vpaudio, which carries the HDMI input's sound to
+the output with the picture's delay (ALSA: the capture device that device
+tree patch 0003 brings back, to the transmitter's playback devices).
 
 ## Licence
 

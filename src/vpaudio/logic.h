@@ -1,0 +1,223 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* logic.h - vpaudio's pure decisions, with no system calls: included by
+ * vpaudio.c and compiled on the host by tests/test_vpaudio_logic.py. */
+#ifndef VPAUDIO_LOGIC_H
+#define VPAUDIO_LOGIC_H
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* What the samples carry. PCM, or an IEC 61937 bitstream (the samples are
+ * then data bursts, and must reach the output bit for bit). */
+enum va_kind { VA_PCM, VA_AC3, VA_EAC3, VA_DTS, VA_DTSHD, VA_TRUEHD, VA_KINDS };
+static const char *const va_kind_name[VA_KINDS] = { "pcm", "ac3", "eac3", "dts", "dtshd", "truehd" };
+
+/* --- IEC 61937: which bitstream, from the burst preambles --------------------
+ * A burst starts with Pa Pb Pc Pd as 16-bit words (0xF872 0x4E1F, then the
+ * data type in Pc's low 7 bits). Samples are 32-bit, the 16 bits at the top.
+ * No preamble for VA_QUIET_MS: PCM again. */
+#define VA_PA 0xF872
+#define VA_PB 0x4E1F
+#define VA_QUIET_MS 400
+
+struct va_detect {
+	uint16_t w1, w2;	/* the two words before this one */
+	int kind;
+	long quiet;		/* samples since the last preamble */
+	long bursts;
+};
+
+/* Pc to a kind; -1 for a burst that says nothing about it (null, pause). */
+static inline int va_pc_kind(unsigned int pc)
+{
+	switch (pc & 0x7f) {
+	case 0x01: return VA_AC3;
+	case 0x15: return VA_EAC3;
+	case 0x0b: case 0x0c: case 0x0d: return VA_DTS;
+	case 0x11: return VA_DTSHD;
+	case 0x16: return VA_TRUEHD;
+	case 0x00: case 0x03: return -1;
+	default: return -2;	/* not a type we pass: not taken as a preamble */
+	}
+}
+
+static inline void va_detect_init(struct va_detect *d)
+{
+	memset(d, 0, sizeof(*d));
+	d->kind = VA_PCM;
+}
+
+/* n samples (all channels, as interleaved); samples_per_s = rate x channels.
+ * Returns the kind after them. */
+static inline int va_detect_feed(struct va_detect *d, const int32_t *s, size_t n, long samples_per_s)
+{
+	long quiet_max = samples_per_s / 1000 * VA_QUIET_MS;
+	size_t i;
+
+	for (i = 0; i < n; i++) {
+		uint16_t w = (uint16_t)((uint32_t)s[i] >> 16);
+
+		if (d->w2 == VA_PA && d->w1 == VA_PB) {
+			int k = va_pc_kind(w);
+
+			if (k >= -1) {
+				d->quiet = 0;
+				d->bursts++;
+				if (k >= 0)
+					d->kind = k;
+			}
+		}
+		d->w2 = d->w1;
+		d->w1 = w;
+		if (d->quiet < quiet_max)
+			d->quiet++;
+		else
+			d->kind = VA_PCM;
+	}
+	return d->kind;
+}
+
+/* --- where it goes out --------------------------------------------------------
+ * Two ways to the HDMI transmitter: the SPDIF device (two channels: stereo
+ * PCM and the bitstreams that fit in them) and the TDM one (eight channels:
+ * multichannel PCM and the high bit rate bitstreams). codec is the item of
+ * the kernel's "Audio spdif format" / "Audio I2S to HDMITX Format" controls,
+ * which tell the transmitter what it is sending. */
+enum { VA_CODEC_PCM = 0, VA_CODEC_AC3 = 2, VA_CODEC_DTS = 3, VA_CODEC_EAC3 = 4, VA_CODEC_DTSHD = 5,
+       VA_CODEC_MULTI_PCM = 6, VA_CODEC_TRUEHD = 7, VA_CODEC_DTSHD_MA = 8, VA_CODEC_HIGH_SR_PCM = 9 };
+
+struct va_route {
+	int tdm;	/* 1: the TDM device, 0: the SPDIF one */
+	int channels;	/* captured and played */
+	int codec;
+};
+
+/* channels and hbr (the input's audio packets are high bit rate ones) as the
+ * receiver reports them. */
+static inline struct va_route va_route_of(int kind, int rate, int channels, int hbr)
+{
+	struct va_route r;
+
+	r.tdm = hbr || channels > 2;
+	r.channels = r.tdm ? 8 : 2;
+	if (r.tdm)
+		r.codec = kind == VA_TRUEHD ? VA_CODEC_TRUEHD : kind == VA_DTSHD ? VA_CODEC_DTSHD_MA : VA_CODEC_MULTI_PCM;
+	else
+		r.codec = kind == VA_AC3 ? VA_CODEC_AC3 : kind == VA_DTS ? VA_CODEC_DTS :
+			  kind == VA_EAC3 ? VA_CODEC_EAC3 : kind == VA_DTSHD ? VA_CODEC_DTSHD :
+			  rate > 48000 ? VA_CODEC_HIGH_SR_PCM : VA_CODEC_PCM;
+	return r;
+}
+
+/* --- the delay ----------------------------------------------------------------
+ * The delay is every frame between the input and the output: waiting in the
+ * capture device, in the ring here, and queued in the playback device.
+ * Below VA_DELAY_MIN_MS the kind of a new stream would not be known before
+ * its first samples leave. */
+#define VA_DELAY_MIN_MS 50
+#define VA_DELAY_MAX_MS 2000
+
+static inline long va_delay_frames(int rate, int delay_ms)
+{
+	if (delay_ms < VA_DELAY_MIN_MS)
+		delay_ms = VA_DELAY_MIN_MS;
+	if (delay_ms > VA_DELAY_MAX_MS)
+		delay_ms = VA_DELAY_MAX_MS;
+	return (long)rate * delay_ms / 1000;
+}
+
+struct va_ring {
+	uint8_t *buf;
+	size_t cap, fill, rd;	/* frames */
+	size_t fb;		/* bytes in a frame */
+};
+
+static inline int va_ring_init(struct va_ring *r, size_t frames, size_t frame_bytes)
+{
+	r->buf = malloc(frames * frame_bytes);
+	r->cap = frames;
+	r->fb = frame_bytes;
+	r->fill = r->rd = 0;
+	return r->buf ? 0 : -1;
+}
+
+static inline void va_ring_free(struct va_ring *r)
+{
+	free(r->buf);
+	r->buf = NULL;
+}
+
+static inline void va_ring_clear(struct va_ring *r)
+{
+	r->fill = r->rd = 0;
+}
+
+/* Frames taken (all of them unless the ring is full). */
+static inline size_t va_ring_push(struct va_ring *r, const void *frames, size_t n)
+{
+	size_t wr = (r->rd + r->fill) % r->cap, first;
+
+	if (n > r->cap - r->fill)
+		n = r->cap - r->fill;
+	first = n < r->cap - wr ? n : r->cap - wr;
+	memcpy(r->buf + wr * r->fb, frames, first * r->fb);
+	memcpy(r->buf, (const uint8_t *)frames + first * r->fb, (n - first) * r->fb);
+	r->fill += n;
+	return n;
+}
+
+/* The oldest frames, as far as they lie in one piece: where, and how many. */
+static inline size_t va_ring_peek(const struct va_ring *r, const uint8_t **at)
+{
+	*at = r->buf + r->rd * r->fb;
+	return r->fill < r->cap - r->rd ? r->fill : r->cap - r->rd;
+}
+
+static inline void va_ring_drop(struct va_ring *r, size_t n)
+{
+	if (n > r->fill)
+		n = r->fill;
+	r->rd = (r->rd + n) % r->cap;
+	r->fill -= n;
+}
+
+/* --- holding the delay --------------------------------------------------------
+ * The input's clock is the source's, the output's is the box's, so the delay
+ * drifts (50 ppm is 360 ms in a two hour film). The output clock is trimmed
+ * to hold it: err_ms is the measured delay less the wanted one (more than
+ * wanted: play faster, a positive trim), dt_s the time since the last step.
+ * The delay moves by (drift - trim) x 0.001 ms a second per ppm, so with
+ * these gains it settles in a few minutes with little overshoot, and a
+ * reading that is off by a millisecond (the devices count in steps of 64
+ * frames: measured on the box, the one second average moves by 1.4 ms with
+ * no change of clock) moves the clock by 10 ppm only. Beyond VA_RESYNC_MS
+ * the output starts again instead. */
+#define VA_SERVO_KP 10.0	/* ppm per ms */
+#define VA_SERVO_KI 0.05	/* ppm per ms second */
+#define VA_SERVO_STEP_S 2.0	/* the delay is averaged this long for a step */
+#define VA_SERVO_MAX_PPM 500.0
+#define VA_RESYNC_MS 40.0
+
+struct va_servo {
+	double integ;	/* ms seconds */
+};
+
+static inline double va_servo_step(struct va_servo *s, double err_ms, double dt_s)
+{
+	double lim = VA_SERVO_MAX_PPM / VA_SERVO_KI, ppm;
+
+	s->integ += err_ms * dt_s;
+	if (s->integ > lim)
+		s->integ = lim;
+	if (s->integ < -lim)
+		s->integ = -lim;
+	ppm = VA_SERVO_KP * err_ms + VA_SERVO_KI * s->integ;
+	if (ppm > VA_SERVO_MAX_PPM)
+		ppm = VA_SERVO_MAX_PPM;
+	if (ppm < -VA_SERVO_MAX_PPM)
+		ppm = -VA_SERVO_MAX_PPM;
+	return ppm;
+}
+
+#endif

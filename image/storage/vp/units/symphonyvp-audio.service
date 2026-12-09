@@ -1,0 +1,16 @@
+[Unit]
+Description=SymphonyVP audio (vpaudio: the HDMI input's sound to the HDMI output, delayed with the picture)
+# Carries the sound while /run/symphonyvp/audio.conf (written by vpapi from the
+# Audio settings and the picture's delay; read again on change) says enabled=1.
+# Its live state goes to /run/symphonyvp/audio.json. Needs the sound card's
+# HDMI input device (device tree patch 0003): without it vpaudio says so and
+# stops, and is tried again every minute (an old device tree with new software).
+After=sound.target symphonyvp-input.service
+[Service]
+Type=simple
+ExecStartPre=/bin/mkdir -p /run/symphonyvp
+ExecStart=/storage/.vp/bin/vpaudio --config /run/symphonyvp/audio.conf --status /run/symphonyvp/audio.json
+Restart=always
+RestartSec=60
+[Install]
+WantedBy=multi-user.target

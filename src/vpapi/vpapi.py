@@ -53,6 +53,12 @@ LOOKAHEAD_MAX_FRAMES = 10
 # capture start (run_dir/vdin_buffers) and no more frames are held than fit.
 LOOKAHEAD_SPARE_BUFFERS = 5
 LOOKAHEAD_MS = (0, 50, 100, 150)
+# The picture leaves the box its look-ahead plus this many output frames after
+# it starts arriving (capture and display). Measured 2026-12-07 with the video
+# driver's own latency trace, first vdin stamp to toggle, every frame: 202 ms
+# at 60 Hz with 150 ms of look-ahead, 290 ms at 23.976 with 4 frames: 3 frames
+# on top of the look-ahead at either rate.
+PICTURE_BOX_FRAMES = 3
 LOOKAHEAD_RATE = 24                    # the rate assumed before any input is seen
 
 # ---- the settings model ------------------------------------------------------
@@ -237,6 +243,17 @@ PROCESSOR_SCHEMA = [
      'unit': 's', 'choices': [[5, '5 s'], [10, '10 s'], [20, '20 s'], [30, '30 s']], 'default': 10,
      'help': "The on-screen menu (the Cube remote's Menu key) closes itself after this long "
              'with no key.'},
+    {'key': 'audio', 'group': 'AUDIO', 'label': 'Audio', 'type': 'choice',
+     'choices': [['on', 'On'], ['off', 'Off']], 'default': 'on',
+     'help': "On: the source's sound goes out with the picture (HDMI OUT), held back by as long "
+             'as the box holds the picture, so the two arrive together and nothing downstream '
+             'needs a lip sync setting. Off: the output carries no sound (for a setup where the '
+             'sound reaches the AVR another way).'},
+    {'key': 'audio_offset', 'group': 'AUDIO', 'label': 'Audio Offset', 'type': 'number', 'unit': 'ms',
+     'min': -200, 'max': 500, 'step': 5, 'default': 0, 'when': {'audio': 'on'},
+     'help': "Added to the sound's delay, for what happens after the box: a display that is "
+             'slower than the sound system needs more (a positive figure), one that is quicker '
+             'less. The sound is never held for less than 50 ms.'},
     {'key': 'edid_mode', 'group': 'INPUT', 'label': 'Input EDID', 'type': 'choice',
      'choices': [['follow', 'Follow Display'], ['builtin', 'Built-in'], ['custom', 'Custom']],
      'default': 'follow',
@@ -606,6 +623,7 @@ class Store:
         return next(p for p in self.data['profiles'] if p['id'] == self.data['active_profile'])
 
     def write_engine(self):
+        self.write_audio()
         p = self.active()
         low, high = SCENE[p['scene_cut']]
         lines = [f"display_peak={p['display_peak']}", f"display_black={p['display_black']}",
@@ -718,6 +736,25 @@ class Store:
     def compare_left(self):
         return max(0.0, self.compare_until - time.monotonic())
 
+    def picture_delay_ms(self, rate=None):
+        """How long after a frame starts arriving it is shown: the look-ahead
+        and the box's own frames, at this rate (none seen yet: LOOKAHEAD_RATE)."""
+        rate = rate or self.rate or LOOKAHEAD_RATE
+        return round((self.lookahead_frames(rate) + PICTURE_BOX_FRAMES) * 1000 / rate)
+
+    def audio_delay_ms(self, rate=None):
+        return max(0, self.picture_delay_ms(rate) + self.data['processor'].get('audio_offset', 0))
+
+    def write_audio(self):
+        """vpaudio's file: whether it carries the sound, and the delay it holds
+        (it reads the file again when it changes)."""
+        text = (f"enabled={1 if self.data['processor'].get('audio', 'on') == 'on' else 0}\n"
+                f"delay_ms={self.audio_delay_ms()}\n")
+        os.makedirs(self.run_dir, exist_ok=True)
+        path = os.path.join(self.run_dir, 'audio.conf')
+        if read_text(path) != text:
+            write_atomic(path, text)
+
     def lookahead_frames(self, rate=None):
         if self.low_latency_left() > 0:
             return 0
@@ -800,6 +837,7 @@ class Store:
             self.rate = rate
             if self.lookahead_frames() != before:
                 self.write_engine()
+            self.write_audio()           # the box's own frames are a time that follows the rate
 
     def follow_buffers(self, text):
         """vdin0's buffers for the input being captured (vpin's vdin_buffers file;
@@ -1009,6 +1047,17 @@ class Live:
             # the picture's extra delay, for the AVR's lip sync
             out['lookahead'] = {'frames': la, 'ms': round(la * 1000 / rate) if la and rate else 0}
             out['low_latency_s'] = round(self.store.low_latency_left(), 1)
+            # the sound: what vpaudio is doing (audio.json) and the delays it is given
+            audio = {'setting': self.store.data['processor'].get('audio', 'on'),
+                     'picture_ms': self.store.picture_delay_ms(rate), 'delay_ms': self.store.audio_delay_ms(rate)}
+            try:
+                with open(os.path.join(os.path.dirname(self.status_path), 'audio.json')) as f:
+                    live = json.load(f)
+                audio.update({k: live[k] for k in ('state', 'rate', 'channels', 'kind', 'output',
+                                                   'measured_ms', 'trim_ppm', 'restarts') if k in live})
+            except (OSError, ValueError):
+                audio['state'] = 'not_running'
+            out['audio'] = audio
         pic = (read_text(os.path.join(TONEMAP_PARAMS, 'picture')) or '').split()
         bars = (read_text(os.path.join(TONEMAP_PARAMS, 'bars')) or '').split()
         if len(pic) == 4 and all(x.isdigit() for x in pic):
@@ -1444,7 +1493,7 @@ class Recorder:
 # ---- maintenance: logs, support bundle, restart, factory reset ------------------
 
 VP_UNITS = ('symphonyvp-api', 'symphonyvp-input', 'symphonyvp-vpd', 'symphonyvp-tonemap',
-            'symphonyvp-osd', 'symphonyvp-hdcp', 'symphonyvp-slot', 'symphonyvp-update-check')
+            'symphonyvp-audio', 'symphonyvp-osd', 'symphonyvp-hdcp', 'symphonyvp-slot', 'symphonyvp-update-check')
 
 
 def run_text(cmd, timeout=20):

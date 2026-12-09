@@ -194,7 +194,7 @@ def step(entry, v, up):
 # the web page's Setup cards (processor groups); Tune's are the schema's groups.
 PAGES = (('dashboard', 'Dashboard'), ('tune', 'Tune'), ('profiles', 'Profiles'), ('setup', 'Setup'),
          ('display', 'Display'), ('system', 'System'))
-SETUP_SECTIONS = (('PROCESSING', 'Processing'), ('INPUT', 'Input EDID'), ('SCREEN', 'Screen'),
+SETUP_SECTIONS = (('PROCESSING', 'Processing'), ('AUDIO', 'Audio'), ('INPUT', 'Input EDID'), ('SCREEN', 'Screen'),
                   ('SCALING', 'Scaling'), ('3D', '3D'), ('LIGHT', 'Projector light'))
 PATTERN_KINDS = (('window', 'Window'), ('field', 'Full field'), ('ramp', 'Grey ramp'),
                  ('bars', 'Colour bars'))

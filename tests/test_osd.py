@@ -333,7 +333,7 @@ class MenuPagesTest(unittest.TestCase):
         self.go('Setup')
         self.assertEqual(self.m.page, 'setup')
         heads = [r[0] for r in self.m.rows() if r[2] == 'header']
-        self.assertEqual(heads, ['Processing', 'Input EDID', 'Screen', 'Scaling', '3D', 'Projector light', 'Remote'])
+        self.assertEqual(heads, ['Processing', 'Audio', 'Input EDID', 'Screen', 'Scaling', '3D', 'Projector light', 'Remote'])
         self.m.back()
         self.assertEqual((self.m.page, self.labels()[self.m.sel]), ('main', 'Setup'), 'Back returns to the row')
         self.m.back()

@@ -302,7 +302,8 @@ function renderLive() {
   const g = { '2.2': 'gamma 2.2', '2.4': 'gamma 2.4', bt1886: 'BT.1886' }[activeProfile()?.display_gamma];
   const la = s.lookahead || {};
   kv($('#output-info'), [['Mode', o.mode], ['Format', o.colour_format ? `${o.colour_format}, ${o.depth}-bit` : null],
-    ['Look-ahead', la.frames ? `the picture is ${la.ms} ms late (${la.frames} frames at this rate; delay the sound by this)` +
+    ['Audio', audioText(s.audio)],
+    ['Look-ahead', la.frames ? `${la.ms} ms (${la.frames} frames at this rate)` +
       (s.engine?.lookahead_active ? '' : '; not yet in use (frames are not measured at capture)') : 'off'],
     ['Signal', o.signal], ['For a display set to', g ? `${g}, ${activeProfile().display_peak} nits` : null]]);
   $('#no-signal').hidden = i.present;
@@ -609,6 +610,17 @@ function procForm(el_, group) {
       e.help ? el('div', { class: 'help' }, e.help) : null)));
 }
 
+// The sound as the box carries it now (status.audio).
+const AUDIO_KIND = { pcm: 'PCM', ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus', dts: 'DTS', dtshd: 'DTS-HD', truehd: 'Dolby TrueHD' };
+function audioText(a) {
+  if (!a) return null;
+  if (a.setting === 'off' || a.state === 'off') return 'off';
+  if (a.state === 'not_running') return 'the audio service is not running';
+  if (a.state === 'no_input') return 'no sound at the input';
+  const what = `${AUDIO_KIND[a.kind] ?? a.kind}, ${a.rate / 1000} kHz` + (a.kind === 'pcm' ? `, ${a.channels} channels` : '');
+  return a.state === 'running' ? `${what}, ${a.delay_ms} ms late (the picture: ${a.picture_ms} ms)` : `${what}, starting`;
+}
+
 async function loadScreen() {
   try { state.screen = await api('GET', '/api/screen'); } catch { state.screen = null; }
   try { state.light = await api('GET', '/api/light'); } catch { state.light = null; }
@@ -618,6 +630,8 @@ async function loadScreen() {
 function renderScreen() {
   procForm($('#proc-form'), 'PROCESSING');
   procForm($('#light-form'), 'LIGHT');
+  procForm($('#audio-form'), 'AUDIO');
+  kv($('#audio-info'), [['Now', audioText(state.status?.audio)]]);
   const lt = state.light;
   const pctOf = v => (v == null ? null : `${Math.round(v * 100)}%`);
   kv($('#light-info'), lt && lt.mode === 'on' ? [

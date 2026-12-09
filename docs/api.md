@@ -147,6 +147,19 @@ the capture's buffers for the input carry (their count less 5): a 2160p
 YUV422 input, kept at 12 bits, gets fewer, bigger buffers, and a longer
 setting is held to what fits, in `time` and in `frames`.
 
+AUDIO: `audio`, `on` (the default: the input's sound goes out on HDMI OUT,
+held back as long as the picture) or `off` (the output carries no sound), and
+`audio_offset` (-200 to 500 ms in steps of 5, default 0: added to the sound's
+delay). `GET /api/status` reports `audio`: `setting`, `picture_ms` (how long
+after a frame starts arriving it is shown: the look-ahead and the box's own 3
+frames, at the input's rate), `delay_ms` (what the sound is held: `picture_ms`
+and the offset), and from the audio service `state` (`running`, `starting`,
+`no_input`, `off`, or `not_running` when the service is not there), `rate`,
+`channels`, `kind` (`pcm`, `ac3`, `eac3`, `dts`, `dtshd`, `truehd`), `output`
+(`spdif`: the two channel path, `tdm`: the eight channel one), `measured_ms`
+(the delay as measured), `trim_ppm` (the output clock's trim that holds it)
+and `restarts`.
+
 `lookahead_unit` chooses how it is set: `time` (the default: `lookahead_ms`)
 or `frames` (`lookahead`: 0, 2, 4, 6, 8 or 10 frames whatever the rate, so the
 delay depends on the frame rate: fixed for films that are all 24 fps, or for

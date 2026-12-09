@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# build - vpaudio for the Cube (aarch64, Debian bookworm toolchain; runs on
+# CoreELEC's newer glibc and its own libasound.so.2). Output: src/vpaudio/vpaudio.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+docker image inspect symphonyvp-audiobuild >/dev/null 2>&1 || docker build -q --platform linux/arm64 -t symphonyvp-audiobuild - >/dev/null <<'DOCKER'
+FROM debian:bookworm-slim
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc libc6-dev libasound2-dev file \
+    && rm -rf /var/lib/apt/lists/*
+DOCKER
+docker run --rm --platform linux/arm64 -v "$HERE:/src" -w /src symphonyvp-audiobuild \
+  gcc -O2 -Wall -Wextra -o vpaudio vpaudio.c -lasound -lm
+file "$HERE/vpaudio"

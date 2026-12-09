@@ -119,10 +119,10 @@ void capture_frame(struct vframe_s *vf, u32 seq)
 	if (!READ_ONCE(capture_hist))
 		return;
 	/* the copy: one plane, linear; 4:2:2, 2 bytes a pixel, or the tunnel's 3
-	 * (whole 8-byte words a line, an even number of pixels) */
+	 * (tun_copy_ok: only the copy at a third of the width) */
 	if (!(vf->type & VIDTYPE_COMPRESS) || vf->plane_num != 1 || !c->phy_addr ||
 	    c->block_mode || !vf->width || !vf->height ||
-	    (tunnel ? c->width < vf->width * 3 || (c->width & 7) || (vf->width & 1) :
+	    (tunnel ? !tun_copy_ok(vf->compWidth, vf->width, c->width) :
 		      c->width < vf->width * 2 || !(vf->type & VIDTYPE_VIU_422))) {
 		n_skip++;
 		return;

@@ -27,6 +27,17 @@ static inline unsigned int tun_at(unsigned int p)
 	return (p & ~7u) | (7 - (p & 7));
 }
 
+/* Can a tunnelled frame's small copy be measured? Only the one made at a
+ * third of the frame's width (`comp_w`; the copy `w` pixels, `stride` bytes a
+ * line): its pixels are Cb and Cr in turn. At any other ratio (a quarter: a
+ * width that is not a multiple of 6) each is an average of both, and read as
+ * Cb and Cr it gave wrong colours. Whole 8-byte words a line, an even number
+ * of pixels. */
+static inline bool tun_copy_ok(u32 comp_w, u32 w, u32 stride)
+{
+	return w && !(w & 1) && comp_w == w * 3 && stride >= w * 3 && !(stride & 7);
+}
+
 /* max(R',G',B') -> PQ bin 0-127. */
 static inline unsigned int bin_of(int r, int g, int b)
 {

@@ -56,6 +56,9 @@ class VpinLogicTest(unittest.TestCase):
     def test_interlaced_output_height(self):
         self.check('out_height_interlaced')
 
+    def test_tunnel(self):
+        self.check('tunnel_422', 'tunnel_422_copy_width')
+
     def test_colour_depth(self):
         self.check('tx_attr_depths', 'tx_attr_automatic')
 

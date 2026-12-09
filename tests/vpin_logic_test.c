@@ -91,8 +91,15 @@ int main(void)
 		rate_watch_step(&w, 6000, 2160); rate_watch_step(&w, 6000, 2160);
 		CHECK("rate_watch_lines", rate_watch_step(&w, 6000, 2160), "no restart");
 	}
-	CHECK("tunnel_422", tunnel_422(1, 0, 0) && !tunnel_422(0, 0, 0) && !tunnel_422(1, 1080, 0) && !tunnel_422(1, 0, 1),
-	      "%d %d %d %d", tunnel_422(1, 0, 0), tunnel_422(0, 0, 0), tunnel_422(1, 1080, 0), tunnel_422(1, 0, 1));
+	CHECK("tunnel_422", tunnel_422(1, 0, 0, 3840, 2160) && !tunnel_422(0, 0, 0, 3840, 2160) &&
+	      !tunnel_422(1, 1080, 0, 1920, 2205) && !tunnel_422(1, 0, 1, 1920, 540),
+	      "%d %d %d %d", tunnel_422(1, 0, 0, 3840, 2160), tunnel_422(0, 0, 0, 3840, 2160),
+	      tunnel_422(1, 1080, 0, 1920, 2205), tunnel_422(1, 0, 1, 1920, 540));
+	/* a small copy is kept above 1920x1080, and keeps the chroma only at a third of the width */
+	CHECK("tunnel_422_copy_width", !tunnel_422(1, 0, 0, 4096, 2160) && !tunnel_422(1, 0, 0, 2560, 1440) &&
+	      tunnel_422(1, 0, 0, 1920, 1080) && tunnel_422(1, 0, 0, 1280, 720) && tunnel_422(1, 0, 0, 0, 0),
+	      "%d %d %d %d %d", tunnel_422(1, 0, 0, 4096, 2160), tunnel_422(1, 0, 0, 2560, 1440),
+	      tunnel_422(1, 0, 0, 1920, 1080), tunnel_422(1, 0, 0, 1280, 720), tunnel_422(1, 0, 0, 0, 0));
 	CHECK("out_height_interlaced", out_height(540, 1) == 1080 && out_height(240, 1) == 480 &&
 	      out_height(1080, 0) == 1080 && out_height(2160, 0) == 2160, "%d %d", out_height(540, 1), out_height(240, 1));
 	{	/* 3D arriving as 4:2:2: flag it, keep it through the re-announce, clear it after 5 s of 2D */

@@ -239,6 +239,33 @@ class StoreTest(unittest.TestCase):
         s.change(lambda d: d['processor'].update(lookahead_ms=0))
         self.assertEqual(held(), ('0', '0'))
 
+    def test_lookahead_no_more_than_the_buffers_carry(self):
+        tm = os.path.join(self.tmp.name, 'tonemap')
+        os.makedirs(tm)
+        hold = os.path.join(tm, 'lookahead')
+        with open(hold, 'w') as f:
+            f.write('0\n')
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
+        s.change(lambda d: d['processor'].update(lookahead_unit='frames', lookahead=10))
+        held = lambda: (open(hold).read().strip(), engine(self.run)['lookahead'])
+        self.assertEqual(held(), ('10', '10'), 'the count not known: as set')
+        s.follow_buffers('15\n')
+        self.assertEqual(held(), ('10', '10'), '15 buffers hold 10 (measured)')
+        s.follow_buffers('12\n')
+        self.assertEqual(held(), ('7', '7'), 'a 2160p 12-bit input gets fewer, bigger buffers')
+        self.assertEqual(s.lookahead_frames(60), 7, 'what the status reports, for the lip sync')
+        for junk in (None, '', 'x', '0\n', '-3'):
+            s.follow_buffers(junk)
+            self.assertEqual(held(), ('7', '7'), repr(junk))
+        s.follow_buffers('4')
+        self.assertEqual(held(), ('0', '0'), 'fewer than vdin needs for itself: nothing held')
+        s.follow_buffers('16')
+        self.assertEqual(held(), ('10', '10'))
+        p = {'lookahead_unit': 'time', 'lookahead_ms': 150}
+        self.assertEqual(vpapi.lookahead_frames_of(p, 60, 12), 7)
+        self.assertEqual(vpapi.lookahead_frames_of(p, 24, 12), 4, 'a time that fits is kept')
+        self.assertEqual(vpapi.lookahead_frames_of(dict(p, lookahead_ms=0), 60, 12), 0)
+
     def test_lookahead_in_frames(self):
         p = {'lookahead_unit': 'frames', 'lookahead': 10, 'lookahead_ms': 50}
         self.assertEqual(vpapi.lookahead_frames_of(p, 60), 10, 'frames, whatever the rate')

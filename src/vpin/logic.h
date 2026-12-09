@@ -128,9 +128,15 @@ static inline int out_height(int vactive, int interlaced)
 /* Is this input captured through the 12-bit tunnel (vpin.c TUNNEL_422)? A
  * progressive 2D YCbCr 4:2:2 one: HDMI carries it at 12 bits and the
  * capture stores 10 otherwise. Not frame packing (`eye`: its eye height) or
- * an interlaced input. */
-static inline int tunnel_422(int yuv422, int eye, int interlaced)
+ * an interlaced input. Nor a picture above 1920x1080 whose width is not a
+ * multiple of 6 (4096 wide): of those vdin keeps a small copy, which the
+ * look-ahead measures, and the tunnel's Cb and Cr (alternate pixels of one
+ * channel) stay apart in it only at a third of the width (kernel patch
+ * 0013); at the quarter vdin falls back to they are averaged into one. */
+static inline int tunnel_422(int yuv422, int eye, int interlaced, int width, int height)
 {
+	if (width > 1920 && height > 1080 && width % 6)
+		return 0;
 	return yuv422 && !eye && !interlaced;
 }
 

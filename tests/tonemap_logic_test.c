@@ -53,6 +53,10 @@ int main(void)
 		CHECK("tun_at word 0", tun_at(0) == 7 && tun_at(7) == 0 && tun_at(3) == 4, "%u %u %u", tun_at(0), tun_at(7), tun_at(3));
 		CHECK("tun_at word 1", tun_at(8) == 15 && tun_at(9) == 14 && tun_at(15) == 8, "%u %u %u", tun_at(8), tun_at(9), tun_at(15));
 		CHECK("tun_at line end", tun_at(3839) == 3832, "%u", tun_at(3839));
+		CHECK("tun_copy third", tun_copy_ok(3840, 1280, 3840), "3840 -> 1280 refused");
+		CHECK("tun_copy quarter", !tun_copy_ok(4096, 1024, 3072) && !tun_copy_ok(3840, 960, 2880), "a quarter taken");
+		CHECK("tun_copy shape", !tun_copy_ok(3840, 1280, 3832) && !tun_copy_ok(3840, 1280, 3844) &&
+		      !tun_copy_ok(3, 1, 8) && !tun_copy_ok(0, 0, 0), "a short, unaligned or odd copy taken");
 	}
 
 	{

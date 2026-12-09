@@ -17,8 +17,9 @@
  * drops it (counted in hold_state).
  *
  *   /sys/module/tonemap/parameters/lookahead   frames held (0-56)
- * More frames queued than that (the depth was lowered, or the input ran a
- * little faster than the output) go back to vdin unshown, oldest first:
+ * More frames queued than that and its usual two beyond (the depth was
+ * lowered, or the input ran a little faster than the output) go back to
+ * vdin unshown, oldest first:
  * the delay is the depth asked for, not the most it has ever been. Until
  * 2026-12-09 a lowered depth left the queue as long as it was (measured: 8
  * held at depth 4, the status saying 4), so the picture stayed late and
@@ -96,17 +97,22 @@ static void state_locked(void)
 }
 
 /* The frames beyond the depth, oldest first, out of the queue and into
- * `back` (HOLD_MAX long): the next one handed out is then `depth` frames
- * behind the newest. One more than the depth is the queue's normal state
- * between a capture and the next vsync. Called with hold_lock held; the
- * caller gives them to vdin (trim_put) after unlocking. */
+ * `back` (HOLD_MAX long). The queue's own steady state is kept: left to
+ * itself it runs at depth + 1 after a frame is handed out, depth + 2 before
+ * (measured on the box at 24 and 60 Hz), and that one frame is the time the
+ * engine has to deliver a frame's curve before it is shown. Trimmed to
+ * depth + 1 before the hand-out it ran one shorter and every frame got the
+ * fallback curve (curves_exact stood still, 2026-12-09). Called with
+ * hold_lock held; the caller gives the frames to vdin (trim_put) after
+ * unlocking. */
+#define HOLD_SLACK 2
 static unsigned int trim_locked(struct vframe_s **back)
 {
 	unsigned int n = 0, d = depth();
 
 	if (stopping)
 		return 0;
-	while (q_count > d + 1) {
+	while (q_count > d + HOLD_SLACK) {
 		back[n++] = q[q_head];
 		q_head = (q_head + 1) % HOLD_MAX;
 		q_count--;

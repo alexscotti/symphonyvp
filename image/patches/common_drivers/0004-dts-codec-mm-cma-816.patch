@@ -11,6 +11,11 @@ piece, for this pool and the others placed there (40 MB). 960 MB does not
 fit anywhere, and the box did not boot with it (2026-12-04). 496 MB booted
 (2026-12-09).
 
+Tested 2026-12-09 on the Cube with kernel patch 0014: it boots, the pool is
+at 0x43c00000-0x78bfffff, CmaTotal 944 MB, "vdin0 cma alloc 30 buffers ok"
+with a 1080p input. Not yet seen: a 2160p input's buffer count, and 24
+frames held while a film plays.
+
 --- b/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-09 18:38:30
 +++ c/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-09 19:51:39
 @@ -30,6 +30,12 @@

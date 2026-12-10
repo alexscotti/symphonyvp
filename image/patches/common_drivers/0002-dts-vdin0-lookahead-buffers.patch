@@ -1,12 +1,13 @@
 SymphonyVP: vdin0 buffers for the look-ahead hold
 
 The look-ahead hold (tonemap.ko, vfm "vdin0 vptm amvideo") keeps captured
-frames in vdin0's own buffers until they are shown. 16 buffers: kernel patch
+frames in vdin0's own buffers until they are shown. 18 buffers: kernel patch
 0005 raises vdin's most to 20 (a frame_buff_num above it is ignored: 14 and
 28 gave 5 on the stock 12) and sizes a 4K 422 buffer as written, ~24 MB;
-390 MB inside codec_mm_cma's 432 MB (vdin0's flag_cma 0x101 shares it).
-Growing the pool to 960 MB in the Cube's dts stopped the box booting
-(2026-12-04). With 12 buffers, 6 frames held played smoothly, 8 did not.
+440 MB inside codec_mm_cma, which patch 0004 grows to 496 MB for them
+(vdin0's flag_cma 0x101 shares it). With 12 buffers, 6 frames held played
+smoothly, 8 did not; with 15, 10 did and 12 did not. It was 16 buffers in
+390 MB of the stock 432 MB pool until 2026-12-09.
 
 --- a/arch/arm64/boot/dts/amlogic/t7_a311d2_an400_drm_hdmitx_only_debian.dts	2026-12-04 17:44:07
 +++ b/arch/arm64/boot/dts/amlogic/t7_a311d2_an400_drm_hdmitx_only_debian.dts	2026-12-04 17:44:07
@@ -16,11 +17,11 @@ Growing the pool to 960 MB in the Cube's dts stopped the box booting
  	 */
 -	cma_size = <280>;
 -	frame_buff_num = <10>;
-+	/* SymphonyVP: 16 buffers (kernel patch 0005 allows 20, sized 24 MB
-+	 * at 4K 422), so the look-ahead hold (tonemap.ko) can keep ~10 frames.
++	/* SymphonyVP: 18 buffers (kernel patch 0005 allows 20, sized 24 MB
++	 * at 4K 422), so the look-ahead hold (tonemap.ko) can keep 12 frames.
 +	 */
-+	cma_size = <390>;
-+	frame_buff_num = <16>;
++	cma_size = <440>;
++	frame_buff_num = <18>;
  };
  
  &vdin1 {

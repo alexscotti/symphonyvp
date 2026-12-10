@@ -138,7 +138,7 @@ during a Compare too), `setting` and `compare_s`. Also in PROCESSING: `lookahead
 it arrives, measured when it arrives, and given a curve made knowing the
 frames that follow (it rises before a highlight is shown, holds through it,
 and changes on the exact frame of a scene cut). The box holds the whole
-frames nearest that time at the input's frame rate (at most 10; 150 ms is 4
+frames nearest that time at the input's frame rate (at most 12; 150 ms is 4
 frames at 24 Hz, 9 at 60 Hz), so the delay is about the same at every rate
 and one AVR lip sync setting fits. `GET /api/status` reports `lookahead`
 (`frames` held now, `ms`: the picture's extra delay at this rate, for the
@@ -161,7 +161,7 @@ and the offset), and from the audio service `state` (`running`, `starting`,
 and `restarts`.
 
 `lookahead_unit` chooses how it is set: `time` (the default: `lookahead_ms`)
-or `frames` (`lookahead`: 0, 2, 4, 6, 8 or 10 frames whatever the rate, so the
+or `frames` (`lookahead`: 0, 2, 4, 6, 8, 10 or 12 frames whatever the rate, so the
 delay depends on the frame rate: fixed for films that are all 24 fps, or for
 a controller that sets the AVR's delay for each film from `lookahead.ms`). `osd_timeout` (5, 10, 20 or 30
 s): the on-screen menu closes after this long with no key.

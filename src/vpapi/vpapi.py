@@ -44,7 +44,7 @@ API_VERSION = 1
 SCHEMA_VERSION = 1
 # Look-ahead: the box holds at most LOOKAHEAD_MAX_FRAMES (vdin0's buffers, kernel
 # patch 0005), so a time is at most what that holds at 60 Hz.
-LOOKAHEAD_MAX_FRAMES = 10
+LOOKAHEAD_MAX_FRAMES = 12
 # The held frames stay in vdin0's buffers, which also needs this many for its
 # writer and the video layer (measured 2026-12-05: 15 buffers hold 10 frames
 # smoothly and not 12; with too few vdin drops frames). The buffers it gets
@@ -224,8 +224,8 @@ PROCESSOR_SCHEMA = [
     {'key': 'lookahead_unit', 'group': 'PROCESSING', 'label': 'Look-ahead In', 'type': 'choice',
      'choices': [['time', 'Time'], ['frames', 'Frames']], 'default': 'time',
      'help': 'Time: the same delay at every frame rate, so one lip sync setting on the AVR fits '
-             'every film (at most 150 ms). Frames: up to 10 frames at every rate, so the delay '
-             'depends on the frame rate (10 frames: 417 ms at 24 fps, 167 ms at 60 fps): fixed '
+             'every film (at most 150 ms). Frames: up to 12 frames at every rate, so the delay '
+             'depends on the frame rate (12 frames: 500 ms at 24 fps, 200 ms at 60 fps): fixed '
              'for films that are all 24 fps, or for a controller that sets the AVR for each film.'},
     {'key': 'lookahead_ms', 'group': 'PROCESSING', 'label': 'Look-ahead', 'type': 'choice',
      'unit': 'ms', 'choices': [[n, f'{n} ms' if n else 'Off'] for n in LOOKAHEAD_MS],
@@ -234,7 +234,7 @@ PROCESSOR_SCHEMA = [
              'the curve for it is made knowing the frames that follow. The picture is delayed by '
              "this, at every frame rate: set your AVR's audio delay (lip sync) to the same."},
     {'key': 'lookahead', 'group': 'PROCESSING', 'label': 'Look-ahead', 'type': 'choice',
-     'unit': 'frames', 'choices': [[n, f'{n} frames' if n else 'Off'] for n in (0, 2, 4, 6, 8, 10)],
+     'unit': 'frames', 'choices': [[n, f'{n} frames' if n else 'Off'] for n in (0, 2, 4, 6, 8, 10, 12)],
      'default': 0, 'when': {'lookahead_unit': 'frames'},
      'help': 'Frames held between the input and the output, so the curve for each frame is made '
              'knowing the frames that follow. Delays the picture by that many frames, a time that '

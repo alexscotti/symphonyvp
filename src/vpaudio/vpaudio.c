@@ -12,9 +12,11 @@
  *   enabled=1        0: nothing is carried
  *   delay_ms=125     the delay to hold (VA_DELAY_MIN_MS at least)
  *
- * How: the receiver's audio is ALSA capture device "EXTN" (device tree patch
- * 0003; "Audio In Source" = FRHDMIRX), read as 32-bit samples at the rate
- * and channel count the receiver reports ("HDMIIN audio ..." controls). The
+ * How: the receiver's audio is read from an ALSA capture device (device tree
+ * patch 0003): "EXTN" for two channels ("Audio In Source" = FRHDMIRX, the
+ * receiver's SPDIF output), TDM-B's input for more and for high bit rate
+ * bitstreams (TDMIN_B, the receiver's I2S output), as 32-bit samples at the
+ * rate the receiver reports ("HDMIIN audio ..." controls). The
  * samples go through a ring to a playback device that feeds the HDMI
  * transmitter: "SPDIF" for two channels (stereo PCM, Dolby Digital, DTS,
  * Dolby Digital Plus), "TDM-C" for eight (multichannel PCM, Dolby TrueHD,
@@ -45,6 +47,9 @@
 
 #define CARD "hw:0"
 #define IN_SOURCE_FRHDMIRX 8	/* "Audio In Source" */
+#define IN_SOURCE_TDMIN_B 1
+#define RX_OUT_SPDIF 0		/* "HDMIIN Audio output mode": how the receiver hands its audio on */
+#define RX_OUT_I2S 1
 #define TX_SOURCE_SPDIF 0	/* "HDMITX Audio Source Select" */
 #define TX_SOURCE_TDM_C 4
 #define PACKET_HBR 4		/* "HDMIIN Audio Packet" */
@@ -383,8 +388,18 @@ static void session(const struct input *in, struct conf *conf)
 	long target = va_delay_frames(in->rate, conf->delay_ms), n_sum = 0;
 	int32_t *buf;
 
-	ctl_set("Audio In Source", IN_SOURCE_FRHDMIRX);
-	cap = open_pcm("EXTN", SND_PCM_STREAM_CAPTURE, in->rate, channels, &period);
+	/* Two channels come as SPDIF into "EXTN"; more, and the high bit rate
+	 * bitstreams, as I2S into TDM-B's input (its source is the receiver:
+	 * the device tree's tdmin-src-name). */
+	if (rt.tdm) {
+		ctl_set("HDMIIN Audio output mode", RX_OUT_I2S);
+		ctl_set("Audio In Source", IN_SOURCE_TDMIN_B);
+		cap = open_pcm("TDM-B", SND_PCM_STREAM_CAPTURE, in->rate, channels, &period);
+	} else {
+		ctl_set("HDMIIN Audio output mode", RX_OUT_SPDIF);
+		ctl_set("Audio In Source", IN_SOURCE_FRHDMIRX);
+		cap = open_pcm("EXTN", SND_PCM_STREAM_CAPTURE, in->rate, channels, &period);
+	}
 	if (!cap) {
 		sleep(1);
 		return;
@@ -473,11 +488,13 @@ static void session(const struct input *in, struct conf *conf)
 
 				if (!conf->enabled)
 					break;
-				if (t != target) {
+				/* a few ms (the picture's delay follows the frame rate as
+				 * read, which wavers: 292, 293 ms) is taken up by the clock */
+				if (labs(t - target) * 1000 / in->rate >= VA_RETARGET_MS) {
 					say("delay %d ms", conf->delay_ms);
-					target = t;
 					restart = started;
 				}
+				target = t;
 			}
 		}
 		/* every VA_SERVO_STEP_S: hold the delay */

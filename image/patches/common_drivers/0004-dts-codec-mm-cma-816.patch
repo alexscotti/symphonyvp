@@ -16,8 +16,8 @@ at 0x43c00000-0x78bfffff, CmaTotal 944 MB, "vdin0 cma alloc 30 buffers ok"
 with a 1080p input. Not yet seen: a 2160p input's buffer count, and 24
 frames held while a film plays.
 
---- b/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-09 18:38:30
-+++ c/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-09 19:51:39
+--- b/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-10 16:45:59
++++ c/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-10 16:45:59
 @@ -30,6 +30,12 @@
  		linux,codec_mm_cma {
  			/delete-property/ clear-map;

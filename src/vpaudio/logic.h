@@ -198,6 +198,7 @@ static inline void va_ring_drop(struct va_ring *r, size_t n)
 #define VA_SERVO_STEP_S 2.0	/* the delay is averaged this long for a step */
 #define VA_SERVO_MAX_PPM 500.0
 #define VA_RESYNC_MS 40.0
+#define VA_RETARGET_MS 10	/* a wanted delay that moves by less is followed without starting again */
 
 struct va_servo {
 	double integ;	/* ms seconds */

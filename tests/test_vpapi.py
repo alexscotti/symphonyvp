@@ -276,6 +276,45 @@ class StoreTest(unittest.TestCase):
         s.change(lambda d: d['processor'].update(osd_timeout=20))
         self.assertEqual(os.stat(path).st_ino, ino, 'not rewritten when nothing in it changed')
 
+    def test_no_lookahead_for_an_sdr_input_or_bypass(self):
+        tm = os.path.join(self.tmp.name, 'tonemap')
+        os.makedirs(tm)
+        hold = os.path.join(tm, 'lookahead')
+        with open(hold, 'w') as f:
+            f.write('0\n')
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
+        s.change(lambda d: d['processor'].update(lookahead_unit='frames', lookahead=24))
+        s.follow_rate(24)
+        held = lambda: (open(hold).read().strip(), engine(self.run)['lookahead'])
+
+        def audio():
+            with open(os.path.join(self.run, 'audio.conf')) as f:
+                return int(dict(l.strip().split('=', 1) for l in f)['delay_ms'])
+        self.assertEqual((held(), audio()), (('24', '24'), 1125), 'the input not known yet: as set')
+        s.follow_eotf('SDR')
+        self.assertEqual(held(), ('24', '24'), 'one reading is not enough')
+        s.follow_eotf('SDR')
+        self.assertEqual((held(), audio()), (('0', '0'), 125), 'SDR: nothing held, the sound follows')
+        self.assertEqual(s.lookahead_frames(24), 0, 'what the status reports')
+        s.follow_eotf(None)
+        self.assertEqual(held(), ('0', '0'), 'no signal: the last one kept')
+        s.follow_eotf('PQ')
+        s.follow_eotf('SDR')
+        s.follow_eotf('PQ')
+        self.assertEqual(held(), ('0', '0'), 'not two in a row')
+        s.follow_eotf('PQ')
+        self.assertEqual((held(), audio()), (('24', '24'), 1125), 'HDR again: as set')
+        s.follow_eotf('HLG')
+        s.follow_eotf('HLG')
+        self.assertEqual(held(), ('24', '24'), 'HLG is tone mapped too')
+        s.change(lambda d: d['processor'].update(processing='bypass'))
+        self.assertEqual((held(), audio()), (('0', '0'), 125), 'Bypass: nothing held')
+        s.change(lambda d: d['processor'].update(processing='on'))
+        self.assertEqual(held(), ('24', '24'))
+        s.compare({'seconds': 30})
+        self.assertEqual(held(), ('24', '24'), 'a Compare keeps the delay')
+        self.assertEqual(s.data['processor']['lookahead'], 24, 'the setting is unchanged')
+
     def test_low_latency_holds_nothing_for_a_while(self):
         tm = os.path.join(self.tmp.name, 'tonemap')
         os.makedirs(tm)

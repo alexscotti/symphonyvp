@@ -145,7 +145,9 @@ and one AVR lip sync setting fits. `GET /api/status` reports `lookahead`
 AVR's lip sync) and `engine.lookahead_active`. The frames are never more than
 the capture's buffers for the input carry (their count less 5): a 2160p
 YUV422 input, kept at 12 bits, gets fewer, bigger buffers, and a longer
-setting is held to what fits, in `time` and in `frames`.
+setting is held to what fits, in `time` and in `frames`. No frames are held
+for an SDR input or with `processing` `bypass` (nothing is tone mapped):
+`lookahead` then reports 0.
 
 AUDIO: `audio`, `on` (the default: the input's sound goes out on HDMI OUT,
 held back as long as the picture) or `off` (the output carries no sound), and

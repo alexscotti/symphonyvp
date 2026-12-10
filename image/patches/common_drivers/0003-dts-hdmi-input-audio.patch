@@ -12,8 +12,8 @@ LPCM), and with "Audio In Source" = FRHDMIRX arecord on hw:0,4 reads the
 source's samples.
 
 --- a/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-09 18:38:29
-+++ b/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-09 18:38:30
-@@ -557,4 +557,34 @@
++++ b/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-10 16:45:59
+@@ -557,4 +557,53 @@
  
  &vdin1 {
  	status = "okay";
@@ -22,7 +22,8 @@ source's samples.
 +/* SymphonyVP: the HDMI input's audio. coreelec_common.dtsi deletes the
 + * capture device ("extn", the HDMI receiver's audio into the audio bus) for
 + * every box; the Cube's own Fire OS device tree has it (same interrupt),
-+ * with a sound card link of its own ("alsaPORT-tv").
++ * with a sound card link of its own ("alsaPORT-tv"). It carries two
++ * channels (the receiver's SPDIF output).
 + */
 +&audiobus {
 +	extn: extn {
@@ -32,10 +33,28 @@ source's samples.
 +		interrupt-names = "irq_frhdmirx";
 +		status = "okay";
 +	};
-+};
++
++	/* More than two channels and the high bit rate bitstreams come
++	 * from the receiver as I2S, into TDM-B's input (as in Fire OS's
++	 * device tree; coreelec_t7_common.dtsi deletes the property).
++	 */
++	tdm@1 {
++		tdmin-src-name = "hdmirx";
++	};
+ };
 +
 +/ {
 +	auge_sound {
++		/* TDM-B with the plain codec: the analog one CoreELEC links
++		 * it to (the Cube has no analog output) stops at 96 kHz, and
++		 * the high bit rate bitstreams arrive at 192.
++		 */
++		aml-audio-card,dai-link@1 {
++			codec {
++				sound-dai = <&dummy_codec>;
++			};
++		};
++
 +		aml-audio-card,dai-link@4 {
 +			mclk-fs = <256>;
 +			cpu {
@@ -47,4 +66,4 @@ source's samples.
 +			};
 +		};
 +	};
- };
++};

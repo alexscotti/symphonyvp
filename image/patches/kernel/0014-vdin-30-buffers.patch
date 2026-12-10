@@ -1,0 +1,72 @@
+SymphonyVP: vdin0 up to 30 buffers (a 24 frame look-ahead)
+
+The look-ahead holds captured frames in vdin0's buffers, and vdin0 and the
+video layer need 5 more: 24 frames are 29 buffers. Patch 0005 stopped at 20,
+the canvas ids vdin0 and vdin1 have between them.
+
+- VDIN_CANVAS_MAX_CNT 30 (20); vdin0 also takes 10 of the video decoder's
+  canvas ids (0xb6-0xbf), registered for vdin in canvas_mgr.c: nothing
+  decodes video on the box. (On the T7 the canvas table is the driver's own,
+  hw_canvas_support 0.)
+- VFRAME_DISP_MAX_NUM 64 (25): each frame out of vdin keeps an index_disp
+  that wraps at this count, and more than 25 are out at once now.
+
+diff -ru a/common_drivers/drivers/media/common/canvas/canvas_mgr.c b/common_drivers/drivers/media/common/canvas/canvas_mgr.c
+--- a/common_drivers/drivers/media/common/canvas/canvas_mgr.c	2026-12-10 00:50:18.171853005 +0000
++++ b/common_drivers/drivers/media/common/canvas/canvas_mgr.c	2026-12-10 00:50:19.103853005 +0000
+@@ -526,7 +526,9 @@
+ 	} else {
+ 		canvas_pool_register_const_canvas(0, 0x1a, "amvdec");
+ 		canvas_pool_register_const_canvas(0x26, 0x39, "vdin");
+-		canvas_pool_register_const_canvas(0x78, 0xbf, "amvdec");
++		/* SymphonyVP: the last 10 of the decoder's are vdin0's */
++		canvas_pool_register_const_canvas(0x78, 0xb5, "amvdec");
++		canvas_pool_register_const_canvas(0xb6, 0xbf, "vdin");
+ 		canvas_pool_register_const_canvas(0x58, 0x6f, "display");
+ 		canvas_pool_register_const_canvas(0x40, 0x48, "osd");
+ 	}
+diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_canvas.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_canvas.c
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_canvas.c	2026-12-10 00:50:18.171853005 +0000
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_canvas.c	2026-12-10 00:50:19.103853005 +0000
+@@ -67,11 +67,16 @@
+ #endif
+ 
+ const unsigned int vdin_canvas_ids[VDIN_MAX_DEVS][VDIN_CANVAS_MAX_CNT] = {
+-	{	/* SymphonyVP: and vdin1's 8 (vdin1 is not used on the box) */
++	{	/* SymphonyVP: and vdin1's 8 (vdin1 is not used on the box),
++		 * and 10 of the video decoder's (canvas_mgr.c: nothing
++		 * decodes on the box)
++		 */
+ 		0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b,
+ 		0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31,
+ 		0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
+-		0x38, 0x39
++		0x38, 0x39,
++		0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xbb,
++		0xbc, 0xbd, 0xbe, 0xbf
+ 	},
+ 	{
+ 		0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
+diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_vf.h b/common_drivers/drivers/media/vin/tvin/vdin/vdin_vf.h
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_vf.h	2026-12-10 00:50:18.171853005 +0000
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_vf.h	2026-12-10 00:50:19.103853005 +0000
+@@ -42,12 +42,15 @@
+ #define VF_FLAG_FREEZED_FRAME		 0x00000002
+ #define VF_FLAG_ONE_BUFFER_MODE		 0x00000004
+ 
+-#define VFRAME_DISP_MAX_NUM	25
++/* SymphonyVP: 64 (25): more frames than 25 are out at once with a long
++ * look-ahead, and each keeps its own index_disp until it is shown.
++ */
++#define VFRAME_DISP_MAX_NUM	64
+ #define VDIN_CANVAS_MIN_CNT	3
+-/* SymphonyVP: 20 (12): vdin0 holds frames for the processor's look-ahead
+- * (vdin0 takes vdin1's 8 canvas ids, vdin_canvas.c).
++/* SymphonyVP: 30 (12): vdin0 holds frames for the processor's look-ahead
++ * (vdin0 takes vdin1's 8 canvas ids and 10 of the decoder's, vdin_canvas.c).
+  */
+-#define VDIN_CANVAS_MAX_CNT	20
++#define VDIN_CANVAS_MAX_CNT	30
+ #define VDIN_CANVAS_INTERLACED_MIN_CNT	8
+ /* total canvas num in chips */
+ #define VDIN_TOTAL_CANVAS_NUM	20

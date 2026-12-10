@@ -1,0 +1,28 @@
+SymphonyVP: codec_mm_cma 816 MB for vdin0's 30 buffers
+
+vdin0's buffers come out of codec_mm_cma (432 MB in coreelec_common.dtsi).
+30 of them (patch 0002: a 24 frame look-ahead) are up to 792 MB at 4K, so
+the Cube's pool is 816 MB.
+
+The pool must be one piece below 2 GB. The Cube's memory has a fixed 16 MB
+reservation at 0x40000000 (/proc/iomem, /sys/kernel/debug/memblock/reserved),
+and the early pools are placed downward from about 0x78c00000: 892 MB in one
+piece, for this pool and the others placed there (40 MB). 960 MB does not
+fit anywhere, and the box did not boot with it (2026-12-04). 496 MB booted
+(2026-12-09).
+
+--- b/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-09 18:38:30
++++ c/arch/arm64/boot/dts/amlogic/t7_pop1-g_amazon_3rd_gen_cube.dts	2026-12-09 19:51:39
+@@ -30,6 +30,12 @@
+ 		linux,codec_mm_cma {
+ 			/delete-property/ clear-map;
+ 			alloc-ranges = <0x00 0x00 0x00 0x80000000>;
++			/* SymphonyVP: 816 MB (432): vdin0's 30 buffers for a
++			 * 24 frame look-ahead come out of this pool. No more:
++			 * the reservation at 0x40000000 leaves 892 MB in one
++			 * piece above it for this pool and the others.
++			 */
++			size = <0x0 0x33000000>;
+ 		};
+ 
+ 		linux,isp_cma {

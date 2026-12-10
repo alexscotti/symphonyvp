@@ -172,6 +172,9 @@ the delay depends on the frame rate (24 frames is 400 ms at 60 fps). Films
 are almost all 24 fps, so for films alone it is one fixed delay; set the AVR
 for 24 fps, and the sound will be off for anything at another rate.
 
+The look-ahead is for pictures the box tone maps. An SDR picture, and any
+picture with Processing on Bypass, is shown without it, whatever the setting.
+
 The frames held stay in the box's memory, and a 2160p picture that arrives as
 YCbCr 4:2:2 takes more of it a frame (it is kept at 12 bits), so fewer of
 them fit. A Look-ahead longer than the box can hold for the picture it is

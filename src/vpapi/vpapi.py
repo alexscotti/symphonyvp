@@ -232,13 +232,15 @@ PROCESSOR_SCHEMA = [
      'default': 0, 'when': {'lookahead_unit': 'time'},
      'help': 'How far ahead the box looks: each frame is shown this long after it arrives, so '
              'the curve for it is made knowing the frames that follow. The picture is delayed by '
-             "this, at every frame rate: set your AVR's audio delay (lip sync) to the same."},
+             'this, at every frame rate. Not for an SDR picture or with Processing on Bypass: '
+             'nothing is tone mapped then, and no frames are held.'},
     {'key': 'lookahead', 'group': 'PROCESSING', 'label': 'Look-ahead', 'type': 'choice',
      'unit': 'frames', 'choices': [[n, f'{n} frames' if n else 'Off'] for n in (0, 2, 4, 6, 8, 10, 12, 16, 20, 24)],
      'default': 0, 'when': {'lookahead_unit': 'frames'},
      'help': 'Frames held between the input and the output, so the curve for each frame is made '
              'knowing the frames that follow. Delays the picture by that many frames, a time that '
-             'depends on the frame rate (the Dashboard shows it).'},
+             'depends on the frame rate (the Dashboard shows it). Not for an SDR picture or with '
+             'Processing on Bypass: nothing is tone mapped then, and no frames are held.'},
     {'key': 'osd_timeout', 'group': 'PROCESSING', 'label': 'Menu Timeout', 'type': 'choice',
      'unit': 's', 'choices': [[5, '5 s'], [10, '10 s'], [20, '20 s'], [30, '30 s']], 'default': 10,
      'help': "The on-screen menu (the Cube remote's Menu key) closes itself after this long "
@@ -535,6 +537,8 @@ class Store:
         self.rate = None                 # the input's frame rate, last seen (look-ahead in time)
         self.buffers = None              # vdin0's buffers for the input captured (follow_buffers)
         self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
+        self.sdr = False                 # the input is SDR: nothing to look ahead for (follow_eotf)
+        self.sdr_seen = 0                # readings in a row that differ from self.sdr
         self.lldv_served = None          # the target in the EDID the input presents (None: not known yet)
         self.data = self._load()
         if not os.path.exists(self.path):
@@ -758,6 +762,10 @@ class Store:
     def lookahead_frames(self, rate=None):
         if self.low_latency_left() > 0:
             return 0
+        # Nothing is tone mapped: an SDR input, or Processing set to Bypass
+        # (not a Compare, which comes back in seconds)
+        if self.sdr or self.data['processor'].get('processing') == 'bypass':
+            return 0
         return lookahead_frames_of(self.data['processor'], rate or self.rate, self.buffers)
 
     def low_latency_left(self):
@@ -824,6 +832,25 @@ class Store:
             return
         with self.lock:
             self.lldv = lldv
+            self.write_engine()
+
+    def follow_eotf(self, eotf):
+        """The input's transfer function now ('SDR', 'PQ', 'HLG'; None: no
+        signal, the last one kept). An SDR picture is not tone mapped, so no
+        frames are held for it: the look-ahead would only delay it. Taken
+        after two readings in a row (a source names its HDR a moment after
+        the picture starts)."""
+        if not eotf:
+            return
+        sdr = eotf == 'SDR'
+        if sdr == self.sdr:
+            self.sdr_seen = 0
+            return
+        self.sdr_seen += 1
+        if self.sdr_seen < 2:
+            return
+        with self.lock:
+            self.sdr, self.sdr_seen = sdr, 0
             self.write_engine()
 
     def follow_rate(self, rate):
@@ -2420,6 +2447,7 @@ def main():
                 srv.store.follow_rate(sig.get('rate'))   # look-ahead in time
                 srv.store.follow_buffers(read_text(os.path.join(a.run_dir, 'vdin_buffers')))
                 srv.store.follow_lldv(sig.get('lldv'))
+                srv.store.follow_eotf(sig.get('eotf'))
                 if n % 5 == 0:
                     with srv.store.lock:
                         srv.store.write_kernel(srv.store.active())

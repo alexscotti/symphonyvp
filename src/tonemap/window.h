@@ -109,6 +109,43 @@ static void bars_reset(void)
 	lb.probe = P_NONE;
 }
 
+/* Bars the picture names itself (a standard Dolby Vision picture's metadata,
+ * level 5: left right top bottom in frame pixels), taken at once instead of
+ * searched for: the search needs some 20 probes of 12 frames each. Taken only
+ * when they change, so what the checks below correct stands until the picture
+ * says otherwise; the checks go on as for bars the search found (picture
+ * inside a bar: searched again; black inside the edge: searched outward). Not
+ * taken, and the search left to it: before the frame is learned, with a crop
+ * (the search runs on the part shown), bars that are not the same on both
+ * sides (the search's own limit) or wider than it would find. */
+static u32 given[4];
+static bool given_have;
+
+static void bars_given(u32 l, u32 r, u32 t, u32 b)
+{
+	if (given_have && given[0] == l && given[1] == r && given[2] == t && given[3] == b)
+		return;
+	if (!lb.w)
+		return;			/* asked again once the frame is learned */
+	given_have = true;
+	given[0] = l; given[1] = r; given[2] = t; given[3] = b;
+	if (crop_t || crop_b || crop_l || crop_r || t != b || l != r || t >= lb.h / 3 || l >= lb.w / 4)
+		return;
+	lb.top = t;
+	lb.left = l;
+	lb.bottom_ok = t > 0;
+	lb.right_ok = l > 0;
+	lb.searching = P_NONE;
+	lb.probe = P_NONE;
+	lb.since = 0;
+}
+
+/* Nothing names the bars (another input): the next ones named are new. */
+static void bars_not_given(void)
+{
+	given_have = false;
+}
+
 /* The next probe, or P_NONE when nothing needs one this time. */
 static enum probe_kind next_probe(void)
 {
@@ -276,6 +313,7 @@ static bool measure_window_do(const int *hist, u32 pixels, u32 *cur, u32 *want, 
 		lb.fw = lb.w + crop_l + crop_r;
 		lb.fh = lb.h + crop_t + crop_b;
 		bars_reset();
+		given_have = false;	/* a frame learned again: the picture's own bars taken again */
 		*why = W_LEARNED;
 		return true;
 	}

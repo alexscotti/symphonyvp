@@ -384,6 +384,15 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 		if (n)
 			top = i;
 	}
+	{
+		u32 named[4];
+
+		/* a standard Dolby Vision picture names its own bars (window.h) */
+		if (dvmeta_bars_of(shown, named))
+			bars_given(named[0], named[1], named[2], named[3]);
+		else if (!dvmeta_active())
+			bars_not_given();
+	}
 	publish = !hist || measure_window(hist, total);
 	if (publish) {
 		struct vp_tm_frame *r = &queue[queue_wr % VP_TM_QUEUE];

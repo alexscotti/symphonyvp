@@ -35,6 +35,10 @@ void dvmeta_l1(u32 *three);
  * not known); is `vf` a frame dvmeta reads and measures? */
 void dvmeta_l1_of(u32 seq, u32 *three);
 bool dvmeta_takes(struct vframe_s *vf);
+/* dvmeta.c: the bars captured frame `seq` names (left right top bottom, frame
+ * pixels); false when it names none or is not known. */
+bool dvmeta_bars_of(u32 seq, u32 *four);
+bool dvmeta_active(void);	/* such an input is being read */
 /* capture.c: such a frame measured from the stored picture (dvmeta.c's thread). */
 void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
 		const s32 *a, const s32 *g, const u32 *l1);

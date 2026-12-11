@@ -116,6 +116,22 @@ int main(void)
 			CHECK("dvm_level5", k1 == 4 && v[0] == 0 && v[1] == 0 && v[2] == 280 && v[3] == 280, "%u: %u %u %u %u", k1, v[0], v[1], v[2], v[3]);
 			CHECK("dvm_level_absent", dvm_level(want, 136, 9, v, 4) == 0 && dvm_level(want, 70, 1, v, 3) == 0 &&
 			      dvm_level(want, 80, 1, v, 3) == 0, "a level made up");
+			{	/* the same in one pass, with the source's peak and the trims */
+				struct dvm_info d;
+				struct vp_tm_frame rec;
+				memset(&rec, 0xff, sizeof(rec));
+				dvm_info_of(want, 136, &d);
+				dvm_fill(&rec, &d);
+				CHECK("dvm_info", d.l1[1] == 3317 && d.has_bars && d.bars[2] == 280 && d.src_max == 3696 && d.trims == 1 &&
+				      d.trim[0][0] == 2081 && d.trim[0][1] == 1382 && d.trim[0][2] == 2069 && d.trim[0][3] == 1611 &&
+				      d.trim[0][4] == 2048 && d.trim[0][5] == 1935,
+				      "l1 max %u, bars %d, src %u, trims %u: %u %u %u %u", d.l1[1], d.has_bars, d.src_max, d.trims,
+				      d.trim[0][0], d.trim[0][1], d.trim[0][2], d.trim[0][3]);
+				CHECK("dvm_fill", rec.dv_max == 3317 && rec.dv_src_max == 3696 && rec.dv_trims == 1 && rec.dv_trim[0][1] == 1382 &&
+				      rec.dv_trim[1][0] == 0 && rec.dv_pad[0] == 0, "%u %u %u", rec.dv_max, rec.dv_src_max, rec.dv_trims);
+				dvm_info_of(want, 60, &d);
+				CHECK("dvm_info_short", d.trims == 0 && d.l1[1] == 0 && !d.has_bars && d.src_max == 0, "something read from 60 bytes");
+			}
 			/* cut short inside a later block: the blocks before it are still read */
 			CHECK("dvm_level_cut", dvm_level(want, 100, 1, v, 3) == 3 && dvm_level(want, 100, 5, v, 4) == 0, "read past the end");
 		}

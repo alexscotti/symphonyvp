@@ -30,18 +30,18 @@ void capture_exit(void);
 void dvmeta_frame(struct vframe_s *vf, u32 seq);
 void dvmeta_mark(struct vframe_s *vf);
 void dvmeta_reset(void);
-void dvmeta_l1(u32 *three);
-/* dvmeta.c: the figures of captured frame `seq` (the newest read when it is
- * not known); is `vf` a frame dvmeta reads and measures? */
-void dvmeta_l1_of(u32 seq, u32 *three);
+/* dvmeta.c: what captured frame `seq`'s metadata says, into a record (the
+ * newest read when it is not known); is `vf` a frame dvmeta reads and measures? */
+void dvmeta_fill(u32 seq, struct vp_tm_frame *r);
 bool dvmeta_takes(struct vframe_s *vf);
 /* dvmeta.c: the bars captured frame `seq` names (left right top bottom, frame
  * pixels); false when it names none or is not known. */
 bool dvmeta_bars_of(u32 seq, u32 *four);
 bool dvmeta_active(void);	/* such an input is being read */
 /* capture.c: such a frame measured from the stored picture (dvmeta.c's thread). */
+struct dvm_info;
 void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
-		const s32 *a, const s32 *g, const u32 *l1);
+		const s32 *a, const s32 *g, const struct dvm_info *d);
 int dvmeta_init(void);
 void dvmeta_exit(void);
 /* tonemap_main.c: a VP_TM_CAPTURED record for the daemon; the bars the

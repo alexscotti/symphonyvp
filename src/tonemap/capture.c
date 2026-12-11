@@ -226,7 +226,6 @@ static void measure(const struct pend *p)
 	r->seq = p->seq;
 	r->pixels = pixels;
 	tm_meta(&r->max_cll);
-	dvmeta_l1(&r->dv_min);
 	tm_queue_captured(r);
 	kfree(r);
 	n_done++;
@@ -245,9 +244,9 @@ static void measure(const struct pend *p)
  * pixels carry P, odd ones T), as many pixels as of the copy (capture_step 2:
  * every 8th line and every 8th pixel pair of a 3840x2160 frame), each to light
  * and its max(R,G,B) and luminance bins (dvmeta_math.h), with the frame's own
- * matrices `a` and `g`. `l1`: the picture's figures for its shot, sent along. */
+ * matrices `a` and `g`. `d`: what the frame's metadata says, sent along. */
 void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
-		const s32 *a, const s32 *g, const u32 *l1)
+		const s32 *a, const s32 *g, const struct dvm_info *d)
 {
 	struct vp_tm_frame *r;
 	u8 *base;
@@ -311,9 +310,7 @@ void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
 	r->seq = seq;
 	r->pixels = pixels;
 	tm_meta(&r->max_cll);
-	r->dv_min = l1[0];
-	r->dv_max = l1[1];
-	r->dv_avg = l1[2];
+	dvm_fill(r, d);
 	tm_queue_captured(r);
 	kfree(r);
 	n_done++;

@@ -220,4 +220,85 @@ static inline int relock_step(struct relock *r, int started, int stable, int clo
 	}
 	return 0;
 }
+/* A standard ("TV-led") Dolby Vision input: which kind does the receiver's
+ * hdmi_hdr_status name? Its packet flags read SDR for some 10 ms in every 400
+ * (measured on a low-latency input), so the caller reads it a few times and
+ * takes the highest answer. 0: not Dolby Vision, 1: low latency, 2: standard. */
+static inline int dv_kind(const char *status)
+{
+	if (!status || !strstr(status, "DolbyVision"))
+		return 0;
+	return strstr(status, "Lowlatency") ? 1 : 2;
+}
+
+/* The damaged-picture watchdog for such an input. Its picture carries
+ * metadata in every frame (tonemap.ko's dvmeta.c counts the frames with it
+ * whole, `ok`, and without, `bad`, from each capture start). A source that
+ * sends the picture through a conversion (measured 2026-12-10: an AM9 whose
+ * link was set up for 4:2:2 while it sent this format, about one start in
+ * three) gives none: the colours are wrong for as long as that connection
+ * lasts, and its next start may be right. So: DVFIX_WAIT_S into a capture
+ * with DVFIX_BAD frames and not one whole, the input is re-announced (the
+ * source starts its output again), DVFIX_TRIES times at most; then it is left
+ * and said. A whole frame, another kind of input, or no capture for
+ * DVFIX_FORGET_S starts the count again. */
+#define DVFIX_WAIT_S 2.0
+#define DVFIX_BAD 24
+#define DVFIX_TRIES 3
+#define DVFIX_FORGET_S 20.0
+
+struct dvfix {
+	double since;		/* this capture's start (0: not capturing such an input) */
+	double idle_since;	/* no capture since (0: capturing) */
+	int tries;		/* re-announces since the last whole frame */
+	int gave_up, good;	/* said so already */
+};
+
+#define DVFIX_NONE 0
+#define DVFIX_REANNOUNCE 1	/* re-announce the input now (try `tries`) */
+#define DVFIX_GAVE_UP 2		/* still damaged after DVFIX_TRIES: say so, once */
+#define DVFIX_GOOD 3		/* whole after a re-announce: say so, once */
+
+static inline int dvfix_step(struct dvfix *d, int started, int tvled, unsigned long ok, unsigned long bad, double t)
+{
+	if (!started) {
+		d->since = 0;
+		if (d->idle_since == 0)
+			d->idle_since = t;
+		else if (t - d->idle_since >= DVFIX_FORGET_S)
+			d->tries = d->gave_up = d->good = 0;	/* another source, or the same one much later */
+		return DVFIX_NONE;
+	}
+	d->idle_since = 0;
+	if (!tvled) {
+		d->since = 0;
+		d->tries = d->gave_up = d->good = 0;
+		return DVFIX_NONE;
+	}
+	if (d->since == 0)
+		d->since = t;
+	if (ok > 0) {
+		int was = d->tries;
+
+		d->tries = d->gave_up = 0;
+		if (was && !d->good) {
+			d->good = 1;
+			return DVFIX_GOOD;
+		}
+		return DVFIX_NONE;
+	}
+	if (t - d->since < DVFIX_WAIT_S || bad < DVFIX_BAD)
+		return DVFIX_NONE;
+	if (d->tries < DVFIX_TRIES) {
+		d->tries++;
+		d->good = 0;
+		d->since = t;		/* should the capture outlive the re-announce: wait again */
+		return DVFIX_REANNOUNCE;
+	}
+	if (!d->gave_up) {
+		d->gave_up = 1;
+		return DVFIX_GAVE_UP;
+	}
+	return DVFIX_NONE;
+}
 #endif

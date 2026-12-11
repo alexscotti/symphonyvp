@@ -32,7 +32,8 @@ class TonemapLogicTest(unittest.TestCase):
                             '-Wall', '-Werror', '-Wno-unused-function', '-Wno-unused-variable',
                             '-I', os.path.join(HERE, 'tonemap_host'), '-I', SRC,
                             os.path.join(HERE, src), '-o', exe, '-lm'], check=True)
-            r = subprocess.run([exe], capture_output=True, text=True, timeout=300)
+            r = subprocess.run([exe], capture_output=True, text=True, timeout=300,
+                               env=dict(os.environ, VP_TEST_DATA=os.path.join(HERE, 'data')))
             for line in r.stdout.splitlines():
                 word, _, rest = line.partition(' ')
                 name, _, why = rest.partition(': ')
@@ -61,6 +62,13 @@ class TonemapLogicTest(unittest.TestCase):
     def test_tunnel_copy(self):
         for n in ('tun_at word 0', 'tun_at word 1', 'tun_at line end',
                   'tun_copy third', 'tun_copy quarter', 'tun_copy shape'):
+            with self.subTest(n):
+                self.check(n)
+
+    def test_tvled_metadata(self):
+        for n in ('dvm_crc_check_value', 'dvm_lines', 'dvm_intact_packets', 'dvm_intact_payload',
+                  'dvm_damaged_copy', 'dvm_no_first', 'dvm_too_few', 'dvm_short', 'dvm_bad_shape',
+                  'dvm_averaged', 'dvm_black', 'dvm_ycc_wrong_order', 'dvm_ycc_payload', 'dvm_bad_order'):
             with self.subTest(n):
                 self.check(n)
 

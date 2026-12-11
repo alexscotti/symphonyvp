@@ -25,6 +25,12 @@ struct vp_tm_frame;
 void capture_frame(struct vframe_s *vf, u32 seq);
 int capture_init(void);
 void capture_exit(void);
+/* dvmeta.c: a standard Dolby Vision input's metadata, read from each captured
+ * frame (interrupt context: hands it to a thread); the counts start again. */
+void dvmeta_frame(struct vframe_s *vf, u32 seq);
+void dvmeta_reset(void);
+int dvmeta_init(void);
+void dvmeta_exit(void);
 /* tonemap_main.c: a VP_TM_CAPTURED record for the daemon; the bars the
  * display-side search found (frame pixels: top left bottom right, frame W H). */
 void tm_queue_captured(const struct vp_tm_frame *r);

@@ -148,11 +148,39 @@ static void route_to_video(void)
 	logf_("vpin: vfm %s", want + 4);
 }
 
+/* The same for a standard Dolby Vision input, whose frames vdin offers under
+ * another name ("dv_vdin", the kernel's path "dvhdmiin"): through the hold as
+ * well, so tonemap.ko sees them (their metadata: dvmeta.c). */
+static void route_dv_to_video(void)
+{
+	static char map[8192];
+	int hold = access("/sys/module/tonemap/parameters/dv_meta", F_OK) == 0;
+	const char *want = hold ? "add dvhdmiin dv_vdin vptm amvideo" : "add dvhdmiin dv_vdin amvideo";
+
+	if (read_file("/sys/class/vfm/map", map, sizeof(map)) == 0) {
+		char *p = strstr(map, "dvhdmiin {");
+		if (p) {
+			int has_hold = strstr(p, "vptm") && strstr(p, "vptm") < strchr(p, '}');
+			if (has_hold == hold)
+				return;
+			write_file("/sys/class/vfm/map", "rm dvhdmiin");
+		}
+	}
+	write_file("/sys/class/vfm/map", want);
+	logf_("vpin: vfm %s", want + 4);
+}
+
 /* ---- output mode matching ---- */
 #define DISP_CAP "/sys/class/amhdmitx/amhdmitx0/disp_cap"
 #define DISP_MODE "/sys/class/display/mode"         /* read only: see drm_set_mode */
 #define FRAC_POLICY "/sys/class/amhdmitx/amhdmitx0/frac_rate_policy"
 #define RX_INFO "/sys/class/hdmirx/hdmirx0/info"
+#define RX_HDR_STATUS "/sys/class/hdmirx/hdmirx0/hdmi_hdr_status"
+/* tonemap.ko's reader of a standard Dolby Vision input's metadata (dvmeta.c):
+ * on for such a capture; its counts "ok N bad M ..." */
+#define DV_META "/sys/module/tonemap/parameters/dv_meta"
+#define DV_META_STATE "/sys/module/tonemap/parameters/dv_meta_state"
+#define DV_PICTURE "/run/symphonyvp/dv_picture"	/* to vpapi: "ok" or "damaged" (logic.h, dvfix) */
 #define GEOMETRY "/run/symphonyvp/geometry"
 #define VIDEO_AXIS "/sys/class/video/axis"
 #define VIDEO_RES "/sys/class/video/device_resolution"    /* the output: WxH */
@@ -1038,6 +1066,8 @@ int main(int argc, char **argv)
 	signal(SIGINT, on_signal);
 
 	route_to_video();
+	route_dv_to_video();
+	unlink(DV_PICTURE);	/* an earlier run's word on an earlier picture */
 	/* The console off first: blanking fb0 turns the graphics layer off, so
 	 * it comes before this process claims the layer (below, the fixed mode
 	 * too, and at every output mode set). */
@@ -1090,6 +1120,9 @@ int main(int argc, char **argv)
 	struct relock rl = { 0 };
 	struct fp422 f422 = { 0 };
 	int cap_fp = 0, cap_422 = 0;	/* the input being captured: frame packed, 4:2:2 */
+	int cap_tvled = 0;		/* standard Dolby Vision, its metadata read (dvmeta.c) */
+	struct dvfix dvf = { 0 };
+	int dv_said = 0;		/* DV_PICTURE holds: 0 nothing, 1 ok, 2 damaged */
 	f422.flagged = access(FP422_FLAG, F_OK) == 0;	/* a restart mid-3D: cleared at the next 2D */
 	double next_clock_read = 0;
 	int clock_hz = 0;
@@ -1205,6 +1238,22 @@ int main(int argc, char **argv)
 			write_file("/sys/class/vdin/vdin0/attr", eye ? "color_depth 8" : "color_depth 0");
 			if (access(TUNNEL_422, W_OK) == 0)
 				write_file(TUNNEL_422, tunnel_422(cap_422, eye, interlaced, src_w, vact) ? "1" : "0");
+			cap_tvled = 0;
+			if (access(DV_META, W_OK) == 0) {
+				/* the kind of Dolby Vision, the most of three readings (logic.h) */
+				int kind = 0;
+				for (int k = 0; k < 3; k++) {
+					char hs[64] = "";
+					struct timespec t12 = { 0, 12 * 1000000L };
+					if (read_file(RX_HDR_STATUS, hs, sizeof(hs)) == 0 && dv_kind(hs) > kind)
+						kind = dv_kind(hs);
+					if (kind || k == 2)
+						break;
+					nanosleep(&t12, NULL);
+				}
+				cap_tvled = kind == 2 && !eye && !interlaced;
+				write_file(DV_META, cap_tvled ? "1" : "0");
+			}
 			if (eye)
 				logf_("vpin: 3D: frame packed input, %d lines an eye", eye);
 			int force = set_3d(eye, rate, match) | pending_force;
@@ -1270,6 +1319,43 @@ int main(int argc, char **argv)
 			unlink(FP422_FLAG);
 			logf_("vpin: 2D again: 4:2:2 back in the input's EDID");
 			break;
+		}
+		/* a standard Dolby Vision picture that arrives damaged (logic.h) */
+		{
+			unsigned long ok = 0, bad = 0;
+			static char st[128];
+
+			if (started && cap_tvled && read_file(DV_META_STATE, st, sizeof(st)) == 0)
+				sscanf(st, "ok %lu bad %lu", &ok, &bad);
+			switch (dvfix_step(&dvf, started, cap_tvled, ok, bad, now_s())) {
+			case DVFIX_REANNOUNCE:
+				logf_("vpin: Dolby Vision: %lu frames and none with its metadata whole (the source "
+				      "damages the picture); re-announcing the input (try %d of %d)",
+				      bad, dvf.tries, DVFIX_TRIES);
+				reannounce(port_num);
+				break;
+			case DVFIX_GAVE_UP:
+				logf_("vpin: Dolby Vision: the picture still arrives damaged after %d re-announces; left as it is",
+				      DVFIX_TRIES);
+				break;
+			case DVFIX_GOOD:
+				logf_("vpin: Dolby Vision: the picture arrives whole after the re-announce");
+				break;
+			}
+			int say = !(started && cap_tvled) ? 0 : ok > 0 ? 1 : dvf.gave_up ? 2 : 0;
+			if (say != dv_said) {
+				if (say) {
+					int sfd = open(DV_PICTURE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+					const char *w = say == 1 ? "ok\n" : "damaged\n";
+					if (sfd < 0 || write(sfd, w, strlen(w)) != (ssize_t)strlen(w))
+						logf_("vpin: %s: %s", DV_PICTURE, strerror(errno));
+					if (sfd >= 0)
+						close(sfd);
+				} else {
+					unlink(DV_PICTURE);
+				}
+				dv_said = say;
+			}
 		}
 		/* relock: a source drives the link but the receiver does not lock */
 		if (!started && now_s() >= next_clock_read) {	/* its clock once a second */

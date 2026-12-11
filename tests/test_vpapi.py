@@ -703,6 +703,20 @@ def test_input_depth_of_422_is_the_links_12_bits(monkeypatch):
     assert vpapi.input_signal()['depth'] == 8
 
 
+def test_dolby_vision_picture_in_the_status(monkeypatch):
+    """vpin's word on a standard Dolby Vision input's picture reaches the status
+    as it is; anything else in the file, or no file, adds nothing."""
+    info = 'Hactive: 3840\nVactive: 2160\nFrame Rate: 2397\nColor Space: 2-YUV444\nColor Depth: 8\nDolby Vision: 1\n'
+    monkeypatch.setattr(vpapi, 'LLDV_REREAD_S', 0)
+    for text, want in (('ok\n', 'ok'), ('damaged\n', 'damaged'), ('', None), (None, None), ('checking', None)):
+        monkeypatch.setattr(vpapi, 'read_text', lambda path, text=text: text if path == vpapi.DV_PICTURE else
+                            'DolbyVision-Std' if path == vpapi.RX_HDR_STATUS else
+                            info if path.endswith('hdmirx0/info') else None)
+        sig = vpapi.input_signal()
+        assert sig.get('dolby_vision_picture') == want, text
+        assert sig['dolby_vision'] and not sig['lldv']
+
+
 def test_input_lldv_survives_the_receivers_flag_gap(monkeypatch):
     """The receiver's status reads SDR for a moment about every ten frames of
     an LLDV input: one such reading must not make the input non-LLDV."""

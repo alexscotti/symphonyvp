@@ -158,6 +158,20 @@ int main(void)
 		      dv_kind("SDR") == 0 && dv_kind("HDR10-GAMMA_ST2084") == 0 && dv_kind("") == 0 && dv_kind(NULL) == 0,
 		      "%d %d %d", dv_kind("DolbyVision-Std"), dv_kind("DolbyVision-Lowlatency"), dv_kind("SDR"));
 	}
+	{	/* the picture's matrices from its metadata (the payload read on the Cube) */
+		static const unsigned char pay[50] = {
+			0x00, 0x00, 0x20, 0x02, 0x03, 0x1f, 0x06, 0x91, 0x20, 0x02, 0xfc, 0x5b, 0x04, 0x43,
+			0x20, 0x02, 0x01, 0x0b, 0xea, 0x57, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00,
+			0x08, 0x00, 0x00, 0x00, 0x42, 0xb8, 0xfe, 0xa4, 0xfe, 0xa4, 0xfe, 0xa4, 0x42, 0xb8,
+			0xfe, 0xa4, 0xfe, 0xa4, 0xfe, 0xa4, 0x42, 0xb8,
+		};
+		static const int want_in[9] = { 1024, 100, 210, 1024, -117, 136, 1024, 33, -693 };
+		static const int want_g[9] = { 6632, -4762, 178, -1473, 3846, -325, -6, -146, 2200 };
+		int in[9], g[9], r = dv_matrices(pay, sizeof(pay), in, g);
+		CHECK("dv_matrices", r == 0 && !memcmp(in, want_in, sizeof(in)) && !memcmp(g, want_g, sizeof(g)),
+		      "%d: in %d %d %d .. %d, gmut %d %d %d .. %d", r, in[0], in[1], in[2], in[8], g[0], g[1], g[2], g[8]);
+		CHECK("dv_matrices_short", dv_matrices(pay, 49, in, g) == -1 && dv_matrices(NULL, 50, in, g) == -1, "a short payload taken");
+	}
 	{	/* the damaged-picture watchdog; 5 steps a second, 24 frames a second */
 		struct dvfix d = { 0 };
 		int n = 0, r;

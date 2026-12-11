@@ -65,6 +65,7 @@
  *        [--output-mode NAME[/1.001]] [--relock-s N]
  */
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <errno.h>
 #include <stdint.h>
 #include <fcntl.h>
@@ -146,6 +147,70 @@ static void route_to_video(void)
 	}
 	write_file("/sys/class/vfm/map", want);
 	logf_("vpin: vfm %s", want + 4);
+}
+
+#define DV_META_PAYLOAD "/sys/module/tonemap/parameters/dv_meta_payload"
+/* the kernel's HDR block told the picture is I P T, and with which matrices
+ * (kernel patch 0015); vp_oe_seq bumped has the block programmed again (0004) */
+#define VP_IPT "/sys/module/aml_media/parameters/vp_ipt"
+#define VP_IPT_IN "/sys/module/aml_media/parameters/vp_ipt_in"
+#define VP_IPT_GMUT "/sys/module/aml_media/parameters/vp_ipt_gmut"
+#define VP_OE_SEQ "/sys/module/aml_media/parameters/vp_oe_seq"
+
+/* The HDR block's matrices for a standard Dolby Vision picture (on), or its
+ * own again. The matrices measured from a UHD Blu-ray until a picture's own
+ * are read (ipt_from_picture). */
+static int ipt_in[9] = { 1024, 100, 210, 1024, -117, 136, 1024, 33, -693 };
+static int ipt_gmut[9] = { 6632, -4762, 178, -1473, 3846, -325, -6, -146, 2200 };
+static int ipt_on = -1;		/* what the kernel was last told (-1: nothing yet) */
+
+static void ipt_apply(int on)
+{
+	char text[160], seq[32] = "";
+
+	if (access(VP_IPT, W_OK) != 0)
+		return;			/* a kernel without patch 0015 */
+	if (on) {
+		snprintf(text, sizeof(text), "%d,%d,%d,%d,%d,%d,%d,%d,%d", ipt_in[0], ipt_in[1], ipt_in[2],
+			 ipt_in[3], ipt_in[4], ipt_in[5], ipt_in[6], ipt_in[7], ipt_in[8]);
+		write_file(VP_IPT_IN, text);
+		snprintf(text, sizeof(text), "%d,%d,%d,%d,%d,%d,%d,%d,%d", ipt_gmut[0], ipt_gmut[1], ipt_gmut[2],
+			 ipt_gmut[3], ipt_gmut[4], ipt_gmut[5], ipt_gmut[6], ipt_gmut[7], ipt_gmut[8]);
+		write_file(VP_IPT_GMUT, text);
+	}
+	write_file(VP_IPT, on ? "1" : "0");
+	if (read_file(VP_OE_SEQ, seq, sizeof(seq)) == 0) {
+		snprintf(text, sizeof(text), "%u", (unsigned)strtoul(seq, NULL, 10) + 1);
+		write_file(VP_OE_SEQ, text);
+	}
+	ipt_on = on;
+}
+
+/* The picture's own matrices, from the metadata tonemap.ko read: applied when
+ * they are not the ones in use. */
+static void ipt_from_picture(void)
+{
+	static char hex[2 * 1024 + 2];
+	unsigned char pay[64];
+	int in[9], gmut[9], n = 0;
+
+	if (read_file(DV_META_PAYLOAD, hex, sizeof(hex)) != 0)
+		return;
+	while (n < (int)sizeof(pay) && isxdigit((unsigned char)hex[2 * n]) && isxdigit((unsigned char)hex[2 * n + 1])) {
+		char b[3] = { hex[2 * n], hex[2 * n + 1], 0 };
+		pay[n++] = (unsigned char)strtoul(b, NULL, 16);
+	}
+	if (dv_matrices(pay, n, in, gmut) != 0)
+		return;
+	if (!memcmp(in, ipt_in, sizeof(in)) && !memcmp(gmut, ipt_gmut, sizeof(gmut)))
+		return;
+	memcpy(ipt_in, in, sizeof(in));
+	memcpy(ipt_gmut, gmut, sizeof(gmut));
+	logf_("vpin: Dolby Vision: the picture's own matrices: I P T -> L M S %d %d %d / %d %d %d / %d %d %d (1024), "
+	      "L M S -> RGB %d %d %d / %d %d %d / %d %d %d (2048)",
+	      in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], in[8],
+	      gmut[0], gmut[1], gmut[2], gmut[3], gmut[4], gmut[5], gmut[6], gmut[7], gmut[8]);
+	ipt_apply(1);
 }
 
 /* The same for a standard Dolby Vision input, whose frames vdin offers under
@@ -1254,6 +1319,12 @@ int main(int argc, char **argv)
 				cap_tvled = kind == 2 && !eye && !interlaced;
 				write_file(DV_META, cap_tvled ? "1" : "0");
 			}
+			if (cap_tvled != ipt_on && (cap_tvled || ipt_on == 1)) {
+				ipt_apply(cap_tvled);
+				logf_("vpin: Dolby Vision: %s", cap_tvled ?
+				      "a standard (TV-led) input: its picture read as I P T" :
+				      "no longer a standard input: the HDR block's own matrices");
+			}
 			if (eye)
 				logf_("vpin: 3D: frame packed input, %d lines an eye", eye);
 			int force = set_3d(eye, rate, match) | pending_force;
@@ -1327,6 +1398,14 @@ int main(int argc, char **argv)
 
 			if (started && cap_tvled && read_file(DV_META_STATE, st, sizeof(st)) == 0)
 				sscanf(st, "ok %lu bad %lu", &ok, &bad);
+			if (ok > 0) {
+				static double next_matrices;
+
+				if (now_s() >= next_matrices) {		/* once a second */
+					next_matrices = now_s() + 1;
+					ipt_from_picture();
+				}
+			}
 			switch (dvfix_step(&dvf, started, cap_tvled, ok, bad, now_s())) {
 			case DVFIX_REANNOUNCE:
 				logf_("vpin: Dolby Vision: %lu frames and none with its metadata whole (the source "

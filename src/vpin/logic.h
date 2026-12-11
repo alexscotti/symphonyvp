@@ -231,6 +231,44 @@ static inline int dv_kind(const char *status)
 	return strstr(status, "Lowlatency") ? 1 : 2;
 }
 
+/* The two matrices in such a picture's metadata (`payload`, `n` bytes, as
+ * tonemap.ko's dvmeta.c leaves it: 2 bytes, then nine 16-bit numbers, most
+ * significant byte first, I P T -> L' M' S' with 8192 as one; 12 bytes; nine
+ * more, a matrix applied to L M S in light, 16384 as one), as the kernel's
+ * vp_ipt_in and vp_ipt_gmut (patch 0015) take them: the first with 1024 as
+ * one, and the second followed by L M S -> BT.2020 RGB (the matrix libplacebo
+ * uses for Dolby Vision), with 2048 as one. 0: done; -1: no such payload. */
+static inline int dv_matrices(const unsigned char *payload, int n, int in[9], int gmut[9])
+{
+	static const double l2r[9] = {
+		3.06441879, -2.16597676, 0.10155818,
+		-0.65612108, 1.78554118, -0.12943749,
+		0.01736321, -0.04725154, 1.03004253,
+	};
+	double b[9];
+	int i, r, c, k;
+
+	if (!payload || n < 50)
+		return -1;
+	for (i = 0; i < 9; i++) {
+		int a = (int16_t)((payload[2 + 2 * i] << 8) | payload[3 + 2 * i]);
+		int x = (int16_t)((payload[32 + 2 * i] << 8) | payload[33 + 2 * i]);
+
+		in[i] = (a * 1024 + (a >= 0 ? 4096 : -4096)) / 8192;
+		b[i] = x / 16384.0;
+	}
+	for (r = 0; r < 3; r++)
+		for (c = 0; c < 3; c++) {
+			double v = 0;
+
+			for (k = 0; k < 3; k++)
+				v += l2r[r * 3 + k] * b[k * 3 + c];
+			v *= 2048;
+			gmut[r * 3 + c] = (int)(v >= 0 ? v + 0.5 : v - 0.5);
+		}
+	return 0;
+}
+
 /* The damaged-picture watchdog for such an input. Its picture carries
  * metadata in every frame (tonemap.ko's dvmeta.c counts the frames with it
  * whole, `ok`, and without, `bad`, from each capture start). A source that

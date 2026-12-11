@@ -79,6 +79,7 @@ picture at once.
 | Smoothing | Over how many frames the measured peak is smoothed. |
 | Scene Cut | How readily a jump in brightness counts as a new scene. Off: no jump does; the peak is always smoothed, and with Look-ahead the whole film is one scene. |
 | Source Peak Limit | Off (the default), MaxCLL or Mastering peak: the measured peak is never taken above the film's own figure, as the source sends it (the Dashboard shows both). The figures are missing or wrong on many discs, so Off trusts the measurement alone. |
+| Dolby Vision Trims | Off (the default) or On, for a standard Dolby Vision input (see Input EDID). Such a film can carry the colourist's trims: a slope, an offset and a power for a display of a given peak, shot by shot. On applies them to the curve's output, whole for a display at the trim's own peak and less for a brighter one. They were made for Dolby's own mapping, not this one, so judge the result by eye. Their chroma weight and saturation gain are not applied. |
 | Look-ahead Scene Break | With Look-ahead: how strong a change of brightness must be for the frames after it to count as a new scene, which the curve neither prepares for nor carries over. 1.0 (the default): a full scene cut only. Lower: smaller changes break the scene too, so the curve follows them on their frame and stops easing across them. |
 
 The measured peak follows libplacebo's own peak detection; letterbox bars do
@@ -104,7 +105,7 @@ HDMI input shows it. **Setup > Input EDID** chooses that EDID:
 | Custom | An EDID file you upload (choose Custom, then **Upload EDID file**), exactly as it is. |
 
 Follow Display passes on everything the display says, including what the box
-cannot take in (above 4K60, HDMI 2.1 features, Dolby Vision), and an SDR
+cannot take in (above 4K60, HDMI 2.1 features), and an SDR
 display means the source sends SDR, which the box passes through. For HDR
 from the source to an SDR display or projector, use Built-in, or upload an
 EDID that offers HDR.
@@ -142,6 +143,21 @@ it and the Dashboard says so. The EDID tells the player the display shows all of
 player leaves the colours alone and Target Colour Space decides them. Switch
 Add LLDV off and the EDID is exactly as before.
 
+**Standard Dolby Vision.** With a Dolby Vision block in the EDID that is
+not low latency (Follow Display of a Dolby Vision display, or a custom EDID
+made in the editor below), a player can send its Dolby Vision picture
+unmapped, with the film's own metadata inside it. SymphonyVP reads that
+metadata on every frame and tone maps the picture itself: the peak is each
+shot's own figure from the metadata (steady through the shot, a new figure
+is a scene cut), the black bars are the ones the metadata names, and
+**Dolby Vision Trims** (Settings) can apply the colourist's trims. Look-ahead
+works as for HDR10. The metadata only arrives whole if the player sends the
+picture without converting it to 4:2:2 on the way; if no frame arrives whole
+the box makes the player start its output again, three times at most, and
+the status then says the picture is damaged (`dolby_vision_picture` in the
+[API](api.md)). A CoreELEC player needs its own Dolby Vision setting on
+TV-led for this.
+
 **Edit EDID** opens an editor. Load the display's EDID, the one the input
 presents, the built-in or custom one, or an EDID file; switch HDR10, HLG,
 BT.2020, HDR10+, Dolby Vision or 3D on and off (with the Dolby Vision
@@ -163,14 +179,16 @@ first frame.
 
 In Time, the picture is delayed by about that time at every frame rate (the
 box holds the frames that make that time: 150 ms is 4 frames at 24 fps and
-9 at 60 fps; the Dashboard shows the exact delay). Set your AVR's audio delay
-(lip sync) to the same once, or the sound will lead the picture. Use Off for
-games.
+9 at 60 fps; the Dashboard shows the exact delay). The sound the box sends
+on (see Audio) is held back by the same time. If your sound does not go
+through the box, set your AVR's audio delay (lip sync) to the same once, or
+the sound will lead the picture. Use Off for games.
 
 In Frames the box looks further ahead (24 frames is 1 s at 24 fps), but
 the delay depends on the frame rate (24 frames is 400 ms at 60 fps). Films
 are almost all 24 fps, so for films alone it is one fixed delay; set the AVR
-for 24 fps, and the sound will be off for anything at another rate.
+for 24 fps, and the sound will be off for anything at another rate (sound
+through the box follows the delay at every rate).
 
 The look-ahead is for pictures the box tone maps. An SDR picture, and any
 picture with Processing on Bypass, is shown without it, whatever the setting.
@@ -180,6 +198,18 @@ YCbCr 4:2:2 takes more of it a frame (it is kept at 12 bits), so fewer of
 them fit. A Look-ahead longer than the box can hold for the picture it is
 getting is shortened to what it can hold; the Dashboard shows the delay in
 use.
+
+## Audio
+
+**Setup > Audio**. **Audio** On (the default): the source's sound goes out
+on HDMI OUT with the picture, held back by as long as the box holds the
+picture, so the two arrive together and nothing downstream needs a lip sync
+setting. PCM up to eight channels and compressed sound (bitstreams, up to
+Dolby TrueHD) are passed on as they arrive. Off:
+the output carries no sound, for a setup where the sound takes another path.
+**Audio Offset** (-200 to 500 ms) is added to the sound's delay, for what
+happens after the box: a display slower than the sound system needs a
+positive figure, a quicker one a negative one.
 
 ## Light Modulation (projectors)
 
@@ -333,14 +363,12 @@ the same frames.
 
 ## What it does today, and does not
 
-- HDR10 input is tone mapped to SDR, and so is Dolby Vision from a player
-  that sends low latency Dolby Vision (Add LLDV, under Input EDID). HLG input and other
-  Dolby Vision are not handled by SymphonyVP's curve yet; SDR input passes
-  through.
+- HDR10 input is tone mapped, and so is Dolby Vision, low latency (Add LLDV)
+  or standard (both under Input EDID). HLG input is not handled by
+  SymphonyVP's curve yet; SDR input passes through.
 - The output follows the input's frame rate (23.976, 24, 25, 29.97, 30, 50,
   59.94 or 60) at the input's resolution, or the largest the display offers at
   that rate, so films are not converted to 60 Hz.
-- HDR10 output (tone mapped to the display's peak) is not built yet.
 
 ## Updates and reverting
 

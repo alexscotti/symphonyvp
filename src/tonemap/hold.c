@@ -82,6 +82,7 @@ static void pull_locked(void)
 		 * one plain picture, both eyes and the gap: the placement crops an
 		 * eye out of it, or frame packing out shows it 1:1. */
 		vf->type &= ~VIDTYPE_MVC;
+		dvmeta_mark(vf);
 		q[at] = vf;
 		qseq[at] = next_seq;
 		q_count++;

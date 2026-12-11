@@ -28,6 +28,7 @@ void capture_exit(void);
 /* dvmeta.c: a standard Dolby Vision input's metadata, read from each captured
  * frame (interrupt context: hands it to a thread); the counts start again. */
 void dvmeta_frame(struct vframe_s *vf, u32 seq);
+void dvmeta_mark(struct vframe_s *vf);
 void dvmeta_reset(void);
 int dvmeta_init(void);
 void dvmeta_exit(void);

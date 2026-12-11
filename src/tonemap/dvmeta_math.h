@@ -192,6 +192,64 @@ static inline u32 dvm_level(const u8 *p, u32 size, u32 level, u32 *v, u32 max)
 	return 0;
 }
 
+/* What the records sent to the daemon carry of a payload: the shot's figures
+ * (level 1), the bars (level 5), the source's peak (bytes 66-67) and the
+ * trims (every level 2 block, the first VP_TM_TRIMS: six numbers each). */
+struct dvm_info {
+	u32 l1[3];
+	u32 bars[4];
+	bool has_bars;
+	u32 src_max;
+	u32 trims;
+	u16 trim[VP_TM_TRIMS][6];
+};
+
+static inline void dvm_info_of(const u8 *p, u32 size, struct dvm_info *d)
+{
+	u32 o = 70, blocks, i, k;
+
+	memset(d, 0, sizeof(*d));
+	if (size < 71)
+		return;
+	d->src_max = ((u32)p[66] << 8) | p[67];
+	blocks = p[o++];
+	for (i = 0; i < blocks; i++) {
+		u32 len, level, v[6] = { 0, 0, 0, 0, 0, 0 };
+
+		if (o + 5 > size)
+			return;
+		len = ((u32)p[o] << 24) | ((u32)p[o + 1] << 16) | ((u32)p[o + 2] << 8) | p[o + 3];
+		if (len > size || o + 5 + len > size)
+			return;
+		level = p[o + 4];
+		for (k = 0; k < 6 && 2 * k + 1 < len; k++)
+			v[k] = ((u32)p[o + 5 + 2 * k] << 8) | p[o + 6 + 2 * k];
+		if (level == 1 && k >= 3) {
+			d->l1[0] = v[0]; d->l1[1] = v[1]; d->l1[2] = v[2];
+		} else if (level == 5 && k >= 4) {
+			d->bars[0] = v[0]; d->bars[1] = v[1]; d->bars[2] = v[2]; d->bars[3] = v[3];
+			d->has_bars = true;
+		} else if (level == 2 && k >= 6 && d->trims < VP_TM_TRIMS) {
+			for (k = 0; k < 6; k++)
+				d->trim[d->trims][k] = (u16)v[k];
+			d->trims++;
+		}
+		o += 5 + len;
+	}
+}
+
+/* ... into a record. */
+static inline void dvm_fill(struct vp_tm_frame *r, const struct dvm_info *d)
+{
+	r->dv_min = d->l1[0];
+	r->dv_max = d->l1[1];
+	r->dv_avg = d->l1[2];
+	r->dv_src_max = d->src_max;
+	r->dv_trims = d->trims;
+	memcpy(r->dv_trim, d->trim, sizeof(r->dv_trim));
+	r->dv_pad[0] = r->dv_pad[1] = 0;
+}
+
 /* ---- the picture itself, measured (the look-ahead) ---------------------------
  * A pixel's I, P and T (12 bits) to light, as the HDR block does it for the
  * shown frame: the payload's first matrix to L' M' S' (PQ), ST 2084 to light

@@ -161,6 +161,13 @@ PROFILE_SCHEMA = [
      'help': "The measured peak is never taken above the film's own figure: MaxCLL (its brightest "
              'pixel) or the peak of the display it was mastered on, as the source sends them. Off '
              'trusts the measurement alone: the figures are missing or wrong on many discs.'},
+    {'key': 'dv_trims', 'group': 'DYNAMICS', 'label': 'Dolby Vision Trims', 'type': 'choice',
+     'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off',
+     'help': "A Dolby Vision film sent display-led (not low latency) can carry the colourist's trims: "
+             'a slope, an offset and a power for a display of a given peak, shot by shot. On applies '
+             "them to the curve's output, whole for a display at the trim's own peak and less for a "
+             'brighter one. They were made for Dolby\'s own mapping, not this one, so judge the result '
+             'by eye. The trims\' chroma weight and saturation gain are not applied. Off: the curve alone.'},
     {'key': 'lookahead_cut', 'group': 'DYNAMICS', 'label': 'Look-ahead Scene Break', 'type': 'number',
      'min': 0.2, 'max': 1, 'step': 0.1, 'default': 1.0, 'when': {'mode': 'dynamic'},
      'help': 'With Look-ahead: how strong a change of brightness must be for the frames after it to '
@@ -648,6 +655,7 @@ class Store:
                  f"index_luma={HIGHLIGHT[p['highlight_colour']][0]}",
                  f"peak_mix={HIGHLIGHT[p['highlight_colour']][1]}",
                  f"peak_limit={PEAK_LIMIT[p['peak_limit']]}", f"la_cut={p['lookahead_cut']}",
+                 f"dv_trim={1 if p.get('dv_trims') == 'on' else 0}",
                  f"light_min={self.data['processor'].get('light_min', 0) / 100}",
                  f"light={1 if self.data['processor'].get('light_mode') == 'on' else 0}",
                  f"light_max_area={self.data['processor'].get('light_max_area', 1)}",

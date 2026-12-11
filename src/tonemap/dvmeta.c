@@ -46,6 +46,7 @@
 #include <linux/amlogic/media/vfm/vframe.h>
 #include <linux/amlogic/media/codec_mm/codec_mm.h>
 
+#include "tonemap_uapi.h"
 #include "hold.h"
 #include "dvmeta_math.h"
 
@@ -68,16 +69,15 @@ static struct dv_pend {
 static unsigned int p_head, p_count;
 #define DV_L1_RING 64
 static struct {
-	u32 seq, v[3];
-	u32 bars[4];			/* level 5: left right top bottom */
-	bool has_bars;
-} l1_of[DV_L1_RING];			/* each read frame's levels 1 and 5, by its capture count */
+	u32 seq;
+	struct dvm_info d;
+} l1_of[DV_L1_RING];			/* what each read frame's metadata says, by its capture count */
+static struct dvm_info newest;		/* the last good frame's */
 static DEFINE_SPINLOCK(m_lock);
 static DECLARE_WAIT_QUEUE_HEAD(m_wait);
 static struct task_struct *worker;
 static unsigned long n_ok, n_bad, n_run, n_other;	/* n_other: frames described another way */
 static u8 *pkts, *payload;
-static u32 l1[3];			/* the last good frame's level 1 (min, max, average); 0: none */
 static u32 m_pos = DVM_M_RGB;		/* where the last good frame had M (the thread's) */
 
 /* hold.c, interrupt context: a captured frame. */
@@ -148,7 +148,7 @@ void dvmeta_reset(void)
 	spin_lock_irqsave(&m_lock, flags);
 	p_head = p_count = 0;
 	memset(l1_of, 0, sizeof(l1_of));
-	l1[0] = l1[1] = l1[2] = 0;
+	memset(&newest, 0, sizeof(newest));
 	spin_unlock_irqrestore(&m_lock, flags);
 	scnprintf(dv_meta_state, sizeof(dv_meta_state), "idle");
 }
@@ -189,25 +189,19 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq)
 		bin2hex(dv_meta_payload, payload, r);
 		dv_meta_payload[2 * r] = 0;
 		{
-			u32 v[3] = { 0, 0, 0 }, v5[4] = { 0, 0, 0, 0 };
+			struct dvm_info d;
 			s32 ma[9], mg[9];
 			unsigned long flags;
-			bool has5 = dvm_level(payload, r, 5, v5, 4) == 4;
 
-			if (dvm_level(payload, r, 1, v, 3) != 3)
-				v[0] = v[1] = v[2] = 0;
+			dvm_info_of(payload, r, &d);
 			spin_lock_irqsave(&m_lock, flags);
-			l1[0] = v[0];
-			l1[1] = v[1];
-			l1[2] = v[2];
+			newest = d;
 			l1_of[seq % DV_L1_RING].seq = seq;
-			memcpy(l1_of[seq % DV_L1_RING].v, v, sizeof(v));
-			memcpy(l1_of[seq % DV_L1_RING].bars, v5, sizeof(v5));
-			l1_of[seq % DV_L1_RING].has_bars = has5;
+			l1_of[seq % DV_L1_RING].d = d;
 			spin_unlock_irqrestore(&m_lock, flags);
 			/* the look-ahead's measurement of this frame, with its own figures */
 			if (dvm_matrices(payload, r, ma, mg) == 0)
-				capture_dv(phys, stride, w, h, seq, ma, mg, v);
+				capture_dv(phys, stride, w, h, seq, ma, mg, &d);
 		}
 	} else {
 		n_bad++;
@@ -241,38 +235,26 @@ static int dvmeta_thread(void *arg)
 	return 0;
 }
 
-/* tonemap_main.c: the picture's own figures for the shot (level 1) into three
- * u32 (dv_min, dv_max, dv_avg of struct vp_tm_frame); 0 while there is no
- * such input or its metadata is not read whole. */
-void dvmeta_l1(u32 *three)
+/* tonemap_main.c: what captured frame `seq`'s metadata says, into a record
+ * (the frame being shown: with frames held, the newest read is a later one,
+ * of another shot near a cut); the newest when `seq` is not known (0, or read
+ * too long ago); nothing while there is no such input or its metadata is not
+ * read whole. */
+void dvmeta_fill(u32 seq, struct vp_tm_frame *r)
 {
 	bool on = READ_ONCE(dv_meta) && !n_run;
+	struct dvm_info d;
 	unsigned long flags;
-	int i;
 
 	spin_lock_irqsave(&m_lock, flags);
-	for (i = 0; i < 3; i++)
-		three[i] = on ? l1[i] : 0;
-	spin_unlock_irqrestore(&m_lock, flags);
-}
-
-/* The same for captured frame `seq` (the frame being shown: with frames held,
- * the newest read is a later one, of another shot near a cut); the newest
- * when `seq` is not known (0, or read too long ago). */
-void dvmeta_l1_of(u32 seq, u32 *three)
-{
-	bool on = READ_ONCE(dv_meta) && !n_run;
-	unsigned long flags;
-	int i;
-
-	spin_lock_irqsave(&m_lock, flags);
-	if (on && seq && l1_of[seq % DV_L1_RING].seq == seq)
-		for (i = 0; i < 3; i++)
-			three[i] = l1_of[seq % DV_L1_RING].v[i];
+	if (!on)
+		memset(&d, 0, sizeof(d));
+	else if (seq && l1_of[seq % DV_L1_RING].seq == seq)
+		d = l1_of[seq % DV_L1_RING].d;
 	else
-		for (i = 0; i < 3; i++)
-			three[i] = on ? l1[i] : 0;
+		d = newest;
 	spin_unlock_irqrestore(&m_lock, flags);
+	dvm_fill(r, &d);
 }
 
 bool dvmeta_active(void)
@@ -289,8 +271,8 @@ bool dvmeta_bars_of(u32 seq, u32 *four)
 	if (!READ_ONCE(dv_meta) || !seq)
 		return false;
 	spin_lock_irqsave(&m_lock, flags);
-	if (l1_of[seq % DV_L1_RING].seq == seq && l1_of[seq % DV_L1_RING].has_bars) {
-		memcpy(four, l1_of[seq % DV_L1_RING].bars, 4 * sizeof(u32));
+	if (l1_of[seq % DV_L1_RING].seq == seq && l1_of[seq % DV_L1_RING].d.has_bars) {
+		memcpy(four, l1_of[seq % DV_L1_RING].d.bars, 4 * sizeof(u32));
 		have = true;
 	}
 	spin_unlock_irqrestore(&m_lock, flags);

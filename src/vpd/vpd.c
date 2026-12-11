@@ -56,6 +56,8 @@
  * --dv-peak 1 (the default): a standard Dolby Vision picture's own figure for
  * its shot (the frame record's dv_max) is the peak, steady through the shot and
  * changed at once with it; 0: the measured peak, as for every other input.
+ * --dv-trim 1: such a picture's trims (its metadata's level 2) are applied to
+ * the curve's output (frame_trim); 0 (the default): not.
  * --la-cut: the look-ahead starts a new scene from this much of a
  * scene-change blend (1: full cuts only).
  * --lldv-target: the input is Dolby Vision low latency, mapped by the player
@@ -306,6 +308,8 @@ struct opts {
 	double la_cut;		/* look-ahead: a new scene from this much of a scene-change blend (1: full cuts only) */
 	double peak_limit;	/* the measured peak is at most: 0 itself, 1 MaxCLL, 2 the mastering peak */
 	double dv_peak;		/* a standard Dolby Vision picture: 1 its own shot peak is the peak, 0 the measured one */
+	double dv_trim;		/* ... 1: its trims (level 2) are applied to the curve; 0 (default): not */
+	double trim_s, trim_o, trim_p;	/* the frame's trim, set per frame (not settings): slope, offset, power; 1 0 1: none */
 	double index_luma;	/* 1: the gain is indexed by luminance (tonemap.ko index_mode 1), statistics from it */
 	double peak_mix;	/* with index_luma: the curve's peak, from the luminance peak (0) to max(R,G,B)'s (1) */
 	double lldv_target;	/* the input is LLDV, mapped by the player to this peak (nits; 0: not LLDV) */
@@ -387,6 +391,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "la_cut", &o->la_cut, 0.05, 1 },
 		{ "peak_limit", &o->peak_limit, 0, 2 },
 		{ "dv_peak", &o->dv_peak, 0, 1 },
+		{ "dv_trim", &o->dv_trim, 0, 1 },
 		{ "index_luma", &o->index_luma, 0, 1 },
 		{ "peak_mix", &o->peak_mix, 0, 1 },
 		{ "light_min", &o->light_min, 0, 1 },
@@ -699,6 +704,7 @@ struct step {
 	double omax;		/* the curve's output at the frame's peak, share of white */
 	double olev;		/* the same at light_percentile (-1: not asked) */
 	int cut;
+	double trim[3];		/* the frame's trim for this display: slope, offset, power (1 0 1: none) */
 };
 
 static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
@@ -707,6 +713,66 @@ static double curve_out(const struct opts *o, const struct pl_tone_map_function 
 			double src_peak, double avg_pq, double nits);
 static double frame_level(const struct opts *o, const struct pl_tone_map_function *fn,
 			  double src_peak, double avg_pq, const struct vp_tm_frame *f);
+
+/* A standard Dolby Vision picture's trims (its metadata's level 2: the
+ * colourist's slope, offset and power for a display of a given peak, as the
+ * frame record carries them: target peak, slope, offset, power, chroma weight,
+ * saturation gain; 2048 is none). With dv_trim set, the trim for THIS display
+ * into `t` (slope, offset, power; 1 0 1: none):
+ *   the numbers as the format's public descriptions give them (not measured
+ *   here): slope = v / 4096 + 0.5, offset = v / 4096 - 0.5, power = v / 4096 + 0.5;
+ *   a display between two targets gets the two trims mixed by where its peak
+ *   lies between them in PQ; one dimmer than every target the dimmest trim
+ *   whole; one brighter than every target the brightest trim faded to none at
+ *   the source's own peak (dv_src_max), where the picture needs no mapping.
+ * Chroma weight and saturation gain are carried but not applied: nothing in
+ * the path after the curve changes saturation yet. */
+static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double t[3])
+{
+	double d = nits_to_pq(o->display_peak), best_lo = -1, best_hi = 2;
+	int lo = -1, hi = -1;
+
+	t[0] = 1; t[1] = 0; t[2] = 1;
+	if (o->dv_trim <= 0 || !f->dv_trims || f->dv_trims > VP_TM_TRIMS)
+		return;
+	for (unsigned i = 0; i < f->dv_trims; i++) {
+		double tg = f->dv_trim[i][0] / 4095.0;
+		if (f->dv_trim[i][0] == 0 || f->dv_trim[i][0] > 4095)
+			continue;
+		if (tg <= d && tg > best_lo) { best_lo = tg; lo = (int)i; }
+		if (tg >= d && tg < best_hi) { best_hi = tg; hi = (int)i; }
+	}
+	if (lo < 0 && hi < 0)
+		return;
+	double a[3] = { 1, 0, 1 }, b[3] = { 1, 0, 1 }, pa, pb;
+	#define TRIM_OF(i, v) do { (v)[0] = f->dv_trim[i][1] / 4096.0 + 0.5; (v)[1] = f->dv_trim[i][2] / 4096.0 - 0.5; \
+				    (v)[2] = f->dv_trim[i][3] / 4096.0 + 0.5; } while (0)
+	if (lo >= 0 && hi >= 0) {
+		TRIM_OF(lo, a); TRIM_OF(hi, b);
+		pa = best_lo; pb = best_hi;
+	} else if (hi >= 0) {			/* dimmer than every target */
+		TRIM_OF(hi, a); TRIM_OF(hi, b);
+		pa = pb = best_hi;
+	} else {				/* brighter than every target: toward none at the source's peak */
+		double sm = f->dv_src_max > 0 && f->dv_src_max <= 4095 ? f->dv_src_max / 4095.0 : 0;
+		TRIM_OF(lo, a);
+		pa = best_lo; pb = sm > best_lo ? sm : best_lo;
+	}
+	#undef TRIM_OF
+	double w = pb > pa ? fmin(1, fmax(0, (d - pa) / (pb - pa))) : 0;
+	for (int k = 0; k < 3; k++)
+		t[k] = a[k] + w * (b[k] - a[k]);
+	t[0] = fmin(2, fmax(0.25, t[0]));
+	t[1] = fmin(0.5, fmax(-0.5, t[1]));
+	t[2] = fmin(2, fmax(0.25, t[2]));
+}
+
+static void opts_trim(struct opts *ob, const struct step *st)
+{
+	ob->trim_s = st->trim[0];
+	ob->trim_o = st->trim[1];
+	ob->trim_p = st->trim[2];
+}
 
 /* One frame through the engine: measure, smooth, the curve in `c`. 0 when the
  * frame is empty (nothing to measure). The live loop and --replay share it. */
@@ -762,6 +828,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	} else {
 		e->dv_max = 0;
 	}
+	frame_trim(o, f, r->trim);
 	/* A gap in the frames (an HDMI re-sync, another stream; a pause still
 	 * delivers frames): nothing is carried over from before it. */
 	int gap = e->last_ns && f->time_ns > e->last_ns && f->time_ns - e->last_ns > GAP_NS;
@@ -800,6 +867,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	if (fn) {			/* NULL: measure and smooth only (look-ahead) */
 		struct opts ob = *o;
 		ob.boost_ev = r->boost_ev = dark_boost_ev(o, pq_to_nits(e->s_raw));
+		opts_trim(&ob, r);
 		make_curve(&ob, fn, out_scale, r->src_peak, e->s_cavg, f->frame, c);
 		r->omax = curve_out(&ob, fn, r->src_peak, e->s_cavg, pq_to_nits(r->raw_peak_pq));
 		r->olev = frame_level(&ob, fn, r->src_peak, e->s_cavg, f);
@@ -859,7 +927,20 @@ static double lifted(const struct opts *o, double nits, double y)
  * Shadow Lift. Output in nits. */
 static double curve_sample(const struct opts *o, const struct pl_tone_map_params *p, double nits)
 {
-	return lifted(o, nits, pl_tone_map_sample((float)fmin(nits * expo_of(o), 10000), p));
+	double y = lifted(o, nits, pl_tone_map_sample((float)fmin(nits * expo_of(o), 10000), p));
+
+	if (o->trim_s != 1 || o->trim_o != 0 || o->trim_p != 1) {
+		/* The picture's trim (dv_trim): slope, offset and power on the
+		 * output as a share of the display's range in PQ (0 its black, 1
+		 * its peak): (x * slope + offset) ^ power. */
+		double lo = nits_to_pq(fmax(o->display_black, 0)), hi = nits_to_pq(o->display_peak);
+		double x = hi > lo ? (nits_to_pq(fmax(y, 0)) - lo) / (hi - lo) : 0;
+
+		x = fmin(1, fmax(0, x * o->trim_s + o->trim_o));
+		x = pow(x, o->trim_p);
+		y = pq_to_nits(lo + x * (hi - lo));
+	}
+	return y;
 }
 
 /* The curve's output for `nits` of input (after Brightness), as a share of
@@ -1122,6 +1203,13 @@ static void frame_json_fields(FILE *j, uint32_t frame, double t, const struct st
 				f->max_cll, f->max_fall, f->master_max, f->master_min);
 		if (f->dv_max)
 			fprintf(j, ",\"dvmin\":%u,\"dvmax\":%u,\"dvavg\":%u", f->dv_min, f->dv_max, f->dv_avg);
+		if (f->dv_trims && f->dv_trims <= VP_TM_TRIMS) {
+			fprintf(j, ",\"dvsm\":%u,\"dvtr\":[", f->dv_src_max);
+			for (unsigned i = 0; i < f->dv_trims; i++)
+				fprintf(j, "%s%u,%u,%u,%u,%u,%u", i ? "," : "", f->dv_trim[i][0], f->dv_trim[i][1],
+					f->dv_trim[i][2], f->dv_trim[i][3], f->dv_trim[i][4], f->dv_trim[i][5]);
+			fprintf(j, "]");
+		}
 	}
 }
 
@@ -1162,6 +1250,7 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 		struct vp_tm_curve c;
 		struct opts ob = *o;
 		ob.boost_ev = dark_boost_ev(o, raw);
+		opts_trim(&ob, &x.st);
 		make_curve(&ob, fn, out_scale, pk, avg, x.f.frame, &c);
 		printf("{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
 		       "\"act\":%.3f,\"cut\":%d,\"boost\":%.3f,\"omax\":%.4f", x.f.frame, x.f.time_ns / 1e9,
@@ -1236,6 +1325,23 @@ static int replay(const char *path, const struct opts *o)
 			f.master_max = (uint32_t)strtoul(m, NULL, 10);
 		if ((m = json_val(line, "dvmax")))
 			f.dv_max = (uint32_t)strtoul(m, NULL, 10);
+		if ((m = json_val(line, "dvsm")))
+			f.dv_src_max = (uint32_t)strtoul(m, NULL, 10);
+		if ((m = json_val(line, "dvtr")) && *m == '[') {
+			char *end;
+			q = m + 1;
+			for (unsigned k = 0; k < VP_TM_TRIMS * 6; k++) {
+				unsigned long v = strtoul(q, &end, 10);
+				if (end == q)
+					break;
+				f.dv_trim[k / 6][k % 6] = (uint16_t)v;
+				if (k % 6 == 5)
+					f.dv_trims = k / 6 + 1;
+				q = end;
+				while (*q == ',' || *q == ' ')
+					q++;
+			}
+		}
 		if (la_n) {
 			if (la_push(&la, o, &f))
 				replay_out(&la, o, fn, out_scale, la_n, 0, &frames);
@@ -1247,6 +1353,7 @@ static int replay(const char *path, const struct opts *o)
 			frame_json_fields(stdout, f.frame, t, &r, &e, NULL);
 			struct opts ob = *o;
 			ob.boost_ev = r.boost_ev;
+			opts_trim(&ob, &r);
 			frame_bins(stdout, &ob, fn, r.src_peak, e.s_cavg, &f);
 			printf("}\n");
 			frames++;
@@ -1839,6 +1946,7 @@ static void la_drain(int fd, struct la *la, const struct opts *o, const struct p
 		if (light.on) {		/* the frame shown: its level with its own curve */
 			struct opts ob = *o;
 			ob.boost_ev = boost;
+			opts_trim(&ob, &x.st);
 			x.lvl = light_need(&ob, fn, pk, avg, &x.f,
 					   curve_out(&ob, fn, pk, avg, pq_to_nits(x.st.raw_peak_pq)));
 		}
@@ -1853,6 +1961,7 @@ static void la_drain(int fd, struct la *la, const struct opts *o, const struct p
 		}
 		struct opts oc = light_opts(o, now_real() + la->count * light.frame_s);
 		oc.boost_ev = boost;
+		opts_trim(&oc, &x.st);
 		make_curve(&oc, fn, out_scale, pk, avg, x.f.frame, &tc);
 		tc.seq = x.f.seq;
 		tc.flags = VP_TM_CURVE_SEQ;
@@ -1879,7 +1988,7 @@ int main(int argc, char **argv)
 		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
 		.gain_min = VP_TM_GAIN_MIN,
 		.knee_default = 0.4, .knee_min = 0.1, .knee_max = 0.8, .slope_tuning = 1.5,
-		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1,
+		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL, *dump_lut = NULL;
 	for (int a = 1; a < argc; a++) {
@@ -2047,6 +2156,7 @@ int main(int argc, char **argv)
 					struct la_frame *nf = &la.w[(la.head + la.count - 1) % LA_MAX];
 					struct opts ob = o;
 					ob.boost_ev = dark_boost_ev(&o, pq_to_nits(la.e.s_raw));
+					opts_trim(&ob, &nf->st);
 					nf->lvl = light_need(&ob, fn, nf->st.src_peak, la.e.s_cavg, &nf->f,
 							     curve_out(&ob, fn, nf->st.src_peak, la.e.s_cavg,
 								       pq_to_nits(nf->st.raw_peak_pq)));
@@ -2099,6 +2209,7 @@ int main(int argc, char **argv)
 		if (light.on && !ahead) {	/* reacting: this frame alone decides */
 			struct opts ob = o;
 			ob.boost_ev = st.boost_ev;
+			opts_trim(&ob, &st);
 			light_step(&o, light_need(&ob, fn, st.src_peak, eng.s_cavg, &f,
 						  curve_out(&ob, fn, st.src_peak, eng.s_cavg,
 							    pq_to_nits(st.raw_peak_pq))), mono);

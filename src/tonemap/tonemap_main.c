@@ -407,8 +407,7 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 			r->hist[i] = hist && hist[i] > 0 ? hist[i] : 0;
 		memset(r->lhist, 0, sizeof(r->lhist));
 		tm_meta(&r->max_cll);
-		dvmeta_l1_of(shown, &r->dv_min);
-		r->dv_spare = 0;
+		dvmeta_fill(shown, r);
 		r->pixels = total;
 		queue_wr++;
 	}

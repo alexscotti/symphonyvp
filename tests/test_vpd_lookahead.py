@@ -172,6 +172,50 @@ class LookaheadTest(unittest.TestCase):
         low = self.replay(0, [dict(x, dvmax=code(30)) for x in frames[:20]])
         self.assertAlmostEqual(low[10]['sp'], 92, delta=3)
 
+    def test_dolby_vision_trims(self):
+        """A standard Dolby Vision picture's trims, off by default: slope, offset and power on
+        the curve's output as a share of the display's range in PQ; whole at the trim's own
+        target, mixed toward none for a brighter display, none at the source's peak."""
+        m1, m2, c1, c2, c3 = 2610 / 16384, 2523 / 4096 * 128, 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+        def pq(n):
+            y = (max(n, 0) / 10000) ** m1
+            return ((c1 + c2 * y) / (1 + c3 * y)) ** m2
+        def nits(e):
+            x = e ** (1 / m2)
+            return 10000 * (max(x - c1, 0) / (c2 - c3 * x)) ** (1 / m1)
+        code = lambda n: round(pq(n) * 4095)
+        trim = [code(100), 1382, 2069, 1611, 2048, 1935]          # read from a disc: slope .837, offset +.005, power .893
+        s_, o_, p_ = 1382 / 4096 + 0.5, 2069 / 4096 - 0.5, 1611 / 4096 + 0.5
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b90=3000), 'dvmax': code(1000),
+                   'dvsm': code(4000), 'dvtr': trim} for i in range(30)]
+        def expect(omax_off, peak, black, w):
+            lo, hi = pq(black), pq(peak)
+            x = (pq(omax_off * peak) - lo) / (hi - lo)
+            sl, of, pw = 1 + w * (s_ - 1), w * o_, 1 + w * (p_ - 1)
+            x = min(1, max(0, x * sl + of)) ** pw
+            return nits(lo + x * (hi - lo)) / peak
+        for la in (0, 6):
+            for peak, w in ((100, 1.0), (60, 1.0), (1000, (pq(4000) - pq(1000)) / (pq(4000) - pq(100))), (4000, 0.0)):
+                off = self.replay(la, frames, display_peak=peak, display_black=0.005)[20]['omax']
+                on = self.replay(la, frames, display_peak=peak, display_black=0.005, dv_trim=1)[20]['omax']
+                self.assertAlmostEqual(on, expect(off, peak, 0.005, w), delta=0.004,
+                                       msg=f'lookahead {la}, display {peak}: off {off}, on {on}')
+                if w > 0.5:
+                    self.assertLess(on, off - 0.01, f'display {peak}: this trim darkens')
+        # no trim in the picture, or one that says "none": the setting changes nothing
+        none = [dict(x, dvtr=[code(100), 2048, 2048, 2048, 2048, 2048]) for x in frames]
+        bare = [{k: v for k, v in x.items() if k not in ('dvtr', 'dvsm')} for x in frames]
+        for fr in (none, bare):
+            a_ = self.replay(0, fr, display_peak=100)[20]['omax']
+            b_ = self.replay(0, fr, display_peak=100, dv_trim=1)[20]['omax']
+            self.assertAlmostEqual(a_, b_, delta=1e-4)
+        # two trims: a display between their targets gets them mixed
+        two = [dict(x, dvtr=trim + [code(600), 2048, 2048, 2048, 2048, 2048]) for x in frames]
+        off = self.replay(0, two, display_peak=250, display_black=0.005)[20]['omax']
+        on = self.replay(0, two, display_peak=250, display_black=0.005, dv_trim=1)[20]['omax']
+        w = (pq(600) - pq(250)) / (pq(600) - pq(100))
+        self.assertAlmostEqual(on, expect(off, 250, 0.005, w), delta=0.004)
+
     def test_lldv_target_is_a_ceiling(self):
         # the player mapped the picture to 1037 nits; a few pixels read above it (bin 100: about 1300)
         frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b100=3000)} for i in range(30)]

@@ -223,6 +223,7 @@ static void measure(const struct pend *p)
 	r->seq = p->seq;
 	r->pixels = pixels;
 	tm_meta(&r->max_cll);
+	dvmeta_l1(&r->dv_min);
 	tm_queue_captured(r);
 	kfree(r);
 	n_done++;

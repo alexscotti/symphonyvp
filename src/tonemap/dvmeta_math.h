@@ -161,4 +161,35 @@ static inline int dvm_assemble(const u8 *pk, u32 n, u8 *payload, u32 cap)
 	return DVM_E_SHORT;
 }
 
+/* A block of the payload: the values of level `level` into `v` (at most `max`
+ * 16-bit numbers, most significant byte first). The payload: 70 bytes, a
+ * block count, then blocks of a 4-byte length, a level and that many bytes.
+ * Answers how many values, 0 when the payload has no such block or is not
+ * shaped so. Level 1: the shot's min, max and average (12-bit PQ codes);
+ * level 5: the picture's left, right, top and bottom bars (pixels). */
+static inline u32 dvm_level(const u8 *p, u32 size, u32 level, u32 *v, u32 max)
+{
+	u32 o = 70, blocks, i, k;
+
+	if (size < 71)
+		return 0;
+	blocks = p[o++];
+	for (i = 0; i < blocks; i++) {
+		u32 len;
+
+		if (o + 5 > size)
+			return 0;
+		len = ((u32)p[o] << 24) | ((u32)p[o + 1] << 16) | ((u32)p[o + 2] << 8) | p[o + 3];
+		if (len > size || o + 5 + len > size)
+			return 0;
+		if (p[o + 4] == level) {
+			for (k = 0; k < max && 2 * k + 1 < len; k++)
+				v[k] = ((u32)p[o + 5 + 2 * k] << 8) | p[o + 6 + 2 * k];
+			return k;
+		}
+		o += 5 + len;
+	}
+	return 0;
+}
+
 #endif

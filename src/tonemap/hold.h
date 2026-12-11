@@ -30,6 +30,7 @@ void capture_exit(void);
 void dvmeta_frame(struct vframe_s *vf, u32 seq);
 void dvmeta_mark(struct vframe_s *vf);
 void dvmeta_reset(void);
+void dvmeta_l1(u32 *three);
 int dvmeta_init(void);
 void dvmeta_exit(void);
 /* tonemap_main.c: a VP_TM_CAPTURED record for the daemon; the bars the

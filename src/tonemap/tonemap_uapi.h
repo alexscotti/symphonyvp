@@ -45,6 +45,10 @@
  * luminance (the module's index_mode 1).
  * max_cll, max_fall, master_max, master_min: the input's HDR static metadata
  * as the receiver gives it with the frame (0: none).
+ * dv_min, dv_max, dv_avg: a standard Dolby Vision picture's own figures for
+ * the shot the frame is in (its metadata's level 1: 12-bit PQ codes; measured
+ * on the Cube 2026-12-11 over three minutes of a film: they change from shot
+ * to shot, not from frame to frame); all 0: none.
  */
 #ifndef SYMPHONYVP_TONEMAP_UAPI_H
 #define SYMPHONYVP_TONEMAP_UAPI_H
@@ -52,7 +56,7 @@
 #include <linux/types.h>
 
 #define VP_TM_DEVICE "/dev/symphonyvp_tm"
-#define VP_TM_VERSION 3
+#define VP_TM_VERSION 4
 #define VP_TM_QUEUE 128
 #define VP_TM_SHOWN 0
 #define VP_TM_CAPTURED 1
@@ -75,6 +79,7 @@ struct vp_tm_frame {
 	__u32 hist[VP_TM_BINS];
 	__u32 lhist[VP_TM_BINS]; /* CAPTURED: luminance; all 0: not measured */
 	__u32 max_cll, max_fall, master_max, master_min;
+	__u32 dv_min, dv_max, dv_avg, dv_spare;
 };
 
 #define VP_TM_LUT3D_SIDE 17

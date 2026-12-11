@@ -53,6 +53,9 @@
  * 1): the peak and average come from the captured frames' luminance
  * histogram, the peak moved toward max(R,G,B)'s by --peak-mix (0-1).
  * --peak-limit 1 / 2: the measured peak is at most MaxCLL / the mastering peak.
+ * --dv-peak 1 (the default): a standard Dolby Vision picture's own figure for
+ * its shot (the frame record's dv_max) is the peak, steady through the shot and
+ * changed at once with it; 0: the measured peak, as for every other input.
  * --la-cut: the look-ahead starts a new scene from this much of a
  * scene-change blend (1: full cuts only).
  * --lldv-target: the input is Dolby Vision low latency, mapped by the player
@@ -302,6 +305,7 @@ struct opts {
 	double shadow_lift;	/* stops added to the darkest part of the picture (below 1 nit, none from 5) */
 	double la_cut;		/* look-ahead: a new scene from this much of a scene-change blend (1: full cuts only) */
 	double peak_limit;	/* the measured peak is at most: 0 itself, 1 MaxCLL, 2 the mastering peak */
+	double dv_peak;		/* a standard Dolby Vision picture: 1 its own shot peak is the peak, 0 the measured one */
 	double index_luma;	/* 1: the gain is indexed by luminance (tonemap.ko index_mode 1), statistics from it */
 	double peak_mix;	/* with index_luma: the curve's peak, from the luminance peak (0) to max(R,G,B)'s (1) */
 	double lldv_target;	/* the input is LLDV, mapped by the player to this peak (nits; 0: not LLDV) */
@@ -382,6 +386,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "shadow_lift", &o->shadow_lift, 0, 2 },
 		{ "la_cut", &o->la_cut, 0.05, 1 },
 		{ "peak_limit", &o->peak_limit, 0, 2 },
+		{ "dv_peak", &o->dv_peak, 0, 1 },
 		{ "index_luma", &o->index_luma, 0, 1 },
 		{ "peak_mix", &o->peak_mix, 0, 1 },
 		{ "light_min", &o->light_min, 0, 1 },
@@ -682,6 +687,7 @@ struct engine {
 	double s_cavg;			/* the curve's average (curve_avg_pq), smoothed the same way */
 	uint64_t last_ns;		/* the last measured frame's time (a gap: start afresh) */
 	int lldv_quiet;			/* another engine counts these pictures for the LLDV target */
+	uint32_t dv_max;		/* the shot peak the last frame carried (0: none) */
 };
 
 struct step {
@@ -739,10 +745,29 @@ static int engine_frame(struct engine *e, const struct opts *o,
 		r->peak_pq = fmin(r->peak_pq, fmax(cap, peak_floor(o)));
 		r->raw_peak_pq = fmin(r->raw_peak_pq, cap);
 	}
+	/* A standard Dolby Vision picture says how bright its shot gets (its
+	 * metadata's level 1 max, a 12-bit PQ code, the same for every frame of the
+	 * shot): that is the peak, known from the shot's first frame and steady
+	 * through it, where the measured peak moves with every frame. The figure
+	 * changing is a new shot: nothing is carried over. The average is still
+	 * the measured one (the picture's own does not follow the frames). */
+	int dv_cut = 0;
+	if (o->dv_peak > 0 && f->dv_max > 0 && f->dv_max <= 4095) {
+		double shot = f->dv_max / 4095.0;
+
+		r->peak_pq = fmax(shot, peak_floor(o));
+		r->raw_peak_pq = shot;
+		dv_cut = e->dv_max && e->dv_max != f->dv_max;
+		e->dv_max = f->dv_max;
+	} else {
+		e->dv_max = 0;
+	}
 	/* A gap in the frames (an HDMI re-sync, another stream; a pause still
 	 * delivers frames): nothing is carried over from before it. */
 	int gap = e->last_ns && f->time_ns > e->last_ns && f->time_ns - e->last_ns > GAP_NS;
 	e->last_ns = f->time_ns;
+	if (dv_cut)
+		gap = 1;
 	if (gap && e->s_peak >= 0) {
 		e->s_peak = -1;
 		if (!e->lldv_quiet)
@@ -1095,6 +1120,8 @@ static void frame_json_fields(FILE *j, uint32_t frame, double t, const struct st
 		if (f->max_cll || f->master_max)
 			fprintf(j, ",\"cll\":%u,\"fall\":%u,\"mmax\":%u,\"mmin\":%u",
 				f->max_cll, f->max_fall, f->master_max, f->master_min);
+		if (f->dv_max)
+			fprintf(j, ",\"dvmin\":%u,\"dvmax\":%u,\"dvavg\":%u", f->dv_min, f->dv_max, f->dv_avg);
 	}
 }
 
@@ -1207,6 +1234,8 @@ static int replay(const char *path, const struct opts *o)
 			f.max_cll = (uint32_t)strtoul(m, NULL, 10);
 		if ((m = json_val(line, "mmax")))
 			f.master_max = (uint32_t)strtoul(m, NULL, 10);
+		if ((m = json_val(line, "dvmax")))
+			f.dv_max = (uint32_t)strtoul(m, NULL, 10);
 		if (la_n) {
 			if (la_push(&la, o, &f))
 				replay_out(&la, o, fn, out_scale, la_n, 0, &frames);
@@ -1850,7 +1879,7 @@ int main(int argc, char **argv)
 		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
 		.gain_min = VP_TM_GAIN_MIN,
 		.knee_default = 0.4, .knee_min = 0.1, .knee_max = 0.8, .slope_tuning = 1.5,
-		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0,
+		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL, *dump_lut = NULL;
 	for (int a = 1; a < argc; a++) {

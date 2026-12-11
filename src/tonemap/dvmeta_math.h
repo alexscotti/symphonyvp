@@ -192,4 +192,100 @@ static inline u32 dvm_level(const u8 *p, u32 size, u32 level, u32 *v, u32 max)
 	return 0;
 }
 
+/* ---- the picture itself, measured (the look-ahead) ---------------------------
+ * A pixel's I, P and T (12 bits) to light, as the HDR block does it for the
+ * shown frame: the payload's first matrix to L' M' S' (PQ), ST 2084 to light
+ * (pq_tables.h's table, read between its points), then its second matrix
+ * followed by L M S -> BT.2020 RGB (the matrix libplacebo uses for Dolby
+ * Vision). Light: 10000 nits = 1 << 30.
+ */
+
+/* The two matrices from the payload: `a` as it carries the first (8192 is
+ * one), `g` the second followed by L M S -> RGB, 2048 as one (what vpin
+ * gives the kernel as vp_ipt_gmut). 0: done; -1: no such payload. */
+static inline int dvm_matrices(const u8 *p, u32 size, s32 a[9], s32 g[9])
+{
+	/* L M S -> BT.2020 RGB, 1 << 20 as one */
+	static const s64 l2r[9] = {
+		3213253, -2271194, 106492,
+		-687993, 1872279, -135725,
+		18207, -49547, 1080077,
+	};
+	s32 b[9];
+	int i, r, c, k;
+
+	if (size < 50)
+		return -1;
+	for (i = 0; i < 9; i++) {
+		a[i] = (s16)(((u16)p[2 + 2 * i] << 8) | p[3 + 2 * i]);
+		b[i] = (s16)(((u16)p[32 + 2 * i] << 8) | p[33 + 2 * i]);
+	}
+	for (r = 0; r < 3; r++)
+		for (c = 0; c < 3; c++) {
+			s64 v = 0;
+
+			for (k = 0; k < 3; k++)
+				v += l2r[r * 3 + k] * b[k * 3 + c];
+			/* 2^20 * 2^14 -> 2^11, to the nearest */
+			g[r * 3 + c] = (s32)(v >= 0 ? (v + (1 << 22)) >> 23 : -((-v + (1 << 22)) >> 23));
+		}
+	return 0;
+}
+
+/* ST 2084: the light of PQ signal v / 65536. */
+static inline u32 dvm_pq_light(s64 v)
+{
+	u32 i, f;
+
+	if (v <= 0)
+		return 0;
+	if (v >= 65535)
+		return pq_lin[255];
+	i = (u32)(v * 255) >> 16;		/* the table's points are at c / 255 */
+	f = ((u32)(v * 255) & 0xffff) >> 4;	/* 12 bits between two points */
+	return pq_lin[i] + (u32)(((u64)(pq_lin[i + 1] - pq_lin[i]) * f) >> 12);
+}
+
+/* The PQ bin (0-127) of an amount of light. */
+static inline unsigned int dvm_light_bin(u32 light)
+{
+	unsigned int e, bin;
+
+	if (!light)
+		return 0;
+	e = fls(light);
+	bin = pq_cell_bin[e * 16 + ((e >= 5 ? light >> (e - 5) : light << (5 - e)) & 15)];
+	while (bin < VP_TM_BINS - 1 && pq_bin_floor[bin + 1] <= light)
+		bin++;
+	return bin;
+}
+
+/* A pixel: I and its chroma pair's P and T, each 0-4095. The bins of its
+ * max(R,G,B) and of its luminance (BT.2020). */
+static inline void dvm_pixel_bins(const s32 a[9], const s32 g[9], int i12, int p12, int t12,
+				  unsigned int *bin, unsigned int *lbin)
+{
+	/* 0-4095 to 1/65536: x * 65535 / 4095 is x * 16 + x / 256 to within one */
+	s64 I = i12 * 16 + (i12 >> 8), P = (p12 - 2048) * 16, T = (t12 - 2048) * 16;
+	s64 lms[3], rgb[3], m, y;
+	int r;
+
+	for (r = 0; r < 3; r++) {
+		s64 v = a[r * 3] * I + a[r * 3 + 1] * P + a[r * 3 + 2] * T;
+
+		lms[r] = dvm_pq_light(v >= 0 ? (v + 4096) >> 13 : 0);
+	}
+	for (r = 0; r < 3; r++) {
+		s64 v = (g[r * 3] * lms[0] + g[r * 3 + 1] * lms[1] + g[r * 3 + 2] * lms[2]) >> 11;
+
+		rgb[r] = v < 0 ? 0 : v > pq_lin[255] ? pq_lin[255] : v;
+	}
+	m = rgb[0] > rgb[1] ? rgb[0] : rgb[1];
+	if (rgb[2] > m)
+		m = rgb[2];
+	y = (rgb[0] * 17216 + rgb[1] * 44433 + rgb[2] * 3887) >> 16;
+	*bin = dvm_light_bin((u32)m);
+	*lbin = dvm_light_bin((u32)y);
+}
+
 #endif

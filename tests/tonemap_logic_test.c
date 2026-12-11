@@ -119,6 +119,59 @@ int main(void)
 			/* cut short inside a later block: the blocks before it are still read */
 			CHECK("dvm_level_cut", dvm_level(want, 100, 1, v, 3) == 3 && dvm_level(want, 100, 5, v, 4) == 0, "read past the end");
 		}
+		if (wn == 136) {	/* the picture measured: integers against real numbers */
+			static const double L2R[9] = { 3.06441879, -2.16597676, 0.10155818, -0.65612108, 1.78554118,
+						       -0.12943749, 0.01736321, -0.04725154, 1.03004253 };
+			static const s32 want_g[9] = { 6632, -4762, 178, -1473, 3846, -325, -6, -146, 2200 };
+			s32 ma[9], mg[9];
+			int mr = dvm_matrices(want, 136, ma, mg), far = 0, lfar = 0, worst = 0, cnt = 0, gdiff = 0;
+
+			for (int i = 0; i < 9; i++)
+				gdiff += abs(mg[i] - want_g[i]) > 1;
+			CHECK("dvm_matrices", mr == 0 && ma[0] == 8194 && ma[2] == 1681 && ma[8] == -5545 && gdiff == 0,
+			      "%d: a %d %d %d, g %d %d %d", mr, ma[0], ma[2], ma[8], mg[0], mg[1], mg[8]);
+			CHECK("dvm_matrices_short", dvm_matrices(want, 49, ma, mg) == -1, "a short payload taken");
+			dvm_matrices(want, 136, ma, mg);
+			for (int i = 0; i <= 4095; i += 21)
+				for (int p = 1500; p <= 2600; p += 55)
+					for (int t = 1500; t <= 2600; t += 55) {
+						double v[3] = { i / 4095.0, p / 4095.0 - 0.5, t / 4095.0 - 0.5 }, lms[3], rgb[3], m, y;
+						unsigned int b, lb;
+
+						for (int r = 0; r < 3; r++) {
+							double e = (ma[r * 3] * v[0] + ma[r * 3 + 1] * v[1] + ma[r * 3 + 2] * v[2]) / 8192.0;
+							double x = pow(fmin(fmax(e, 0), 1), 1 / (2523.0 / 4096 * 128));
+							lms[r] = pow(fmax(x - 3424.0 / 4096, 0) / (2413.0 / 4096 * 32 - 2392.0 / 4096 * 32 * x), 1 / (2610.0 / 16384));
+						}
+						for (int r = 0; r < 3; r++) {
+							double x = 0;
+							for (int c = 0; c < 3; c++) {
+								double gc = 0;
+								for (int k = 0; k < 3; k++)
+									gc += L2R[r * 3 + k] * ((k == c ? 17080 : -348) / 16384.0);
+								x += gc * lms[c];
+							}
+							rgb[r] = fmin(fmax(x, 0), 1);
+						}
+						m = fmax(rgb[0], fmax(rgb[1], rgb[2]));
+						y = 0.2627 * rgb[0] + 0.678 * rgb[1] + 0.0593 * rgb[2];
+						#define REALBIN(x) ((int)fmin(127, floor(128 * pow((3424.0 / 4096 + 2413.0 / 4096 * 32 * pow(x, 2610.0 / 16384)) / (1 + 2392.0 / 4096 * 32 * pow(x, 2610.0 / 16384)), 2523.0 / 4096 * 128))))
+						dvm_pixel_bins(ma, mg, i, p, t, &b, &lb);
+						int d = abs((int)b - (m > 0 ? REALBIN(m) : 0)), dl = abs((int)lb - (y > 0 ? REALBIN(y) : 0));
+						cnt++;
+						far += d > 1; lfar += dl > 1;
+						if (d > worst) worst = d;
+					}
+			CHECK("dvm_pixel_bins", cnt > 50000 && far == 0 && lfar == 0, "%d of %d pixels more than a bin off (luminance %d), worst %d",
+			      far, cnt, lfar, worst);
+			{	/* black, and the brightest sample there is */
+				unsigned int b, lb;
+				dvm_pixel_bins(ma, mg, 0, 2048, 2048, &b, &lb);
+				CHECK("dvm_pixel_black", b == 0 && lb == 0, "%u %u", b, lb);
+				dvm_pixel_bins(ma, mg, 4095, 2048, 2048, &b, &lb);
+				CHECK("dvm_pixel_white", b == 127 && lb == 127, "%u %u", b, lb);
+			}
+		}
 		/* too few lines for the second packet's copies: said so, nothing made up */
 		n = dvm_extract(top, 11520, 3840, 1, DVM_M_RGB, pk, DVM_MAX_PKTS);
 		r = dvm_assemble(pk, n, pay, sizeof(pay));

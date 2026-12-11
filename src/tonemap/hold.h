@@ -31,6 +31,13 @@ void dvmeta_frame(struct vframe_s *vf, u32 seq);
 void dvmeta_mark(struct vframe_s *vf);
 void dvmeta_reset(void);
 void dvmeta_l1(u32 *three);
+/* dvmeta.c: the figures of captured frame `seq` (the newest read when it is
+ * not known); is `vf` a frame dvmeta reads and measures? */
+void dvmeta_l1_of(u32 seq, u32 *three);
+bool dvmeta_takes(struct vframe_s *vf);
+/* capture.c: such a frame measured from the stored picture (dvmeta.c's thread). */
+void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
+		const s32 *a, const s32 *g, const u32 *l1);
 int dvmeta_init(void);
 void dvmeta_exit(void);
 /* tonemap_main.c: a VP_TM_CAPTURED record for the daemon; the bars the

@@ -10,7 +10,11 @@
  * does the picture arrive whole? A source that damages it (dvmeta_math.h)
  * gives no packet with a right CRC, and the starter then has the source start
  * its output again. The payload of the last good frame is kept: the starter
- * takes the picture's two matrices from it.
+ * takes the picture's two matrices from it. Each good frame's level 1 (the
+ * shot's min, max and average) is kept by frame for the records sent to the
+ * daemon, and the frame is measured for the look-ahead (capture.c's
+ * capture_dv), in this thread, so the measurement carries the frame's own
+ * figures.
  *
  * Where the frame is: for this input vdin hands on a plain frame, one plane,
  * not compressed, holding the picture as it arrived, three bytes a pixel
@@ -56,11 +60,16 @@ module_param_string(dv_meta_state, dv_meta_state, sizeof(dv_meta_state), 0444);
 static char dv_meta_payload[2 * DVM_MAX_PAYLOAD + 1] = "";
 module_param_string(dv_meta_payload, dv_meta_payload, sizeof(dv_meta_payload), 0444);
 
-static struct {
+#define DV_PENDING 8
+static struct dv_pend {
 	unsigned long phys;
 	u32 stride, w, h, seq;
-	bool have;
-} next;					/* the newest frame not read yet */
+} pending[DV_PENDING];			/* captured frames not read yet, oldest first */
+static unsigned int p_head, p_count;
+#define DV_L1_RING 64
+static struct {
+	u32 seq, v[3];
+} l1_of[DV_L1_RING];			/* each read frame's level 1, by its capture count */
 static DEFINE_SPINLOCK(m_lock);
 static DECLARE_WAIT_QUEUE_HEAD(m_wait);
 static struct task_struct *worker;
@@ -83,14 +92,30 @@ void dvmeta_frame(struct vframe_s *vf, u32 seq)
 		return;
 	}
 	spin_lock_irqsave(&m_lock, flags);
-	next.phys = c->phy_addr;
-	next.stride = c->width;
-	next.w = vf->width;
-	next.h = vf->height;
-	next.seq = seq;
-	next.have = true;
+	if (p_count < DV_PENDING) {
+		struct dv_pend *p = &pending[(p_head + p_count) % DV_PENDING];
+
+		p->phys = c->phy_addr;
+		p->stride = c->width;
+		p->w = vf->width;
+		p->h = vf->height;
+		p->seq = seq;
+		p_count++;
+	} else {
+		n_other++;		/* the thread is behind: this frame goes unread */
+	}
 	spin_unlock_irqrestore(&m_lock, flags);
 	wake_up(&m_wait);
+}
+
+/* capture.c: a frame this file reads and measures (dvmeta_frame's test). */
+bool dvmeta_takes(struct vframe_s *vf)
+{
+	const struct canvas_config_s *c = &vf->canvas0_config[0];
+
+	return READ_ONCE(dv_meta) && !(vf->type & VIDTYPE_COMPRESS) && vf->plane_num == 1 &&
+	       c->phy_addr && !c->block_mode && vf->width && vf->height &&
+	       c->width >= vf->width * 3 && c->height >= vf->height;
 }
 
 /* hold.c, as a frame is taken from vdin (interrupt context): shown as what it
@@ -115,10 +140,14 @@ void dvmeta_mark(struct vframe_s *vf)
 /* The hold was emptied (a new signal): the counts start again. */
 void dvmeta_reset(void)
 {
+	unsigned long flags;
+
 	n_ok = n_bad = n_run = n_other = 0;
-	WRITE_ONCE(l1[0], 0);
-	WRITE_ONCE(l1[1], 0);
-	WRITE_ONCE(l1[2], 0);
+	spin_lock_irqsave(&m_lock, flags);
+	p_head = p_count = 0;
+	memset(l1_of, 0, sizeof(l1_of));
+	l1[0] = l1[1] = l1[2] = 0;
+	spin_unlock_irqrestore(&m_lock, flags);
 	scnprintf(dv_meta_state, sizeof(dv_meta_state), "idle");
 }
 
@@ -159,12 +188,21 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq)
 		dv_meta_payload[2 * r] = 0;
 		{
 			u32 v[3] = { 0, 0, 0 };
+			s32 ma[9], mg[9];
+			unsigned long flags;
 
 			if (dvm_level(payload, r, 1, v, 3) != 3)
 				v[0] = v[1] = v[2] = 0;
-			WRITE_ONCE(l1[0], v[0]);
-			WRITE_ONCE(l1[1], v[1]);
-			WRITE_ONCE(l1[2], v[2]);
+			spin_lock_irqsave(&m_lock, flags);
+			l1[0] = v[0];
+			l1[1] = v[1];
+			l1[2] = v[2];
+			l1_of[seq % DV_L1_RING].seq = seq;
+			memcpy(l1_of[seq % DV_L1_RING].v, v, sizeof(v));
+			spin_unlock_irqrestore(&m_lock, flags);
+			/* the look-ahead's measurement of this frame, with its own figures */
+			if (dvm_matrices(payload, r, ma, mg) == 0)
+				capture_dv(phys, stride, w, h, seq, ma, mg, v);
 		}
 	} else {
 		n_bad++;
@@ -181,12 +219,15 @@ static int dvmeta_thread(void *arg)
 		u32 stride = 0, w = 0, h = 0, seq = 0;
 		bool have;
 
-		wait_event_interruptible(m_wait, next.have || kthread_should_stop());
+		wait_event_interruptible(m_wait, p_count || kthread_should_stop());
 		spin_lock_irqsave(&m_lock, flags);
-		have = next.have;
+		have = p_count > 0;
 		if (have) {
-			phys = next.phys; stride = next.stride; w = next.w; h = next.h; seq = next.seq;
-			next.have = false;
+			struct dv_pend *p = &pending[p_head];
+
+			phys = p->phys; stride = p->stride; w = p->w; h = p->h; seq = p->seq;
+			p_head = (p_head + 1) % DV_PENDING;
+			p_count--;
 		}
 		spin_unlock_irqrestore(&m_lock, flags);
 		if (have)
@@ -201,10 +242,32 @@ static int dvmeta_thread(void *arg)
 void dvmeta_l1(u32 *three)
 {
 	bool on = READ_ONCE(dv_meta) && !n_run;
+	unsigned long flags;
 	int i;
 
+	spin_lock_irqsave(&m_lock, flags);
 	for (i = 0; i < 3; i++)
-		three[i] = on ? READ_ONCE(l1[i]) : 0;
+		three[i] = on ? l1[i] : 0;
+	spin_unlock_irqrestore(&m_lock, flags);
+}
+
+/* The same for captured frame `seq` (the frame being shown: with frames held,
+ * the newest read is a later one, of another shot near a cut); the newest
+ * when `seq` is not known (0, or read too long ago). */
+void dvmeta_l1_of(u32 seq, u32 *three)
+{
+	bool on = READ_ONCE(dv_meta) && !n_run;
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&m_lock, flags);
+	if (on && seq && l1_of[seq % DV_L1_RING].seq == seq)
+		for (i = 0; i < 3; i++)
+			three[i] = l1_of[seq % DV_L1_RING].v[i];
+	else
+		for (i = 0; i < 3; i++)
+			three[i] = on ? l1[i] : 0;
+	spin_unlock_irqrestore(&m_lock, flags);
 }
 
 int dvmeta_init(void)

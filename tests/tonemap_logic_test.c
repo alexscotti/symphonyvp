@@ -107,6 +107,18 @@ int main(void)
 			CHECK("dvm_no_first", dvm_assemble(pk, n, pay, sizeof(pay)) == DVM_E_NOCRC, "%d", dvm_assemble(pk, n, pay, sizeof(pay)));
 			CHECK("dvm_too_few", dvm_assemble(pk, 0, pay, sizeof(pay)) == DVM_E_NOCRC, "taken from no packets");
 		}
+		if (wn == 136) {	/* the payload's blocks: the shot's figures and the bars */
+			u32 v[4] = { 9, 9, 9, 9 };
+			u32 k1 = dvm_level(want, 136, 1, v, 3);
+
+			CHECK("dvm_level1", k1 == 3 && v[0] == 12 && v[1] == 3317 && v[2] == 1067, "%u: %u %u %u", k1, v[0], v[1], v[2]);
+			k1 = dvm_level(want, 136, 5, v, 4);
+			CHECK("dvm_level5", k1 == 4 && v[0] == 0 && v[1] == 0 && v[2] == 280 && v[3] == 280, "%u: %u %u %u %u", k1, v[0], v[1], v[2], v[3]);
+			CHECK("dvm_level_absent", dvm_level(want, 136, 9, v, 4) == 0 && dvm_level(want, 70, 1, v, 3) == 0 &&
+			      dvm_level(want, 80, 1, v, 3) == 0, "a level made up");
+			/* cut short inside a later block: the blocks before it are still read */
+			CHECK("dvm_level_cut", dvm_level(want, 100, 1, v, 3) == 3 && dvm_level(want, 100, 5, v, 4) == 0, "read past the end");
+		}
 		/* too few lines for the second packet's copies: said so, nothing made up */
 		n = dvm_extract(top, 11520, 3840, 1, DVM_M_RGB, pk, DVM_MAX_PKTS);
 		r = dvm_assemble(pk, n, pay, sizeof(pay));

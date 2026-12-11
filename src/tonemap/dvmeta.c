@@ -66,6 +66,7 @@ static DECLARE_WAIT_QUEUE_HEAD(m_wait);
 static struct task_struct *worker;
 static unsigned long n_ok, n_bad, n_run, n_other;	/* n_other: frames described another way */
 static u8 *pkts, *payload;
+static u32 l1[3];			/* the last good frame's level 1 (min, max, average); 0: none */
 static u32 m_pos = DVM_M_RGB;		/* where the last good frame had M (the thread's) */
 
 /* hold.c, interrupt context: a captured frame. */
@@ -115,6 +116,9 @@ void dvmeta_mark(struct vframe_s *vf)
 void dvmeta_reset(void)
 {
 	n_ok = n_bad = n_run = n_other = 0;
+	WRITE_ONCE(l1[0], 0);
+	WRITE_ONCE(l1[1], 0);
+	WRITE_ONCE(l1[2], 0);
 	scnprintf(dv_meta_state, sizeof(dv_meta_state), "idle");
 }
 
@@ -153,6 +157,15 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq)
 		n_run = 0;
 		bin2hex(dv_meta_payload, payload, r);
 		dv_meta_payload[2 * r] = 0;
+		{
+			u32 v[3] = { 0, 0, 0 };
+
+			if (dvm_level(payload, r, 1, v, 3) != 3)
+				v[0] = v[1] = v[2] = 0;
+			WRITE_ONCE(l1[0], v[0]);
+			WRITE_ONCE(l1[1], v[1]);
+			WRITE_ONCE(l1[2], v[2]);
+		}
 	} else {
 		n_bad++;
 		n_run++;
@@ -180,6 +193,18 @@ static int dvmeta_thread(void *arg)
 			read_frame(phys, stride, w, h, seq);
 	}
 	return 0;
+}
+
+/* tonemap_main.c: the picture's own figures for the shot (level 1) into three
+ * u32 (dv_min, dv_max, dv_avg of struct vp_tm_frame); 0 while there is no
+ * such input or its metadata is not read whole. */
+void dvmeta_l1(u32 *three)
+{
+	bool on = READ_ONCE(dv_meta) && !n_run;
+	int i;
+
+	for (i = 0; i < 3; i++)
+		three[i] = on ? READ_ONCE(l1[i]) : 0;
 }
 
 int dvmeta_init(void)

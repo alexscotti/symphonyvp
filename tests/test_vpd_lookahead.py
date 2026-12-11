@@ -143,6 +143,35 @@ class LookaheadTest(unittest.TestCase):
         absurd = [dict(x, cll=20) for x in frames]      # a figure nobody believes is ignored
         self.assertGreater(self.replay(0, absurd, peak_limit=1)[20]['sp'], 1200)
 
+    def test_dolby_vision_shot_peak(self):
+        """A standard Dolby Vision picture's own shot peak is the peak: steady through
+        the shot whatever each frame measures, changed at once when the figure changes."""
+        def code(nits):                       # 12-bit PQ
+            m1, m2, c1, c2, c3 = 2610 / 16384, 2523 / 4096 * 128, 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+            y = (nits / 10000) ** m1
+            return round(((c1 + c2 * y) / (1 + c3 * y)) ** m2 * 4095)
+        dim, bright = self.hist(b40=1000000, b70=3000), self.hist(b40=1000000, b100=3000)   # peaks ~170 and ~1300 nits
+        frames = [{'f': i, 't': i / 24, 'h': bright if i % 7 == 3 else dim,
+                   'dvmax': code(600) if i < 40 else code(2000)} for i in range(80)]
+        for la in (0, 6):
+            got = self.replay(la, frames)
+            for i in (0, 3, 4, 20, 39):
+                self.assertAlmostEqual(got[i]['sp'], 600, delta=6, msg=f'lookahead {la}, frame {i}: the first shot')
+            for i in (40, 41, 45, 79):
+                self.assertAlmostEqual(got[i]['sp'], 2000, delta=20, msg=f'lookahead {la}, frame {i}: the second shot')
+            self.assertEqual(got[40]['cut'], 1, f'lookahead {la}: the change is a cut')
+            self.assertEqual(sum(got[i]['cut'] for i in range(1, 80) if i != 40), 0,
+                             f'lookahead {la}: no cut inside a shot')
+        # switched off, or a picture without the figure: the measured peak, moving with the frames
+        off = self.replay(0, frames, dv_peak=0)
+        sps = [off[i]['sp'] for i in range(5, 40)]
+        self.assertGreater(max(sps) - min(sps), 20)
+        plain = self.replay(0, [{k: v for k, v in x.items() if k != 'dvmax'} for x in frames])
+        self.assertEqual([round(plain[i]['sp'], 1) for i in range(80)], [round(off[i]['sp'], 1) for i in range(80)])
+        # a shot darker than the engine's floor is mapped from the floor, as a measured one is
+        low = self.replay(0, [dict(x, dvmax=code(30)) for x in frames[:20]])
+        self.assertAlmostEqual(low[10]['sp'], 92, delta=3)
+
     def test_lldv_target_is_a_ceiling(self):
         # the player mapped the picture to 1037 nits; a few pixels read above it (bin 100: about 1300)
         frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b100=3000)} for i in range(30)]

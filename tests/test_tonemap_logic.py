@@ -76,7 +76,10 @@ class TonemapLogicTest(unittest.TestCase):
 
     def test_window(self):
         for n in ('frame_grows', 'bars_found', 'probe_then_shrink', 'flip_bars', 'mode0_no_bars',
-                  'mode1_bars_again', 'mode3_no_bars', 'manual_then_bars'):
+                  'mode1_bars_again', 'mode3_no_bars', 'manual_then_bars',
+                  'given_at_once', 'given_stays', 'given_wrong_corrected', 'given_changes',
+                  'given_uneven_left_to_search', 'given_absurd_left_to_search',
+                  'given_refused_then_found', 'given_with_crop_left_to_search'):
             with self.subTest(n):
                 self.check(n)
 

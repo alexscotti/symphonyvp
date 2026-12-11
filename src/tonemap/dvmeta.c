@@ -69,7 +69,9 @@ static unsigned int p_head, p_count;
 #define DV_L1_RING 64
 static struct {
 	u32 seq, v[3];
-} l1_of[DV_L1_RING];			/* each read frame's level 1, by its capture count */
+	u32 bars[4];			/* level 5: left right top bottom */
+	bool has_bars;
+} l1_of[DV_L1_RING];			/* each read frame's levels 1 and 5, by its capture count */
 static DEFINE_SPINLOCK(m_lock);
 static DECLARE_WAIT_QUEUE_HEAD(m_wait);
 static struct task_struct *worker;
@@ -187,9 +189,10 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq)
 		bin2hex(dv_meta_payload, payload, r);
 		dv_meta_payload[2 * r] = 0;
 		{
-			u32 v[3] = { 0, 0, 0 };
+			u32 v[3] = { 0, 0, 0 }, v5[4] = { 0, 0, 0, 0 };
 			s32 ma[9], mg[9];
 			unsigned long flags;
+			bool has5 = dvm_level(payload, r, 5, v5, 4) == 4;
 
 			if (dvm_level(payload, r, 1, v, 3) != 3)
 				v[0] = v[1] = v[2] = 0;
@@ -199,6 +202,8 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq)
 			l1[2] = v[2];
 			l1_of[seq % DV_L1_RING].seq = seq;
 			memcpy(l1_of[seq % DV_L1_RING].v, v, sizeof(v));
+			memcpy(l1_of[seq % DV_L1_RING].bars, v5, sizeof(v5));
+			l1_of[seq % DV_L1_RING].has_bars = has5;
 			spin_unlock_irqrestore(&m_lock, flags);
 			/* the look-ahead's measurement of this frame, with its own figures */
 			if (dvm_matrices(payload, r, ma, mg) == 0)
@@ -268,6 +273,28 @@ void dvmeta_l1_of(u32 seq, u32 *three)
 		for (i = 0; i < 3; i++)
 			three[i] = on ? l1[i] : 0;
 	spin_unlock_irqrestore(&m_lock, flags);
+}
+
+bool dvmeta_active(void)
+{
+	return READ_ONCE(dv_meta) != 0;
+}
+
+/* tonemap_main.c (the vsync path): the bars the shown frame names. */
+bool dvmeta_bars_of(u32 seq, u32 *four)
+{
+	unsigned long flags;
+	bool have = false;
+
+	if (!READ_ONCE(dv_meta) || !seq)
+		return false;
+	spin_lock_irqsave(&m_lock, flags);
+	if (l1_of[seq % DV_L1_RING].seq == seq && l1_of[seq % DV_L1_RING].has_bars) {
+		memcpy(four, l1_of[seq % DV_L1_RING].bars, 4 * sizeof(u32));
+		have = true;
+	}
+	spin_unlock_irqrestore(&m_lock, flags);
+	return have;
 }
 
 int dvmeta_init(void)

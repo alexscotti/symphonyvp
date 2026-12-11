@@ -724,6 +724,7 @@ def test_dolby_vision_picture_in_the_status(monkeypatch):
         sig = vpapi.input_signal()
         assert sig.get('dolby_vision_picture') == want, text
         assert sig['dolby_vision'] and not sig['lldv']
+        assert sig['eotf'] == 'PQ', 'standard Dolby Vision is PQ, whatever the receiver reads without an HDR infoframe'
 
 
 def test_input_lldv_survives_the_receivers_flag_gap(monkeypatch):

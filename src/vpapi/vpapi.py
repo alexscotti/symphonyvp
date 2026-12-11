@@ -1028,13 +1028,16 @@ def input_signal():
     if cs and 'YUV422' in cs:
         depth = 12
     lldv = input_lldv()
+    dolby_vision = lldv or (field('Dolby Vision') or '0') != '0'   # the same flags: see input_lldv
     return {'present': True, 'width': width, 'height': height,
             'rate': round(int(fr) / 100, 3) if fr and fr.isdigit() else None,
             'colour_format': cs.split('-', 1)[-1] if cs else None,
             'depth': depth,
-            # LLDV is PQ video with no HDR infoframe (the kernel's vp_lldv labels it so)
-            'eotf': 'PQ' if lldv or '2048' in eotf or '2084' in eotf else ('HLG' if 'HLG' in eotf else 'SDR'),
-            'dolby_vision': lldv or (field('Dolby Vision') or '0') != '0',   # the same flags: see input_lldv
+            # Dolby Vision is PQ with no HDR infoframe, so the receiver's EOTF reads SDR for
+            # it: low latency is PQ video (the kernel's vp_lldv labels it so), the standard
+            # kind PQ-coded I P T (tonemap.ko labels its frames so)
+            'eotf': 'PQ' if dolby_vision or '2048' in eotf or '2084' in eotf else ('HLG' if 'HLG' in eotf else 'SDR'),
+            'dolby_vision': dolby_vision,
             **hdr_metadata(),
             'lldv': lldv,
             # a standard (TV-led) Dolby Vision input: does its picture arrive whole?

@@ -47,6 +47,17 @@
 static uint dv_meta;
 module_param(dv_meta, uint, 0644);
 MODULE_PARM_DESC(dv_meta, "read the metadata of a standard Dolby Vision input: 1 on, 0 off (default)");
+/* EXPERIMENT (2026-12-10): show such a picture. Its frames are marked as the
+ * 12-bit tunnel's (kernel patch 0013: a Dolby core unpacks them to 12 bits)
+ * and labelled PQ / BT.2020 as the kernel's vp_lldv labels a low-latency
+ * input, so the HDR10 path takes them. The colours are then still wrong: the
+ * samples are I, P and T, not Y, Cb and Cr. */
+static uint dv_show;
+module_param(dv_show, uint, 0644);
+MODULE_PARM_DESC(dv_show, "experiment: mark a standard Dolby Vision frame for the tunnel unpack and as PQ: 1 on, 0 off (default)");
+#ifndef VIDTYPE_EXT_VP_TUNNEL
+#define VIDTYPE_EXT_VP_TUNNEL 0x8000	/* kernel patch 0013 */
+#endif
 static char dv_meta_state[96] = "idle";
 module_param_string(dv_meta_state, dv_meta_state, sizeof(dv_meta_state), 0444);
 static char dv_meta_payload[2 * DVM_MAX_PAYLOAD + 1] = "";
@@ -86,6 +97,20 @@ void dvmeta_frame(struct vframe_s *vf, u32 seq)
 	next.have = true;
 	spin_unlock_irqrestore(&m_lock, flags);
 	wake_up(&m_wait);
+}
+
+/* hold.c, as a frame is taken from vdin (interrupt context). */
+void dvmeta_mark(struct vframe_s *vf)
+{
+	if (!READ_ONCE(dv_show) || !READ_ONCE(dv_meta) || (vf->type & VIDTYPE_COMPRESS))
+		return;
+	vf->type_ext |= VIDTYPE_EXT_VP_TUNNEL;
+	vf->prop.master_display_colour.present_flag = false;
+	vf->signal_type |= (1 << 29);
+	vf->signal_type &= ~(1 << 25);
+	vf->signal_type = (9 << 16) | (vf->signal_type & ~0xFF0000);
+	vf->signal_type = (16 << 8) | (vf->signal_type & ~0xFF00);
+	vf->signal_type = (9 << 0) | (vf->signal_type & ~0xFF);
 }
 
 /* The hold was emptied (a new signal): the counts start again. */

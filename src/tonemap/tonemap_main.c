@@ -126,6 +126,7 @@ void hold_frame_in(struct vframe_s *vf, u32 seq)
 	}
 
 	capture_frame(vf, seq);
+	dvmeta_frame(vf, seq);
 	if (vf_described)
 		return;
 	vf_described = true;
@@ -139,6 +140,7 @@ void hold_frame_in(struct vframe_s *vf, u32 seq)
 void hold_reset(void)
 {
 	vf_described = false;
+	dvmeta_reset();
 }
 
 struct aml_tmo_reg_sw *tmo_fw_param_get(void);
@@ -556,8 +558,15 @@ static int __init tonemap_init(void)
 		misc_deregister(&tm_dev);
 		return ret;
 	}
+	ret = dvmeta_init();
+	if (ret) {
+		capture_exit();
+		misc_deregister(&tm_dev);
+		return ret;
+	}
 	ret = hold_init();
 	if (ret) {
+		dvmeta_exit();
 		capture_exit();
 		misc_deregister(&tm_dev);
 		return ret;
@@ -573,6 +582,7 @@ static void __exit tonemap_exit(void)
 	cancel_delayed_work_sync(&clip_work);
 	lut3d_exit();
 	hold_exit();
+	dvmeta_exit();
 	capture_exit();
 	WRITE_ONCE(tmo->pre_hdr10_tmo_alg, NULL);
 	vp_hdr_hist_window_set(0, 0, 0, 0, 0);	/* the whole frame again */

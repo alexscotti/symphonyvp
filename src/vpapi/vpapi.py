@@ -990,6 +990,14 @@ def input_lldv():
     return False
 
 
+DV_PICTURE = '/run/symphonyvp/dv_picture'
+
+
+def dv_picture():
+    word = (read_text(DV_PICTURE) or '').strip()
+    return {'dolby_vision_picture': word} if word in ('ok', 'damaged') else {}
+
+
 def input_signal():
     """The HDMI input as the receiver reports it (absent fields: unknown)."""
     t = read_text('/sys/class/hdmirx/hdmirx0/info') or ''
@@ -1019,6 +1027,10 @@ def input_signal():
             'dolby_vision': lldv or (field('Dolby Vision') or '0') != '0',   # the same flags: see input_lldv
             **hdr_metadata(),
             'lldv': lldv,
+            # a standard (TV-led) Dolby Vision input: does its picture arrive whole?
+            # (vpin: 'ok', or 'damaged' when the source still sends it converted
+            # after the input was re-announced; absent while not known or not such an input)
+            **dv_picture(),
             # frame packed 3D: two eyes and the space between them (1080p, 720p, 576p, 480p)
             'frame_packed': height in FRAME_PACKED_LINES}
 

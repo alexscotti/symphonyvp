@@ -153,5 +153,83 @@ int main(void)
 			n += relock_step(&s3, 1, 1, 148500000, t, 15);
 		CHECK("relock_capturing", n == 0, "%d", n);
 	}
+	{	/* which Dolby Vision the receiver names */
+		CHECK("dv_kind", dv_kind("DolbyVision-Std") == 2 && dv_kind("DolbyVision-Lowlatency\n") == 1 &&
+		      dv_kind("SDR") == 0 && dv_kind("HDR10-GAMMA_ST2084") == 0 && dv_kind("") == 0 && dv_kind(NULL) == 0,
+		      "%d %d %d", dv_kind("DolbyVision-Std"), dv_kind("DolbyVision-Lowlatency"), dv_kind("SDR"));
+	}
+	{	/* the damaged-picture watchdog; 5 steps a second, 24 frames a second */
+		struct dvfix d = { 0 };
+		int n = 0, r;
+		/* a whole picture from the first frame: nothing, ever */
+		for (int i = 0; i < 500; i++)
+			n += dvfix_step(&d, 1, 1, i * 5, 0, 1000 + i * 0.2) != DVFIX_NONE;
+		CHECK("dvfix_whole_never", n == 0, "%d", n);
+		/* other inputs (the counts are another capture's leftovers): nothing */
+		struct dvfix o = { 0 };
+		n = 0;
+		for (int i = 0; i < 500; i++)
+			n += dvfix_step(&o, 1, 0, 0, 5000, 1000 + i * 0.2) != DVFIX_NONE;
+		CHECK("dvfix_other_input_never", n == 0, "%d", n);
+		/* damaged: not before 2 s and 24 frames, then one re-announce */
+		struct dvfix b = { 0 };
+		double at = 0;
+		n = 0;
+		for (int i = 0; i < 25; i++) {		/* 5 s of one capture */
+			r = dvfix_step(&b, 1, 1, 0, i * 5, 1000 + i * 0.2);
+			if (r == DVFIX_REANNOUNCE && !n++)
+				at = i * 0.2;
+		}
+		CHECK("dvfix_first_at_2s", at >= 2.0 && at < 2.3 && b.tries >= 1, "at %.1f, tries %d", at, b.tries);
+		/* the usual course: each re-announce drops the signal for 6 s, the next
+		 * start is damaged again: three tries, then it is said once and left */
+		struct dvfix c = { 0 };
+		int ann = 0, gave = 0, good = 0;
+		double t = 1000;
+		for (int round = 0; round < 8; round++) {
+			for (int i = 0; i < 30; i++, t += 0.2)		/* capturing, damaged */
+				switch (dvfix_step(&c, 1, 1, 0, i * 5, t)) {
+				case DVFIX_REANNOUNCE: ann++; i = 30; break;
+				case DVFIX_GAVE_UP: gave++; break;
+				case DVFIX_GOOD: good++; break;
+				}
+			for (int i = 0; i < 30; i++, t += 0.2)		/* 6 s without a capture */
+				dvfix_step(&c, 0, 0, 0, 0, t);
+		}
+		CHECK("dvfix_three_then_said_once", ann == 3 && gave == 1 && good == 0, "%d re-announces, said %d, good %d", ann, gave, good);
+		/* the second start comes whole: said once, counted from nothing again */
+		struct dvfix g = { 0 };
+		ann = gave = good = 0;
+		t = 1000;
+		for (int i = 0; i < 30; i++, t += 0.2)
+			if (dvfix_step(&g, 1, 1, 0, i * 5, t) == DVFIX_REANNOUNCE) { ann++; break; }
+		for (int i = 0; i < 30; i++, t += 0.2)
+			dvfix_step(&g, 0, 0, 0, 0, t);
+		for (int i = 0; i < 100; i++, t += 0.2)
+			good += dvfix_step(&g, 1, 1, 1 + i * 5, 0, t) == DVFIX_GOOD;
+		CHECK("dvfix_good_after_retry", ann == 1 && good == 1 && g.tries == 0, "%d %d tries %d", ann, good, g.tries);
+		/* a few damaged frames at the start of a whole picture (the first frames
+		 * of a capture): no re-announce */
+		struct dvfix e = { 0 };
+		n = 0;
+		for (int i = 0; i < 100; i++)
+			n += dvfix_step(&e, 1, 1, i < 3 ? 0 : (i - 3) * 5, i < 3 ? i * 5 : 10, 1000 + i * 0.2) != DVFIX_NONE;
+		CHECK("dvfix_slow_start", n == 0, "%d", n);
+		/* given up, then another kind of input, then damaged again: tried again */
+		ann = 0;
+		for (int i = 0; i < 10; i++, t += 0.2)
+			dvfix_step(&c, 1, 0, 0, 0, t);
+		for (int i = 0; i < 30; i++, t += 0.2)
+			ann += dvfix_step(&c, 1, 1, 0, i * 5, t) == DVFIX_REANNOUNCE;
+		CHECK("dvfix_again_after_other_input", ann >= 1, "%d", ann);
+		/* given up, the source away for 20 s (off, or another one), damaged again: tried again */
+		struct dvfix f = { .tries = DVFIX_TRIES, .gave_up = 1 };
+		ann = 0;
+		for (int i = 0; i < 110; i++, t += 0.2)
+			dvfix_step(&f, 0, 0, 0, 0, t);
+		for (int i = 0; i < 30; i++, t += 0.2)
+			ann += dvfix_step(&f, 1, 1, 0, i * 5, t) == DVFIX_REANNOUNCE;
+		CHECK("dvfix_again_after_absence", ann >= 1, "%d", ann);
+	}
 	return fails != 0;
 }

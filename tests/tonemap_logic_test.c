@@ -5,7 +5,9 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "capture_math.h"
+#include "dvmeta_math.h"
 
 static int fails;
 #define CHECK(name, cond, ...) do { if (cond) printf("ok %s\n", name); \
@@ -69,6 +71,78 @@ int main(void)
 		CHECK("bars_absurd_whole", y0 == 0 && y1 == 540 && x0 == 0 && x1 == 960, "%u %u %u %u", y0, y1, x0, x1);
 		bar_rows(0, 0, 0, 0, 0, 0, 960, 540, &y0, &y1, &x0, &x1);
 		CHECK("bars_unknown_frame", y0 == 0 && y1 == 540 && x0 == 0 && x1 == 960, "%u %u %u %u", y0, y1, x0, x1);
+	}
+	{	/* the metadata in a TV-led Dolby Vision frame (frames captured on the Cube) */
+		static u8 top[46080], pk[DVM_MAX_PKTS * DVM_PKT], pay[DVM_MAX_PAYLOAD], want[DVM_MAX_PAYLOAD];
+		const char *dir = getenv("VP_TEST_DATA");
+		char path[512];
+		FILE *f;
+		size_t wn = 0;
+		u32 n;
+		int r;
+
+		CHECK("dvm_crc_check_value", dvm_crc((const u8 *)"123456789", 9) == 0x0376e6e7, "%08x",
+		      dvm_crc((const u8 *)"123456789", 9));
+		CHECK("dvm_lines", dvm_lines(3840, 15) == 4 && dvm_lines(1920, 15) == 8 && dvm_lines(0, 15) == 0,
+		      "%u %u", dvm_lines(3840, 15), dvm_lines(1920, 15));
+		snprintf(path, sizeof(path), "%s/tvled_payload.bin", dir ? dir : ".");
+		f = fopen(path, "rb");
+		if (f) { wn = fread(want, 1, sizeof(want), f); fclose(f); }
+		snprintf(path, sizeof(path), "%s/tvled_top_intact.bin", dir ? dir : ".");
+		f = fopen(path, "rb");
+		n = 0; r = -100;
+		if (f && fread(top, 1, sizeof(top), f) == sizeof(top)) {
+			n = dvm_extract(top, 11520, 3840, 4, DVM_M_RGB, pk, DVM_MAX_PKTS);
+			r = dvm_assemble(pk, n, pay, sizeof(pay));
+		}
+		if (f) fclose(f);
+		CHECK("dvm_intact_packets", n == 15 && DVM_TYPE(pk[0]) == DVM_START && dvm_crc_ok(pk) &&
+		      dvm_crc_ok(pk + 3 * DVM_PKT) && DVM_TYPE(pk[3 * DVM_PKT]) == DVM_TAIL, "%u packets, first %02x", n, pk[0]);
+		CHECK("dvm_intact_payload", r == 136 && wn == 136 && !memcmp(pay, want, 136), "assemble %d, expected file %zu bytes", r, wn);
+		if (r == 136) {		/* one copy of each packet damaged: the others serve */
+			pk[10] ^= 1; pk[4 * DVM_PKT + 20] ^= 0x80;
+			r = dvm_assemble(pk, n, pay, sizeof(pay));
+			CHECK("dvm_damaged_copy", r == 136 && !memcmp(pay, want, 136), "%d", r);
+			pk[DVM_PKT + 10] ^= 1; pk[2 * DVM_PKT + 10] ^= 1;	/* every copy of the first */
+			CHECK("dvm_no_first", dvm_assemble(pk, n, pay, sizeof(pay)) == DVM_E_NOCRC, "%d", dvm_assemble(pk, n, pay, sizeof(pay)));
+			CHECK("dvm_too_few", dvm_assemble(pk, 0, pay, sizeof(pay)) == DVM_E_NOCRC, "taken from no packets");
+		}
+		/* too few lines for the second packet's copies: said so, nothing made up */
+		n = dvm_extract(top, 11520, 3840, 1, DVM_M_RGB, pk, DVM_MAX_PKTS);
+		r = dvm_assemble(pk, n, pay, sizeof(pay));
+		CHECK("dvm_short", n == 3 && r == DVM_E_SHORT, "%u packets, %d", n, r);
+		CHECK("dvm_bad_shape", dvm_extract(top, 11519, 3840, 4, DVM_M_RGB, pk, DVM_MAX_PKTS) == 0 &&
+		      dvm_extract(top, 11520, 3848, 4, DVM_M_RGB, pk, DVM_MAX_PKTS) == 0, "an unaligned or short line taken");
+		/* a YCbCr 4:4:4 link: the bytes in another order, the same payload; read as
+		 * the other order, nothing */
+		snprintf(path, sizeof(path), "%s/tvled_top_intact_ycc.bin", dir ? dir : ".");
+		f = fopen(path, "rb");
+		n = 0; r = -100;
+		if (f && fread(top, 1, sizeof(top), f) == sizeof(top)) {
+			int wrong;
+
+			n = dvm_extract(top, 11520, 3840, 4, DVM_M_RGB, pk, DVM_MAX_PKTS);
+			wrong = dvm_assemble(pk, n, pay, sizeof(pay));
+			n = dvm_extract(top, 11520, 3840, 4, DVM_M_YCC, pk, DVM_MAX_PKTS);
+			r = dvm_assemble(pk, n, pay, sizeof(pay));
+			CHECK("dvm_ycc_wrong_order", wrong == DVM_E_NOCRC, "%d", wrong);
+		}
+		if (f) fclose(f);
+		CHECK("dvm_ycc_payload", r == 136 && wn == 136 && !memcmp(pay, want, 136), "assemble %d", r);
+		CHECK("dvm_bad_order", dvm_extract(top, 11520, 3840, 4, 3, pk, DVM_MAX_PKTS) == 0, "byte 3 of 3 read");
+		/* the same picture sent through a 4:4:4 to 4:2:2 conversion: no CRC is right */
+		snprintf(path, sizeof(path), "%s/tvled_top_averaged.bin", dir ? dir : ".");
+		f = fopen(path, "rb");
+		n = 0; r = -100;
+		if (f && fread(top, 1, sizeof(top), f) == sizeof(top)) {
+			n = dvm_extract(top, 11520, 3840, 4, DVM_M_RGB, pk, DVM_MAX_PKTS);
+			r = dvm_assemble(pk, n, pay, sizeof(pay));
+		}
+		if (f) fclose(f);
+		CHECK("dvm_averaged", n == 15 && r == DVM_E_NOCRC, "%u packets, %d", n, r);
+		memset(top, 0, sizeof(top));		/* a black picture that is not Dolby Vision */
+		n = dvm_extract(top, 11520, 3840, 4, DVM_M_RGB, pk, DVM_MAX_PKTS);
+		CHECK("dvm_black", dvm_assemble(pk, n, pay, sizeof(pay)) < 0, "metadata found in black");
 	}
 	return fails != 0;
 }

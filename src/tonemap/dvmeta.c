@@ -4,12 +4,13 @@
  * (part of tonemap.ko; the format is in dvmeta_math.h).
  *
  * With dv_meta set (the capture's starter sets it for an input the receiver
- * calls Dolby Vision, not low latency), each captured frame's top lines are
- * read from vdin's buffer by a kernel thread and the metadata packets checked.
- * Today this answers one question: does the picture arrive whole? A source
- * that damages it (dvmeta_math.h) gives no packet with a right CRC, and the
- * starter then has the source start its output again. The payload of the last
- * good frame is kept for whoever reads it next.
+ * calls Dolby Vision, not low latency), each captured frame is marked to be
+ * shown as what it is (dvmeta_mark) and its top lines are read from vdin's
+ * buffer by a kernel thread and the metadata packets checked. That answers:
+ * does the picture arrive whole? A source that damages it (dvmeta_math.h)
+ * gives no packet with a right CRC, and the starter then has the source start
+ * its output again. The payload of the last good frame is kept: the starter
+ * takes the picture's two matrices from it.
  *
  * Where the frame is: for this input vdin hands on a plain frame, one plane,
  * not compressed, holding the picture as it arrived, three bytes a pixel
@@ -47,14 +48,6 @@
 static uint dv_meta;
 module_param(dv_meta, uint, 0644);
 MODULE_PARM_DESC(dv_meta, "read the metadata of a standard Dolby Vision input: 1 on, 0 off (default)");
-/* EXPERIMENT (2026-12-10): show such a picture. Its frames are marked as the
- * 12-bit tunnel's (kernel patch 0013: a Dolby core unpacks them to 12 bits)
- * and labelled PQ / BT.2020 as the kernel's vp_lldv labels a low-latency
- * input, so the HDR10 path takes them. The colours are then still wrong: the
- * samples are I, P and T, not Y, Cb and Cr. */
-static uint dv_show;
-module_param(dv_show, uint, 0644);
-MODULE_PARM_DESC(dv_show, "experiment: mark a standard Dolby Vision frame for the tunnel unpack and as PQ: 1 on, 0 off (default)");
 #ifndef VIDTYPE_EXT_VP_TUNNEL
 #define VIDTYPE_EXT_VP_TUNNEL 0x8000	/* kernel patch 0013 */
 #endif
@@ -99,10 +92,15 @@ void dvmeta_frame(struct vframe_s *vf, u32 seq)
 	wake_up(&m_wait);
 }
 
-/* hold.c, as a frame is taken from vdin (interrupt context). */
+/* hold.c, as a frame is taken from vdin (interrupt context): shown as what it
+ * is. The frame is marked as the 12-bit tunnel's (kernel patch 0013: a Dolby
+ * core unpacks it to 12 bits) and labelled PQ / BT.2020 as the kernel's
+ * vp_lldv labels a low-latency input, so the HDR10 path takes it. Its samples
+ * are I, P and T: the HDR block's matrices for that are the starter's to set
+ * (kernel patch 0015, vp_ipt). */
 void dvmeta_mark(struct vframe_s *vf)
 {
-	if (!READ_ONCE(dv_show) || !READ_ONCE(dv_meta) || (vf->type & VIDTYPE_COMPRESS))
+	if (!READ_ONCE(dv_meta) || (vf->type & VIDTYPE_COMPRESS))
 		return;
 	vf->type_ext |= VIDTYPE_EXT_VP_TUNNEL;
 	vf->prop.master_display_colour.present_flag = false;

@@ -1,0 +1,192 @@
+SymphonyVP: a standard ("TV-led") Dolby Vision input shown
+
+Such a picture is 12-bit 4:2:2 in an 8-bit 4:4:4 container whose samples are
+I, P and T. tonemap.ko marks its frames as the 12-bit tunnel's (patch 0013:
+the TV core unpacks them) and labels them PQ / BT.2020, so the HDR10 path
+takes them. What the kernel adds:
+
+- vdin (vp_tvled_order, on by default): over a link the source announces as
+  YCbCr 4:4:4 the three bytes of a pixel are stored in the order they have
+  over an RGB link (chroma's top 8 bits, luma's top 8 bits, the low nibbles),
+  the order the unpacking core takes.
+- amvecm (vp_ipt, off by default; vp_ipt_in, vp_ipt_gmut): the VD1 HDR
+  block's input matrix is I P T -> L' M' S' with the pre-offsets 0, -512,
+  -512, and its gamut matrix is its own times L M S -> BT.2020 RGB. The
+  capture's starter sets them from the picture's metadata for such an input
+  and bumps vp_oe_seq (patch 0004).
+
+Measured on the Cube 2026-12-10 with the same registers written by hand
+(a paused UHD Blu-ray frame from an AM9): the block's histogram of
+max(R,G,B) against an offline decode of the captured frame, 90 % of pixels
+below 62 against 67 nits, 99 % below 1056 against 983, 99.9 % below 1407
+against 1511; before the matrices the frame peak read 5320 nits, after 1508
+(the film's own figure for the frame: 1705).
+
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c	2026-12-10 19:36:58
++++ b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c	2026-12-10 19:37:37
+@@ -1302,6 +1302,35 @@
+ 	return gmut_shift;
+ }
+ 
++/* SymphonyVP: a standard ("TV-led") Dolby Vision picture's samples are I, P
++ * and T (full range, P and T offset by half), not Y, Cb and Cr. With vp_ipt
++ * set, the VD1 HDR block's input matrix is vp_ipt_in (I P T -> L' M' S', 1024
++ * is one; the pre-offsets 0, -512, -512 and no post-offset), and its gamut
++ * matrix, which works in light, is the block's own times vp_ipt_gmut (L M S ->
++ * BT.2020 RGB, 2048 is one). The matrices come with the picture (its
++ * metadata: tonemap.ko's dvmeta.c reads it, the capture's starter writes
++ * them here and bumps vp_oe_seq so the block is programmed again). The
++ * defaults are the ones measured on the Cube on 2026-12-10 (a UHD Blu-ray).
++ * 0 (the default): off.
++ */
++static uint vp_ipt;
++module_param(vp_ipt, uint, 0664);
++MODULE_PARM_DESC(vp_ipt, "\n the VD1 picture is I P T (standard Dolby Vision): 1 on, 0 off\n");
++static int vp_ipt_in[9] = { 1024, 100, 210, 1024, -117, 136, 1024, 33, -693 };
++static int num_vp_ipt_in = 9;
++module_param_array(vp_ipt_in, int, &num_vp_ipt_in, 0664);
++MODULE_PARM_DESC(vp_ipt_in, "\n I P T -> L' M' S', 1024 is one\n");
++static int vp_ipt_gmut[9] = { 6632, -4762, 178, -1473, 3846, -325, -6, -146, 2200 };
++static int num_vp_ipt_gmut = 9;
++module_param_array(vp_ipt_gmut, int, &num_vp_ipt_gmut, 0664);
++MODULE_PARM_DESC(vp_ipt_gmut, "\n L M S -> BT.2020 RGB in light, 2048 is one\n");
++
++static bool vp_ipt_now(enum hdr_module_sel module_sel, struct hdr_proc_mtx_param_s *p)
++{
++	return vp_ipt && module_sel == VD1_HDR && p && p->mtx_on &&
++	       num_vp_ipt_in == 9 && num_vp_ipt_gmut == 9;
++}
++
+ /*in/out matrix*/
+ void set_hdr_matrix(enum hdr_module_sel module_sel,
+ 		    enum hdr_matrix_sel mtx_sel,
+@@ -1933,8 +1962,24 @@
+ 	}
+ 
+ 	if (mtx_sel == HDR_IN_MTX) {
++		int vp_pre[3], vp_pos[3];
++
+ 		for (i = 0; i < MTX_NUM_PARAM; i++)
+ 			in_mtx[i] = hdr_mtx_param->mtx_in[i];
++		for (i = 0; i < 3; i++) {
++			vp_pre[i] = hdr_mtx_param->mtxi_pre_offset[i];
++			vp_pos[i] = hdr_mtx_param->mtxi_pos_offset[i];
++		}
++		if (vp_ipt_now(module_sel, hdr_mtx_param)) {	/* SymphonyVP */
++			for (i = 0; i < 9; i++)
++				in_mtx[i] = vp_ipt_in[i];
++			vp_pre[0] = 0;
++			vp_pre[1] = -512;
++			vp_pre[2] = -512;
++			vp_pos[0] = 0;
++			vp_pos[1] = 0;
++			vp_pos[2] = 0;
++		}
+ 
+ 		pr_csc(64, "hdr: in_mtx on %d only %d = %x,%x %x %x %x %x,%x\n",
+ 			hdr_mtx_param->mtx_on,
+@@ -1980,15 +2025,15 @@
+ 		VSYNC_WRITE_VPP_REG_VPP_SEL(MATRIXI_COEF22,
+ 				    in_mtx[2 * 3 + 2], vpp_sel);
+ 		VSYNC_WRITE_VPP_REG_VPP_SEL(MATRIXI_OFFSET0_1,
+-				    (hdr_mtx_param->mtxi_pos_offset[0] << 16) |
+-				    (hdr_mtx_param->mtxi_pos_offset[1] & 0xFFF), vpp_sel);
++				    (vp_pos[0] << 16) |
++				    (vp_pos[1] & 0xFFF), vpp_sel);
+ 		VSYNC_WRITE_VPP_REG_VPP_SEL(MATRIXI_OFFSET2,
+-				    hdr_mtx_param->mtxi_pos_offset[2], vpp_sel);
++				    vp_pos[2], vpp_sel);
+ 		VSYNC_WRITE_VPP_REG_VPP_SEL(MATRIXI_PRE_OFFSET0_1,
+-				    (hdr_mtx_param->mtxi_pre_offset[0] << 16) |
+-				    (hdr_mtx_param->mtxi_pre_offset[1] & 0xFFF), vpp_sel);
++				    (vp_pre[0] << 16) |
++				    (vp_pre[1] & 0xFFF), vpp_sel);
+ 		VSYNC_WRITE_VPP_REG_VPP_SEL(MATRIXI_PRE_OFFSET2,
+-				    hdr_mtx_param->mtxi_pre_offset[2], vpp_sel);
++				    vp_pre[2], vpp_sel);
+ 	} else if (mtx_sel == HDR_GAMUT_MTX) {
+ 		u32 ogain_lut_148 = hdr_lut_param->ogain_lut[148];
+ 
+@@ -1997,6 +2042,26 @@
+ 				hdr_mtx_param->mtx_gamut[i];
+ 		/* TODO: use hdr_mtx_param->gmut_shift directly */
+ 		gmut_shift = calc_gmut_shift(hdr_mtx_param);
++		if (vp_ipt_now(module_sel, hdr_mtx_param)) {
++			/* SymphonyVP: the block's own matrix (1 << its shift is one)
++			 * after L M S -> RGB (2048 is one): the product at 2048
++			 */
++			int own[3][3], sh = gmut_shift & 0xf, r, c, k;
++
++			for (r = 0; r < 3; r++)
++				for (c = 0; c < 3; c++)
++					own[r][c] = gmut_coef[r][c];
++			for (r = 0; r < 3; r++)
++				for (c = 0; c < 3; c++) {
++					s64 v = 0;
++
++					for (k = 0; k < 3; k++)
++						v += (s64)own[r][k] * vp_ipt_gmut[k * 3 + c];
++					v = sh ? (v + (1LL << (sh - 1))) >> sh : v;
++					gmut_coef[r][c] = clamp_t(s64, v, -32768, 32767);
++				}
++			gmut_shift = 11 | (gmut_shift & 0x10);
++		}
+ 
+ 		for (i = 0; i < 3; i++)
+ 			c_gain_lim_coef[i] =
+diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-10 19:36:58
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-10 19:37:37
+@@ -1316,6 +1316,11 @@
+ 		vdin_data_bus_1 = VDIN_MAP_Y_G;
+ 		vdin_data_bus_2 = VDIN_MAP_RCR;
+ 	}
++	if (vdin_vp_tvled_ycc(devp)) {	/* SymphonyVP: stored as over an RGB link */
++		vdin_data_bus_0 = VDIN_MAP_RCR;
++		vdin_data_bus_1 = VDIN_MAP_Y_G;
++		vdin_data_bus_2 = VDIN_MAP_BPB;
++	}
+ 
+ 	wr_bits(offset, VDIN_COM_CTRL0, vdin_mux, VDIN_SEL_BIT, VDIN_SEL_WID);
+ 	wr_bits(offset, VDIN_COM_CTRL0, vdin_data_bus_0,
+@@ -5370,6 +5375,28 @@
+ static uint vp_422_tunnel_off;
+ module_param(vp_422_tunnel_off, uint, 0664);
+ MODULE_PARM_DESC(vp_422_tunnel_off, "\n keep the 4:2:2 tunnel off\n");
++
++/* SymphonyVP: a standard ("TV-led") Dolby Vision input is 12-bit 4:2:2 in an
++ * 8-bit 4:4:4 container, a pixel's three bytes the chroma sample's top 8 bits,
++ * luma's top 8 bits and both low nibbles. vdin stores them in that order over
++ * a link the source announces as RGB, and as luma, nibbles, chroma over one
++ * announced as YCbCr 4:4:4 (measured on the Cube 2026-12-10: the same source,
++ * its link format left to its kernel and set by its player). With
++ * vp_tvled_order (the default) the second is stored as the first, the order
++ * the cores that unpack the tunnel take (patch 0013). 0: as it arrives.
++ */
++static uint vp_tvled_order = 1;
++module_param(vp_tvled_order, uint, 0664);
++MODULE_PARM_DESC(vp_tvled_order, "\n a standard Dolby Vision input over YCbCr 4:4:4 stored in the RGB link's order: 1 on, 0 as it arrives\n");
++
++bool vdin_vp_tvled_ycc(struct vdin_dev_s *devp)
++{
++	return vp_tvled_order && !K_FORCE_DV_ON &&
++	       devp->dtdata->hw_ver == VDIN_HW_T7 && devp->index == 0 &&
++	       IS_HDMI_SRC(devp->parm.port) &&
++	       devp->dv.dv_flag && !devp->dv.low_latency &&
++	       devp->prop.color_format == TVIN_YUV444;
++}
+ 
+ bool vdin_vp_tunnel(struct vdin_dev_s *devp)
+ {
+diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.h b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.h
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.h	2026-12-10 19:36:58
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.h	2026-12-10 19:37:37
+@@ -323,6 +323,7 @@
+ bool vdin_is_dolby_signal_in(struct vdin_dev_s *devp);
+ bool vdin_vp_lldv(struct vdin_dev_s *devp);
+ bool vdin_vp_tunnel(struct vdin_dev_s *devp);
++bool vdin_vp_tvled_ycc(struct vdin_dev_s *devp);	/* SymphonyVP */
+ void vdin_dolby_de_tunnel_to_12bit(struct vdin_dev_s *devp,
+ 				   unsigned int on_off);
+ void vdin_wr_frame_en(unsigned int ch, unsigned int on_off);

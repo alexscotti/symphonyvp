@@ -834,15 +834,17 @@ class Store:
             self.lldv = lldv
             self.write_engine()
 
-    def follow_eotf(self, eotf):
+    def follow_eotf(self, eotf, dolby_vision=False):
         """The input's transfer function now ('SDR', 'PQ', 'HLG'; None: no
         signal, the last one kept). An SDR picture is not tone mapped, so no
-        frames are held for it: the look-ahead would only delay it. Taken
+        frames are held for it: the look-ahead would only delay it. Dolby
+        Vision is not SDR, whatever its transfer function reads (the
+        display-led kind arrives in an 8-bit RGB signal marked SDR). Taken
         after two readings in a row (a source names its HDR a moment after
         the picture starts)."""
         if not eotf:
             return
-        sdr = eotf == 'SDR'
+        sdr = eotf == 'SDR' and not dolby_vision
         if sdr == self.sdr:
             self.sdr_seen = 0
             return
@@ -2459,7 +2461,7 @@ def main():
                 srv.store.follow_rate(sig.get('rate'))   # look-ahead in time
                 srv.store.follow_buffers(read_text(os.path.join(a.run_dir, 'vdin_buffers')))
                 srv.store.follow_lldv(sig.get('lldv'))
-                srv.store.follow_eotf(sig.get('eotf'))
+                srv.store.follow_eotf(sig.get('eotf'), sig.get('dolby_vision'))
                 if n % 5 == 0:
                     with srv.store.lock:
                         srv.store.write_kernel(srv.store.active())

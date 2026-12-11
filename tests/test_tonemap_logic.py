@@ -69,7 +69,8 @@ class TonemapLogicTest(unittest.TestCase):
         for n in ('dvm_crc_check_value', 'dvm_lines', 'dvm_intact_packets', 'dvm_intact_payload',
                   'dvm_damaged_copy', 'dvm_no_first', 'dvm_too_few', 'dvm_short', 'dvm_bad_shape',
                   'dvm_averaged', 'dvm_black', 'dvm_ycc_wrong_order', 'dvm_ycc_payload', 'dvm_bad_order',
-                  'dvm_level1', 'dvm_level5', 'dvm_level_absent', 'dvm_level_cut'):
+                  'dvm_level1', 'dvm_level5', 'dvm_level_absent', 'dvm_level_cut',
+                  'dvm_matrices', 'dvm_matrices_short', 'dvm_pixel_bins', 'dvm_pixel_black', 'dvm_pixel_white'):
             with self.subTest(n):
                 self.check(n)
 

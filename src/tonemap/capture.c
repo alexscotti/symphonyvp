@@ -63,6 +63,7 @@
 #include "tonemap_uapi.h"
 #include "hold.h"
 #include "capture_math.h"
+#include "dvmeta_math.h"
 
 static uint capture_step = 2;
 module_param(capture_step, uint, 0644);
@@ -117,6 +118,8 @@ void capture_frame(struct vframe_s *vf, u32 seq)
 	unsigned long flags;
 
 	if (!READ_ONCE(capture_hist))
+		return;
+	if (dvmeta_takes(vf))		/* a standard Dolby Vision frame: capture_dv, from dvmeta.c */
 		return;
 	/* the copy: one plane, linear; 4:2:2, 2 bytes a pixel, or the tunnel's 3
 	 * (tun_copy_ok: only the copy at a third of the width) */
@@ -234,6 +237,89 @@ static void measure(const struct pend *p)
 			  div64_u64(lane[2], lanes_n), div64_u64(lane[3], lanes_n));
 	scnprintf(capture_state, sizeof(capture_state), "measured %lu skipped %lu avg %llu us last %llu us %ux%u",
 		  n_done, n_skip, div64_u64(ns_total, n_done * 1000), div64_u64(ktime_get_ns() - t0, 1000), p->w, p->h);
+}
+
+/* dvmeta.c's thread: a standard Dolby Vision frame measured. It has no small
+ * copy: the stored picture itself is read (three bytes a pixel in 8-byte words
+ * stored last byte first: chroma's top 8 bits, luma's, the low nibbles; even
+ * pixels carry P, odd ones T), as many pixels as of the copy (capture_step 2:
+ * every 8th line and every 8th pixel pair of a 3840x2160 frame), each to light
+ * and its max(R,G,B) and luminance bins (dvmeta_math.h), with the frame's own
+ * matrices `a` and `g`. `l1`: the picture's figures for its shot, sent along. */
+void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
+		const s32 *a, const s32 *g, const u32 *l1)
+{
+	struct vp_tm_frame *r;
+	u8 *base;
+	u32 t, l, bot, rt, fw, fh, y0, y1, x0, x1, x, y, pixels = 0, n_row = 0;
+	u64 t0 = ktime_get_ns();
+	u32 step = READ_ONCE(capture_step) == 2 ? 2 : 1;
+	u32 ys = max_t(u32, 1, h / 540) * step, xs = 2 * max_t(u32, 1, w / 960) * step;
+	bool luma = READ_ONCE(capture_luma);
+
+	if (!READ_ONCE(capture_hist))
+		return;
+	if (!w || !h || stride < w * 3 || (stride & 7) || !pfn_valid(PHYS_PFN(phys))) {
+		n_skip++;
+		return;
+	}
+	base = page_address(pfn_to_page(PHYS_PFN(phys)));
+	if (!base) {
+		n_skip++;
+		return;
+	}
+	r = kzalloc(sizeof(*r), GFP_KERNEL);
+	if (!r)
+		return;
+	tm_bars(&t, &l, &bot, &rt, &fw, &fh);
+	bar_rows(t, l, bot, rt, fw, fh, w, h, &y0, &y1, &x0, &x1);
+	for (y = y0; y < y1; y += ys, n_row++) {
+		const u8 *row = base + (size_t)y * stride;
+		bool luma_row = luma && !(n_row & 1);
+		u32 n_pair = 0;
+
+		/* what vdin wrote, not what an earlier read of this line left in the cache */
+		codec_mm_dma_flush((void *)row, stride, DMA_FROM_DEVICE);
+		for (x = x0; x + 1 < x1; x += xs, n_pair++) {
+			u32 c0 = row[tun_at(x * 3)], i0 = row[tun_at(x * 3 + 1)], m0 = row[tun_at(x * 3 + 2)];
+			u32 c1 = row[tun_at(x * 3 + 3)], i1 = row[tun_at(x * 3 + 4)], m1 = row[tun_at(x * 3 + 5)];
+			int p12 = (c0 << 4) | (m0 >> 4), t12 = (c1 << 4) | (m1 >> 4);
+			unsigned int b, lb;
+
+			dvm_pixel_bins(a, g, (i0 << 4) | (m0 & 15), p12, t12, &b, &lb);
+			r->hist[b]++;
+			if (luma_row && !(n_pair & 1))
+				r->lhist[lb]++;
+			dvm_pixel_bins(a, g, (i1 << 4) | (m1 & 15), p12, t12, &b, &lb);
+			r->hist[b]++;
+			if (luma_row && !(n_pair & 1))
+				r->lhist[lb]++;
+			pixels += 2;
+		}
+		cond_resched();
+	}
+	/* still the same frame? (see measure) */
+	if (!hold_is_queued(seq)) {
+		n_skip++;
+		kfree(r);
+		return;
+	}
+	r->version = VP_TM_VERSION;
+	r->frame = seq;
+	r->time_ns = ktime_get_ns();
+	r->kind = VP_TM_CAPTURED;
+	r->seq = seq;
+	r->pixels = pixels;
+	tm_meta(&r->max_cll);
+	r->dv_min = l1[0];
+	r->dv_max = l1[1];
+	r->dv_avg = l1[2];
+	tm_queue_captured(r);
+	kfree(r);
+	n_done++;
+	ns_total += ktime_get_ns() - t0;
+	scnprintf(capture_state, sizeof(capture_state), "measured %lu skipped %lu avg %llu us last %llu us %ux%u (the frame)",
+		  n_done, n_skip, div64_u64(ns_total, n_done * 1000), div64_u64(ktime_get_ns() - t0, 1000), w, h);
 }
 
 static int capture_thread(void *arg)

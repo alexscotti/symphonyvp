@@ -141,7 +141,7 @@ if [ -n "${AUTH_KEYS:-}" ]; then mkdir -p "$S/.ssh"; cp "$AUTH_KEYS" "$S/.ssh/au
 # The processor itself: vpin (built by src/vpin/build), the tone curve module
 # tonemap.ko (src/tonemap/build), the curve daemon vpd + libplacebo
 # (src/vpd/build), the audio carrier vpaudio (src/vpaudio/build), the
-# settings/API/web UI server vpapi (src/vpapi) and the
+# settings/API/web UI server vpapi (src/vpapi), the menu's CJK fonts and the
 # input EDID,
 # also packed as vp.tar for the slot bundle (tools/vpdeploy installs it).
 # Kodi is masked: the processor owns the display.
@@ -154,6 +154,24 @@ mkdir -p "$S/.vp/lib"; cp /repo/src/vpd/out/lib/libplacebo.so.* "$S/.vp/lib/"
 cp /repo/src/vpaudio/vpaudio "$S/.vp/bin/vpaudio"; chmod 755 "$S/.vp/bin/vpaudio"
 mkdir -p "$S/.vp/vpapi"; cp /repo/src/vpapi/*.py "$S/.vp/vpapi/"   # every module (a new one must never be left out)
 mkdir -p "$S/.vp/vpapi/edidjson"; cp /repo/src/vpapi/edidjson/*.py /repo/src/vpapi/edidjson/VENDORED.txt "$S/.vp/vpapi/edidjson/"; cp -R /repo/src/vpapi/web "$S/.vp/vpapi/web"
+# The menu's Chinese and Japanese fonts (vposd draws a controller page in its
+# language; src/vpapi/fonts.py looks in .vp/fonts), with their licence.
+mkdir -p "$S/.vp/fonts"
+for r in SC JP; do
+  zip="NOTO_CJK_${r}_ZIP"; zsum="NOTO_CJK_${r}_ZIP_SHA256"; otf="NOTO_CJK_${r}_OTF"; osum="NOTO_CJK_${r}_OTF_SHA256"
+  z="$CACHE/noto-cjk-$NOTO_CJK_TAG-${!zip}"
+  if [ ! -f "$z" ] || ! echo "${!zsum}  $z" | sha256sum -c --quiet 2>/dev/null; then
+    say "downloading ${!zip}"
+    curl -fsSL -o "$z.part" "$NOTO_CJK_URL/${!zip}"; mv "$z.part" "$z"
+  fi
+  echo "${!zsum}  $z" | sha256sum -c --quiet || { echo "sha256 mismatch: $z" >&2; exit 1; }
+  python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); [open(sys.argv[2] + "/" + n, "wb").write(z.read(n)) for n in sys.argv[3:]]' \
+    "$z" "$S/.vp/fonts" "${!otf}" LICENSE
+  echo "${!osum}  $S/.vp/fonts/${!otf}" | sha256sum -c --quiet || { echo "sha256 mismatch: ${!otf}" >&2; exit 1; }
+done
+mv "$S/.vp/fonts/LICENSE" "$S/.vp/fonts/OFL.txt"
+echo "$NOTO_CJK_LICENSE_SHA256  $S/.vp/fonts/OFL.txt" | sha256sum -c --quiet || { echo "sha256 mismatch: OFL.txt" >&2; exit 1; }
+echo "   fonts: $(cd "$S/.vp/fonts" && ls | tr '\n' ' ')"
 cp /repo/edid/symphonyvp.bin "$S/.vp/edid_builtin.bin"
 cp -R /repo/image/storage/vp/avahi "$S/.vp/avahi"
 { printf '\x01'; cat /repo/edid/symphonyvp.bin /repo/edid/symphonyvp.bin; } > "$S/.vp/edid_port0.bin"

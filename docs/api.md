@@ -5,8 +5,9 @@ API: nothing it does is private. No password (a LAN product; optional
 password is planned).
 
 Errors answer `{"error": "<why>"}` with 400 (bad value: the change is not
-made, or the body is not a JSON object), 404 (no such profile, area or
-endpoint), 409 (an update already in progress, or nothing to go back to) or
+made, or the body is not a JSON object), 404 (no such profile, area, menu
+page or endpoint), 409 (an update already in progress, nothing to go back
+to, or a key for a closed menu), 503 (the on-screen menu is not running) or
 500 (the box failed to handle the request; the reason is in the answer and
 the log).
 
@@ -326,3 +327,151 @@ cleared}}`; `anchors`: the anchor names.
          -H 'Content-Type: application/json' -d '{"area": "notice", "text": "Intermission\nBack in 10 minutes", "seconds": 0}'
     curl -X POST http://symphony-vp-0.local/api/osd/show \
          -H 'Content-Type: application/json' -d '{"area": "notice", "text": ""}'
+
+## Controller menus
+
+A controller (Symphony, Home Assistant, a script) can put its own pages in
+the box's on-screen menu, over the film: a player's settings, lights,
+anything it can change. The box draws them and handles the remote; the
+controller is told what the user did and does it.
+
+A controller names itself: its OWNER name (any 1-64 of `A-Z a-z 0-9 _ . -`,
+e.g. `symphony`, `homeassistant`). Page names follow the same rule. At most
+8 owners, 64 pages an owner, 100 rows a page.
+
+### Pages
+
+| | |
+|---|---|
+| `PUT /api/menu/pages/<owner>/<page>` | create or replace a page (below). Renews the owner's lease. Answers as `GET /api/menu`; 400 when the page is refused (nothing changes) |
+| `DELETE /api/menu/pages/<owner>/<page>` | remove one page (renews the lease); 404 when there is none |
+| `DELETE /api/menu/pages/<owner>` | remove all the owner's pages, and the owner |
+| `POST /api/menu/lease/<owner>` | `{"lease_s": n}` (5-600, default 60): renew the owner's lease and set its length. Answers `{"owner", "lease_s", "pages"}` |
+| `GET /api/menu` | `boot_id`, `seq` (the newest event's: start the event long poll from it), `open` (the menu is up), `owner` and `page` (the controller page it shows; both null on the box's own pages), `owners` (`{owner: [page, ...]}`), `langs` (the languages the box's fonts draw: `en`, `ru`, `es`, `zh`, `ja` and others; a box without this field draws English only) |
+
+The lease is per owner: when no call from the owner (a PUT, a DELETE of one
+page, a lease) arrives for `lease_s` seconds, all its pages go, and the menu
+closes if it shows one of them. Pages are not kept across a restart of the
+box.
+
+A page:
+
+| Field | Value |
+|---|---|
+| `title` | the page's title, and the label of its door on the first page. Default: the page name |
+| `lang` | the language its words are in (default `en`): picks the font. `zh` draws in Noto Sans CJK SC, `ja` in Noto Sans CJK JP, anything else in the Latin fonts (Latin, Cyrillic, Greek). Only the language part counts (`zh-CN` is `zh`) |
+| `root` | `true`: a door to the page on the box's first page, after its own rows |
+| `rows` | the rows, in order (below) |
+| `pending_s` | 1 to 60 (default 5): how long a change waits for the owner's answer |
+| `ack` | the `seq` of the newest `change` event this page answers (default 0: none) |
+| `message` | one line the box shows in the menu, above the rows, until the next PUT (an error, for instance). Text sent to `/api/osd/show` is drawn under the menu and would be hidden by it |
+
+A row:
+
+| Field | Rows | Value |
+|---|---|---|
+| `id` | all | 1 to 128 characters, once a page |
+| `type` | all | `choice`, `number`, `info`, `door`, `action` |
+| `label` | all | the words on the left |
+| `value` | choice, number, info | the value now (a number for `number`) |
+| `value_label` | choice, number, info | the value as shown, when it is not the option's label (or the number and its unit) |
+| `options` | choice | `[{"value", "label"}, ...]`, 1 to 1000. Left and Right step through them (and wrap); OK steps too |
+| `min`, `max`, `step`, `unit` | number | Left and Right step by `step` (default 1) and stop at `min` and `max`; `unit` is shown after the number |
+| `page` | door | the owner's page it opens |
+| `confirm` | action | words shown on the row at the first OK; the second OK runs it. Without: one OK runs it |
+| `enabled` | all | `false`: drawn grey, the cursor passes over it |
+| `note` | all | a short line under the row ("Applies at the next film") |
+
+Labels are drawn as sent. Fields the box does not know are left out. The
+box's own words (`...`, "Not applied", "Unavailable") are English, like the
+rest of its menu.
+
+### A change, and the answer
+
+Left or Right (or OK) on a choice or number row:
+
+1. The box shows the new value at once, dimmed and followed by `...`, and
+   sends a `change` event with its `seq`.
+2. The owner applies it and PUTs the page back with `ack` = that `seq` and
+   the value it now has. A PUT whose `ack` is older than the row's newest
+   change leaves the pending value up (it answers a step the user has
+   passed); a PUT with the newest `ack` is the truth, and the row shows the
+   value the owner sent.
+3. No answering PUT within `pending_s`: the row shows the owner's last value
+   again, with the note "Not applied".
+
+More presses on a pending row step from the pending value, so holding Right
+works; each step is its own `change`, and the owner may skip to the newest.
+An action sends `action` (after the second OK when the row has `confirm`). A
+door to a page the owner has not published sends `door` and shows `...`
+for `pending_s`, then "Unavailable"; when the page arrives meanwhile, it
+opens.
+
+### Opening, closing, keys
+
+| | |
+|---|---|
+| `POST /api/menu/open` | `{"owner", "page"}`: open the menu on that page (404 when there is none); Back on it closes the menu. `{}`: open the box's first page. Answers as `GET /api/menu` |
+| `POST /api/menu/close` | close the menu, whatever it shows. Answers as `GET /api/menu` |
+| `POST /api/menu/key` | `{"key": "up"\|"down"\|"left"\|"right"\|"ok"\|"back"\|"menu"}`: as if pressed on the Cube's remote. `{"used": true}` when the open menu took it; 409 when the menu is closed (nothing is done: open it with `POST /api/menu/open`). The menu itself decides, after its Menu Timeout, so a key is never both refused and taken |
+
+Open, close and key answer 503 when the on-screen menu is not running or
+does not answer within 2.5 s (under a 6 s client timeout). On 503 the key
+was not taken and the box cannot say whether the menu is open: do not also
+send the key elsewhere (to a player); read `GET /api/menu` or try again.
+The Menu Timeout closes controller pages as it closes the box's.
+
+### Events: `GET /api/events`
+
+`?since=<seq>&boot_id=<id>&timeout=<s>`: a long poll. Answers
+`{"boot_id", "seq", "events": [...]}` as soon as there is an event newer
+than `since`, or with an empty list after `timeout` seconds (0 to 60,
+default 0: at once). A `boot_id` that is not the box's current one answers
+at once with the current `boot_id` and `seq` and no events: the box has
+restarted, its pages and events are gone, and the controller starts again
+from its own state (publishes its pages, and polls from the new `seq`). The
+box keeps the last 256 events; a controller that falls further behind sees
+a gap in `seq`.
+
+Every event has `type`, `seq` and `time` (the box's clock, seconds):
+
+| `type` | Fields |
+|---|---|
+| `menu_opened` | `owner`, `page` (both null for the box's own first page) |
+| `menu_closed` | `reason`: `key` (Menu, Back), `timeout` (the Menu Timeout), `api` (`POST /api/menu/close`, or the page shown was deleted), `lease` (the owner's lease ended), `restart` (the box's menu program started again while the menu was open) |
+| `change` | `owner`, `page`, `row`, `value` |
+| `action` | `owner`, `page`, `row` |
+| `door` | `owner`, `page`, `row`, `target` (the page the door asks for) |
+| `key` | `key` (`up`, `down`, `left`, `right`, `ok`, `back`, `menu`, `playpause`), `source` (`ir`, `bluetooth`): a key of the Cube's remote while the menu is closed. Menu and Play/Pause still do what they do on the box |
+
+`POST /api/menu/report` is how the box's menu itself reports these; it
+answers only the box (403 from anywhere else).
+
+### Examples
+
+    # a page with a door on the first page, in Spanish
+    curl -X PUT http://symphony-vp-0.local/api/menu/pages/homeassistant/salon \
+         -H 'Content-Type: application/json' -d '{"title": "Salón", "lang": "es", "root": true,
+           "rows": [{"id": "light.lamp", "type": "choice", "label": "Lámpara", "value": "off",
+                     "options": [{"value": "off", "label": "Apagada"}, {"value": "on", "label": "Encendida"}]},
+                    {"id": "scene.film", "type": "action", "label": "Escena: película"}]}'
+
+    # where the events are now, then wait for the next ones
+    curl http://symphony-vp-0.local/api/menu
+    curl 'http://symphony-vp-0.local/api/events?since=12&boot_id=<boot_id>&timeout=30'
+
+    # a change came: {"type": "change", "row": "light.lamp", "value": "on", "seq": 13, ...}
+    # the lamp is on: answer it
+    curl -X PUT http://symphony-vp-0.local/api/menu/pages/homeassistant/salon \
+         -H 'Content-Type: application/json' -d '{"title": "Salón", "lang": "es", "root": true, "ack": 13,
+           "rows": [{"id": "light.lamp", "type": "choice", "label": "Lámpara", "value": "on",
+                     "options": [{"value": "off", "label": "Apagada"}, {"value": "on", "label": "Encendida"}]},
+                    {"id": "scene.film", "type": "action", "label": "Escena: película"}]}'
+
+    # keep the pages while the controller runs
+    curl -X POST http://symphony-vp-0.local/api/menu/lease/homeassistant -d '{"lease_s": 120}'
+
+    # open the page, move, close
+    curl -X POST http://symphony-vp-0.local/api/menu/open -d '{"owner": "homeassistant", "page": "salon"}'
+    curl -X POST http://symphony-vp-0.local/api/menu/key -d '{"key": "down"}'
+    curl -X POST http://symphony-vp-0.local/api/menu/close

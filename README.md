@@ -142,3 +142,6 @@ not, you must make its source available under the same licence.
 - The image also contains CoreELEC (GPL-2.0 and other free licences) and
   libplacebo (LGPL-2.1-or-later), each under its own licence; their sources
   are those of the pinned releases in `image/pins.env`.
+- The image also contains the fonts Noto Sans CJK SC and JP (SIL Open Font
+  License 1.1, the licence text beside them in `.vp/fonts/OFL.txt`), from
+  the release pinned in `image/pins.env`.

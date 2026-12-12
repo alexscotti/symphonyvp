@@ -26,19 +26,33 @@ On-screen messages (vpapi's /api/osd: text a controller shows in a named
 area for a while) are drawn from /run/symphonyvp/osd_draw.json, under the
 menu.
 
-  vposd.py [--api http://127.0.0.1:80] [--run-dir /run/symphonyvp]
+Controller pages (vpapi's /api/menu: pages a controller publishes) are read
+from /run/symphonyvp/menu_pages.json. A page marked root has a door on the
+first page; a page opened by the API closes on Back. What happens on them
+(a change, an action, a door, the menu opening and closing, and a key of
+the Cube's remote while the menu is closed) is reported to vpapi
+(POST /api/menu/report). Keys, opens and closes from a controller arrive on
+the unix socket /run/symphonyvp/menu.sock, served in the same loop as the
+remote's keys, and are answered there: one JSON line in, one out.
+
+  vposd.py [--api http://127.0.0.1:80] [--run-dir /run/symphonyvp] [--fonts DIR]...
 """
 import argparse
 import json
 import os
+import queue
 import select
+import socket
 import struct
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 
 from PIL import Image, ImageDraw, ImageFont
+
+import fonts
 
 EV_KEY = 1
 KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT = 103, 108, 105, 106
@@ -50,11 +64,20 @@ KEY_PLAYPAUSE = {164, 207, 119}      # PLAYPAUSE, PLAY, PAUSE
 SKIP_DEVICES = ('cec_input', 'input_hdmirx', 'vad_keypad')
 EVENT = struct.Struct('llHHi')
 
-# The system's own fonts (Kodi's skin copy of NotoSans is a reduced font that
-# draws wrong letters).
-FONTS = ('/usr/share/fonts/liberation/LiberationSans-Regular.ttf',
-         '/usr/share/kodi/media/Fonts/DejaVuSans.ttf')
-VISIBLE_ROWS = 8
+VISIBLE_ROWS = 8                     # rows a page shows at once (a row's note line counts as NOTE_SHARE of a row)
+NOTE_SHARE = 28 / 46                 # a note line's height, as a share of a row's
+# Keys by name: what a controller sends (POST /api/menu/key) and what the
+# Cube's remote is reported as while the menu is closed.
+KEY_CODES = {'up': KEY_UP, 'down': KEY_DOWN, 'left': KEY_LEFT, 'right': KEY_RIGHT, 'ok': 352, 'back': 158,
+             'menu': 139}
+
+
+def key_name(code):
+    for name, codes in (('up', {KEY_UP}), ('down', {KEY_DOWN}), ('left', {KEY_LEFT}), ('right', {KEY_RIGHT}),
+                        ('ok', KEY_OK), ('back', KEY_BACK), ('menu', KEY_MENU), ('playpause', KEY_PLAYPAUSE)):
+        if code in codes:
+            return name
+    return None
 
 
 # ---- the box's API ------------------------------------------------------------
@@ -130,13 +153,18 @@ class Keys:
                 except OSError:
                     self.dev_mtime = None    # not openable yet: look again next time
 
-    def read(self, timeout):
-        """Key codes pressed (and auto-repeated) within `timeout` seconds."""
+    def read(self, timeout, extra=()):
+        """Key codes pressed (and auto-repeated) within `timeout` seconds, as
+        (code, repeat, source): source "ir" or "bluetooth". `extra`: other
+        files to wait on (the menu socket); those ready are left in self.ready."""
         self.scan()
-        if not self.fds:
+        self.ready = []
+        waits = list(self.fds.values()) + list(extra)
+        if not waits:
             time.sleep(timeout)
             return []
-        r, _, _ = select.select(list(self.fds.values()), [], [], timeout)
+        r, _, _ = select.select(waits, [], [], timeout)
+        self.ready = [f for f in extra if f in r]
         keys = []
         for path, fd in list(self.fds.items()):
             if fd not in r:
@@ -150,7 +178,8 @@ class Keys:
             for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
                 _, _, typ, code, value = EVENT.unpack_from(data, i)
                 if typ == EV_KEY and value in (1, 2):
-                    keys.append((code, value == 2))
+                    keys.append((code, value == 2,
+                                 'ir' if self.names.get(path, '').startswith('ir_') else 'bluetooth'))
                     if code in KEY_MENU and value == 1:
                         self.menu_by_ir = self.names.get(path, '').startswith('ir_')
         return keys
@@ -202,9 +231,65 @@ PATTERN_LEVEL = {'key': 'level', 'type': 'number', 'min': 0, 'max': 100, 'step':
 PATTERN_SIZE = {'key': 'size', 'type': 'choice', 'unit': '%',
                 'choices': [[v, f'{v} %'] for v in (1, 2, 5, 10, 18, 25, 50, 100)]}
 CONFIRM = 'OK again to confirm'
-UNSELECTABLE = ('header', 'info')
-# Kinds Left/Right change; the others only answer OK.
-STEPPED = ('profile', 'processor', 'active', 'pattern')
+# Kinds the cursor skips: section headers, readings, and a controller's grey
+# (disabled) rows.
+UNSELECTABLE = ('header', 'info', 'off')
+# Kinds Left/Right change; the others only answer OK. o_step: a controller's
+# choice or number row.
+STEPPED = ('profile', 'processor', 'active', 'pattern', 'o_step')
+# The box's own words on controller pages (in English, like the rest of its menu).
+NOT_APPLIED = 'Not applied'
+UNAVAILABLE = 'Unavailable'
+WAITING = '...'
+
+
+def is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def owner_value_text(row, v):
+    """A controller row's value as words: its option's label, a number with its unit."""
+    if row['type'] == 'choice':
+        return next((o['label'] for o in row.get('options') or [] if o['value'] == v), str(v))
+    if row['type'] == 'number' and is_number(v):
+        return f"{v:g} {row.get('unit') or ''}".strip()
+    return '' if v is None else str(v)
+
+
+def owner_step(row, v, up):
+    """The next value of a controller row (choices wrap; numbers stop at the ends)."""
+    if row['type'] == 'choice':
+        vals = [o['value'] for o in row['options']]
+        i = vals.index(v) if v in vals else (-1 if up else 0)
+        return vals[(i + (1 if up else -1)) % len(vals)]
+    v = v if is_number(v) else row['min']
+    st = row.get('step') or 1
+    return round(min(row['max'], max(row['min'], v + (st if up else -st))), 6)
+
+
+def row_state(row, now):
+    """What a controller row shows: (value, pending, note). A change waits for
+    the owner's answer until its `until`; past it the row shows the owner's
+    value again, with "Not applied"."""
+    p = row.get('pending')
+    if p and p.get('until', 0) > now:
+        return p.get('value'), True, row.get('note')
+    if p:
+        return row.get('value'), False, NOT_APPLIED
+    return row.get('value'), False, row.get('note')
+
+
+def rows_in_view(rows, top):
+    """How many rows from `top` fit in the menu's height: VISIBLE_ROWS rows,
+    less the room the note lines under them take (at least one)."""
+    room, n = float(VISIBLE_ROWS), 0
+    for r in rows[top:]:
+        need = 1 + (NOTE_SHARE if isinstance(r[3], dict) and r[3].get('note') else 0)
+        if n and need > room + 1e-9:
+            break
+        room -= need
+        n += 1
+    return n
 
 
 def visible(entry, values):
@@ -243,6 +328,14 @@ class Menu:
         self.remote = None               # GET /api/remote, read when the menu opens
         self.pairing = False             # Pair remote started from this menu
         self.by_ir = False               # opened from a remote sending infrared (not on Bluetooth)
+        # Controller pages (vpapi's menu_pages.json): page is ('owner', owner, name) on one.
+        self.pages_path = None
+        self.pages_sig = None
+        self.ext = {}                    # owner -> {name: page}
+        self.ext_removed = {}            # 'owner/name' -> why it went (lease, api)
+        self.pages_boot = None           # vpapi's boot_id, from the same file
+        self.door_wait = None            # a door to a page not published yet: waiting for it
+        self.closed_reason = None        # why the menu last closed, for the report (None: a key)
 
     def refresh(self, remote=False):
         self.schema = self.schema or self.api.call('GET', '/api/schema')
@@ -261,9 +354,11 @@ class Menu:
             self.sel = next((i for i in range(self.sel, -1, -1) if rows[i][2] not in UNSELECTABLE),
                             self.first_selectable())
         # the page stays full (fewer rows below: it moves up) and shows the selection
-        self.top = max(0, min(self.top, self.sel, len(rows) - VISIBLE_ROWS))
-        if self.sel >= self.top + VISIBLE_ROWS:
-            self.top = self.sel - VISIBLE_ROWS + 1
+        self.top = max(0, min(self.top, self.sel))
+        while self.top > 0 and rows_in_view(rows, self.top - 1) >= len(rows) - self.top + 1:
+            self.top -= 1
+        while self.sel >= self.top + rows_in_view(rows, self.top):
+            self.top += 1
 
     def read_remote(self):
         try:
@@ -323,7 +418,165 @@ class Menu:
     def profile(self):
         return next(p for p in self.settings['profiles'] if p['id'] == self.settings['active_profile'])
 
+    # ---- controller pages
+
+    def is_owner(self, page=None):
+        page = self.page if page is None else page
+        return isinstance(page, tuple) and page[0] == 'owner'
+
+    def owner_page(self, page=None):
+        """The controller page (a dict from menu_pages.json), or None."""
+        page = self.page if page is None else page
+        if not self.is_owner(page):
+            return None
+        return (self.ext.get(page[1]) or {}).get(page[2])
+
+    def load_pages(self, force=False):
+        """Read menu_pages.json when it has changed. True when read."""
+        if not self.pages_path:
+            return False
+        try:
+            st = os.stat(self.pages_path)
+            sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            sig = None
+        if sig == self.pages_sig and not force:
+            return False
+        self.pages_sig = sig
+        try:
+            with open(self.pages_path) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d = {}
+        self.ext = d.get('owners') or {} if isinstance(d, dict) else {}
+        self.pages_boot = d.get('boot_id') if isinstance(d, dict) else None
+        self.ext_removed = d.get('removed') or {} if isinstance(d, dict) else {}
+        return True
+
+    def close(self, reason='key'):
+        self.open = False
+        self.closed_reason = reason
+        self.armed = self.door_wait = None
+
+    def enter(self, page):
+        """Open a page from this one (Back returns here)."""
+        self.stack.append((self.page, self.sel, self.top))
+        self.page, self.sel, self.top = page, 0, 0
+        self.sel = self.first_selectable()
+
+    def open_owner(self, owner, name):
+        """Open straight onto a controller page (from the API): Back closes it."""
+        self.page, self.sel, self.top, self.stack = ('owner', owner, name), 0, 0, []
+        self.pairing, self.armed, self.door_wait = False, None, None
+        self.sel = self.first_selectable()
+        self.open = True
+
+    def check_pages(self):
+        """After the pages are read: the page shown gone (its owner's lease
+        ended, or the owner removed it) closes the menu; a page a door waits
+        for opens when it arrives."""
+        if not self.open:
+            return
+        if self.is_owner() and self.owner_page() is None:
+            self.close(self.ext_removed.get(f'{self.page[1]}/{self.page[2]}', 'api'))
+            return
+        w = self.door_wait
+        if w and w['from'] == self.page and self.owner_page(('owner', w['owner'], w['target'])) is not None:
+            self.door_wait = None
+            self.enter(('owner', w['owner'], w['target']))
+        if self.settings is not None or self.is_owner():
+            self.clamp()
+
+    def shown(self):
+        """(open, owner, page) as vpapi reports it: owner and page are None on the box's own pages."""
+        if not self.open:
+            return (False, None, None)
+        return (True, self.page[1], self.page[2]) if self.is_owner() else (True, None, None)
+
+    def page_lang(self):
+        return (self.owner_page() or {}).get('lang')
+
+    def page_message(self):
+        return (self.owner_page() or {}).get('message') or ''
+
+    def root_doors(self):
+        """A door on the first page to each controller page marked root."""
+        out = []
+        for owner, pages in self.ext.items():
+            for name, p in pages.items():
+                if p.get('root'):
+                    out.append((p.get('title') or name, '>', 'door',
+                                {'owner': owner, 'target': name, 'on': None, 'lang': p.get('lang'),
+                                 'key': f'root:{owner}/{name}', 'note': None, 'pending': False}))
+        return out
+
+    def owner_rows(self):
+        page = self.owner_page()
+        if not page:
+            return []
+        owner, name = self.page[1], self.page[2]
+        now = time.time()
+        kinds = {'choice': 'o_step', 'number': 'o_step', 'info': 'info', 'door': 'door', 'action': 'o_action'}
+        out = []
+        for r in page.get('rows') or []:
+            typ, pending, note = r.get('type'), False, r.get('note')
+            if typ not in kinds:
+                continue
+            if typ in ('choice', 'number', 'info'):
+                v, pending, note = row_state(r, now)
+                text = (r['value_label'] if r.get('value_label') and not pending and v == r.get('value')
+                        else owner_value_text(r, v))
+                if pending:
+                    text = f'{text} {WAITING}'
+            elif typ == 'door':
+                text = '>'
+                w = self.door_wait
+                if w and w['from'] == self.page and w['row'] == r['id']:
+                    text = WAITING if w['until'] > now else UNAVAILABLE
+            else:
+                text = r.get('confirm') if self.armed == ('o', owner, name, r['id']) else ''
+            data = {'owner': owner, 'on': name, 'row': r, 'lang': page.get('lang'), 'key': r['id'],
+                    'note': note, 'pending': pending}
+            if typ == 'door':
+                data['target'] = r.get('page')
+            out.append((r.get('label') or '', text or '', kinds[typ] if r.get('enabled', True) else 'off', data))
+        return out
+
+    def owner_change(self, kind, data, up, ok, armed):
+        """Left/Right or OK on a controller row: a change, a door, an action."""
+        row = data.get('row') or {}
+        if kind == 'o_step':
+            shown, _, _ = row_state(row, time.time())
+            new = owner_step(row, shown, up)
+            if new != shown and self.call('POST', '/api/menu/report',
+                                          {'type': 'change', 'owner': data['owner'], 'page': data['on'],
+                                           'row': row['id'], 'value': new}) is not None:
+                self.load_pages(force=True)
+            return
+        if not ok:
+            return
+        if kind == 'door':
+            target = ('owner', data['owner'], data['target'])
+            if self.owner_page(target) is not None:
+                self.door_wait = None
+                self.enter(target)
+            elif data.get('on'):                  # a door to a page the owner has not published
+                if self.call('POST', '/api/menu/report', {'type': 'door', 'owner': data['owner'],
+                                                          'page': data['on'], 'row': row['id']}) is not None:
+                    wait = (self.owner_page() or {}).get('pending_s') or 5
+                    self.door_wait = {'owner': data['owner'], 'target': data['target'], 'from': self.page,
+                                      'row': row['id'], 'until': time.time() + wait}
+        elif kind == 'o_action':
+            key = ('o', data['owner'], data['on'], row['id'])
+            if row.get('confirm') and armed != key:
+                self.armed = key                  # a second OK does it
+            else:
+                self.call('POST', '/api/menu/report', {'type': 'action', 'owner': data['owner'],
+                                                       'page': data['on'], 'row': row['id']})
+
     def title(self):
+        if self.is_owner():
+            return (self.owner_page() or {}).get('title') or self.page[2]
         if self.page == 'main':
             return f"SymphonyVP: {self.profile()['name']}"
         name = dict(PAGES).get(self.page, '')
@@ -336,6 +589,8 @@ class Menu:
     # selectable); profile / processor / pattern (a setting: Left/Right or OK
     # step it); active (the active profile); page (opens one); and actions.
     def rows(self):
+        if self.is_owner():
+            return self.owner_rows()
         prof = self.profile()
         proc = self.settings['processor']
         proc_by_key = {e['key']: e for e in self.schema['processor']}
@@ -351,7 +606,7 @@ class Menu:
             rows += [(name, '>', 'page', key) for key, name in PAGES]
             if self.show_pair():
                 rows.append(('Pair remote', self.pair_label(), 'pair', None))
-            return rows
+            return rows + self.root_doors()
         if self.page == 'tune':
             rows = [('Undo', '' if self.settings.get('can_undo') else 'nothing to undo', 'undo', None)]
             groups = self.schema.get('groups') or sorted({e['group'] for e in self.schema['profile']})
@@ -420,8 +675,14 @@ class Menu:
         if not rows:
             return
         label, _, kind, data = rows[self.sel]
-        prof = self.profile()
         armed, self.armed = self.armed, None
+        if kind in UNSELECTABLE:
+            return                       # a page with nothing to select
+        if kind in ('o_step', 'door', 'o_action'):
+            self.owner_change(kind, data, up, ok, armed)
+            self.sel = min(self.sel, max(0, len(self.rows()) - 1))
+            return
+        prof = self.profile()
         r = None
         if kind == 'profile':
             r = self.call('PATCH', f"/api/profiles/{prof['id']}",
@@ -494,19 +755,21 @@ class Menu:
             self.top = 0
         elif want < self.top:
             self.top = want
-        elif self.sel >= self.top + VISIBLE_ROWS:
-            self.top = self.sel - VISIBLE_ROWS + 1
+        while self.sel >= self.top + rows_in_view(rows, self.top):
+            self.top += 1
 
     def back(self):
-        self.armed = None
+        self.armed = self.door_wait = None
         if self.page == 'pair':
-            self.open = False            # the instructions page closes the menu
+            self.close('key')            # the instructions page closes the menu
             if self.stack:
                 self.page, self.sel, self.top = self.stack.pop()
-        elif self.stack:
+            return
+        while self.stack:
             self.page, self.sel, self.top = self.stack.pop()
-        else:
-            self.open = False
+            if not self.is_owner() or self.owner_page() is not None:
+                return                   # (a controller page gone meanwhile is passed over)
+        self.close('key')                # the first page, or a page the API opened: Back closes
 
 
 # ---- drawing --------------------------------------------------------------------
@@ -704,20 +967,30 @@ def message_box(m, area, u, measure, font):
 
 
 class Painter:
-    def __init__(self, run_dir):
+    def __init__(self, run_dir, font_dirs=()):
         self.path = os.path.join(run_dir, 'osd')
         self.pattern_path = os.path.join(run_dir, 'pattern.json')
         self.messages_path = os.path.join(run_dir, 'osd_draw.json')
         self.size_path = os.path.join(run_dir, 'osd_size')
-        self.font_path = next((f for f in FONTS if os.path.exists(f)), None)
+        self.font_dirs = fonts.search_dirs(font_dirs)
+        self.font_path = fonts.latin_path(self.font_dirs)
+        self.lang_paths = {}             # language -> font file
         self.fonts = {}
         self.last = None
 
-    def font(self, px):
-        if px not in self.fonts:
-            self.fonts[px] = (ImageFont.truetype(self.font_path, px) if self.font_path
-                              else ImageFont.load_default())
-        return self.fonts[px]
+    def font_path_for(self, lang=None):
+        """The font file a page in `lang` is drawn in: zh and ja their region
+        fonts, anything else the Latin fonts."""
+        k = fonts.lang_key(lang)
+        if k not in self.lang_paths:
+            self.lang_paths[k] = fonts.path_for(k, self.font_dirs)
+        return self.lang_paths[k]
+
+    def font(self, px, lang=None):
+        path = self.font_path_for(lang) if lang else self.font_path
+        if (path, px) not in self.fonts:
+            self.fonts[(path, px)] = ImageFont.truetype(path, px) if path else ImageFont.load_default()
+        return self.fonts[(path, px)]
 
     def layer_size(self):
         try:
@@ -766,6 +1039,7 @@ class Painter:
                     int((status.get('compare_s') or 0) + 0.99),
                     pattern and {k: pattern[k] for k in ('kind', 'level', 'size') if k in pattern},
                     show_menu and (menu.page, menu.sel, menu.top, menu.message, menu.rows(),
+                                   menu.title(), menu.page_message(), menu.page_lang(),
                                    menu.profile()['name'],
                                    menu.pair_lines() if menu.page == 'pair' else None,
                                    dashboard_model(status, menu.profile()['name'])
@@ -897,35 +1171,114 @@ class Painter:
                                 u, px0, py1, px1)
             return
         rows = menu.rows()
-        f, fs = self.font(int(30 * u)), self.font(int(22 * u))
-        row_h, pad = int(46 * u), int(18 * u)
+        lang = menu.page_lang()                        # a controller page's language picks its font
+        # The box's own font sets the rows' height and baseline; a controller's
+        # words are drawn on that baseline in their language's font. What the box
+        # itself writes (">", "...", "< >", Unavailable, Not applied) is in its own font.
+        bf, bfs, bfn = self.font(int(30 * u)), self.font(int(22 * u)), self.font(int(21 * u))
+        fs = self.font(int(22 * u), lang)
+        row_h, note_h, pad = int(46 * u), int(28 * u), int(18 * u)
         width = int(min(760 * u, px1 - px0 - 40 * u))
-        vis = rows[menu.top:menu.top + VISIBLE_ROWS]
+        vis = rows[menu.top:menu.top + rows_in_view(rows, menu.top)]
         title_h = int(44 * u)
-        height = title_h + len(vis) * row_h + pad
+        page_msg = menu.page_message()
+        msg_h = int(36 * u) if page_msg else 0
+        notes = [bool(isinstance(data, dict) and data.get('note')) for _, _, _, data in vis]
+        heights = [row_h + (note_h if n else 0) for n in notes]
+        height = title_h + msg_h + sum(heights) + pad
         x = int((px0 + px1 - width) / 2)
         y = int(py1 - 40 * u - height)
+        grey, dim, amber = (110, 114, 126, 255), (150, 156, 172, 255), (240, 170, 90, 255)
         d.rounded_rectangle([x, y, x + width, y + height], radius=int(14 * u), fill=(16, 18, 24, 215))
-        d.text((x + pad, y + int(10 * u)), menu.title(), font=fs, fill=(170, 176, 190, 255))
+        title = menu.title()
+        top_base = y + baseline(bfs, int(10 * u), int(30 * u))
         if menu.message:
-            mw = d.textlength(menu.message, font=fs)
-            d.text((x + width - pad - mw, y + int(10 * u)), menu.message, font=fs, fill=(240, 170, 90, 255))
-        for i, (label, value, kind, _) in enumerate(vis):
-            ry = y + title_h + i * row_h
+            mw = d.textlength(menu.message, font=bfs)
+            d.text((x + width - pad - mw, top_base), menu.message, font=bfs, fill=amber, anchor='ls')
+            title = fit(title, fs, width - 3 * pad - mw, d)
+        d.text((x + pad, top_base), title, font=fs, fill=(170, 176, 190, 255), anchor='ls')
+        if page_msg:                                   # the controller's line, in the menu itself
+            d.text((x + pad, y + title_h + baseline(bfs, 0, msg_h - int(8 * u))),
+                   fit(page_msg, fs, width - 2 * pad, d), font=fs, fill=amber, anchor='ls')
+        ry = y + title_h + msg_h
+        base_row = baseline(bf, 0, row_h - int(4 * u))
+        base_note = baseline(bfn, row_h - int(8 * u), note_h)
+        for i, (label, value, kind, data) in enumerate(vis):
+            data = data if isinstance(data, dict) else {}
+            f = self.font(int(30 * u), lang)
+            fl = self.font(int(30 * u), data.get('lang') or lang)    # a root door: its page's language
+            h = heights[i]
+            base = ry + base_row
             if kind == 'header':                       # a section, as the web page's card titles
-                d.text((x + pad, ry + int(14 * u)), label.upper(), font=fs, fill=(140, 170, 230, 255))
+                d.text((x + pad, ry + baseline(bfs, int(14 * u), int(30 * u))), label.upper(), font=bfs,
+                       fill=(140, 170, 230, 255), anchor='ls')
+                ry += h
                 continue
-            if menu.top + i == menu.sel:
-                d.rounded_rectangle([x + 6 * u, ry, x + width - 6 * u, ry + row_h - 4 * u],
+            if menu.top + i == menu.sel and kind not in UNSELECTABLE:
+                d.rounded_rectangle([x + 6 * u, ry, x + width - 6 * u, ry + h - 4 * u],
                                     radius=int(8 * u), fill=(60, 110, 200, 235))
-            d.text((x + pad, ry + int(6 * u)), label, font=f, fill=(255, 255, 255, 255))
+            off = kind == 'off'                        # a controller's disabled row: grey, skipped
+            segs = value_segments(value, kind, data, f, bf, kind in STEPPED and menu.top + i == menu.sel)
+            room = width - 2 * pad - 24 * u
             if value:
-                arrows = kind in STEPPED and menu.top + i == menu.sel
-                room = width - 2 * pad - d.textlength(label, font=f) - 24 * u
-                v = fit(f'< {value} >' if arrows else value, f, room, d)
-                vw = d.textlength(v, font=f)
-                colour = (160, 166, 180, 255) if kind == 'info' else (230, 232, 238, 255)
-                d.text((x + width - pad - vw, ry + int(6 * u)), v, font=f, fill=colour)
+                room = max(room * 0.6, room - seg_width(d, segs) - 30 * u)
+            label = fit(label, fl, room, d)
+            d.text((x + pad, base), label, font=fl, fill=grey if off else (255, 255, 255, 255), anchor='ls')
+            if segs:
+                segs = fit_segments(d, segs, width - 2 * pad - d.textlength(label, font=fl) - 24 * u)
+                colour = (160, 166, 180, 255) if kind == 'info' else grey if off else \
+                    dim if data.get('pending') else (230, 232, 238, 255)
+                vx = x + width - pad - seg_width(d, segs)
+                for t, sf in segs:
+                    d.text((vx, base), t, font=sf, fill=colour, anchor='ls')
+                    vx += d.textlength(t, font=sf)
+            if notes[i]:
+                note = data['note']
+                fn = bfn if note == NOT_APPLIED else self.font(int(21 * u), data.get('lang') or lang)
+                d.text((x + pad + int(4 * u), ry + base_note), fit(note, fn, width - 2 * pad, d),
+                       font=fn, fill=amber if note == NOT_APPLIED else (180, 186, 200, 255), anchor='ls')
+            ry += h
+
+
+def baseline(font, top, height):
+    """The baseline that centres a line of `font` (its ascent and descent, so
+    the same for every text) in `height` pixels from `top`."""
+    try:
+        asc, desc = font.getmetrics()
+    except AttributeError:
+        asc, desc = 10, 3
+    return int(top + (height - asc - desc) / 2 + asc)
+
+
+BOX_WORDS = ('>', WAITING, UNAVAILABLE)
+
+
+def value_segments(value, kind, data, font, box_font, arrows):
+    """A row's value as (text, font) pieces: what the box writes in its own font,
+    a controller's words in the page's."""
+    if not value:
+        return []
+    if kind == 'door' or value in BOX_WORDS:
+        segs = [(value, box_font)]
+    elif data.get('pending') and value.endswith(' ' + WAITING):
+        segs = [(value[:-len(WAITING) - 1], font), (' ' + WAITING, box_font)]
+    else:
+        segs = [(value, font)]
+    return [('< ', box_font)] + segs + [(' >', box_font)] if arrows else segs
+
+
+def seg_width(d, segs):
+    return sum(d.textlength(t, font=f) for t, f in segs)
+
+
+def fit_segments(d, segs, room):
+    """The value's pieces in `room` pixels: the controller's words are cut first."""
+    if seg_width(d, segs) <= room:
+        return segs
+    i = max(range(len(segs)), key=lambda k: d.textlength(segs[k][0], font=segs[k][1]))
+    other = seg_width(d, segs) - d.textlength(segs[i][0], font=segs[i][1])
+    t, f = segs[i]
+    return segs[:i] + [(fit(t, f, max(0, room - other), d), f)] + segs[i + 1:]
 
 
 def fit(text, font, room, d):
@@ -946,84 +1299,359 @@ def timeout_s(menu):
         return 10.0
 
 
+class Poller:
+    """vpapi's status, settings and remote list, read by a thread of its own
+    (every second, and at once when woken), so the loop, and with it the
+    controller socket, never waits on an HTTP call for them."""
+
+    def __init__(self, api, period=1.0):
+        self.api, self.period = api, period
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.want_remote = threading.Event()
+        self.fresh = {}                  # what was read since the loop last took it
+        self.got = {}                    # the last of each, kept
+        self.stopped = False
+        threading.Thread(target=self.run, daemon=True, name='poller').start()
+
+    def stop(self):
+        self.stopped = True
+        self.wake.set()
+
+    def run(self):
+        while not self.stopped:
+            started = time.monotonic()
+            for key, path, when in (('schema', '/api/schema', lambda: 'schema' not in self.got),
+                                    ('status', '/api/status', lambda: True),
+                                    ('settings', '/api/settings', lambda: True),
+                                    ('remote', '/api/remote', self.want_remote.is_set)):
+                if not when():
+                    continue
+                if key == 'remote':
+                    self.want_remote.clear()
+                try:
+                    v = self.api.call('GET', path)
+                except (OSError, ValueError) as e:
+                    print(f'vposd: {path}: {e!r}', flush=True)
+                    continue
+                with self.lock:
+                    self.got[key] = v
+                    self.fresh[key] = (v, started)
+            self.wake.wait(self.period)
+            self.wake.clear()
+
+    def take(self):
+        """{key: (value, when its read started)} read since the last take."""
+        with self.lock:
+            out, self.fresh = self.fresh, {}
+        return out
+
+    def last(self, key):
+        with self.lock:
+            return self.got.get(key)
+
+
+class Runner:
+    """The loop: the remote's keys, the controller socket, the Menu Timeout,
+    the controller pages, drawing. HTTP reads run in the Poller, and key
+    reports in a sender thread, so a controller's request on the socket is
+    answered at once."""
+
+    def __init__(self, api, run_dir, keys=None, painter=None, font_dirs=(), poller=None):
+        self.api, self.run_dir = api, run_dir
+        self.poller = poller if poller is not None else Poller(api)
+        self.outbox = queue.Queue(32)    # key reports, sent by their own thread
+        threading.Thread(target=self.send_reports, daemon=True, name='reports').start()
+        self.keys = keys if keys is not None else Keys()
+        self.menu = Menu(api)
+        self.menu.pages_path = os.path.join(run_dir, 'menu_pages.json')
+        self.painter = painter if painter is not None else Painter(run_dir, font_dirs)
+        self.last_key = 0.0
+        # What vpapi was last told the menu shows. None: nothing yet. Starting,
+        # vposd has no menu up, whatever vpapi last heard: the first tell()
+        # reports it closed, reason "restart".
+        self.told = None
+        self.boot = None                 # the vpapi it was told to (its boot_id)
+        self.sock = None
+        self.listen(os.path.join(run_dir, 'menu.sock'))
+
+    def close(self):
+        """Stop (tests): the Poller, and the socket."""
+        self.poller.stop()
+        if self.sock:
+            self.sock.close()
+
+    def listen(self, path):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            print(f'vposd: {path}: {e!r}', flush=True)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.bind(path)
+            self.sock.listen(8)
+            self.sock.setblocking(False)
+        except OSError as e:             # keys from controllers will not work; the remote still does
+            print(f'vposd: menu socket {path}: {e!r}', flush=True)
+            self.sock = None
+
+    def report(self, body):
+        """True when vpapi has it (or answered it with a refusal: no use sending again)."""
+        try:
+            self.api.call('POST', '/api/menu/report', body)
+            return True
+        except urllib.error.HTTPError as e:
+            print(f'vposd: report {body.get("type")}: {e!r}', flush=True)
+            return True
+        except (OSError, ValueError) as e:
+            print(f'vposd: report {body.get("type")}: {e!r}', flush=True)
+            return False
+
+    def report_later(self, body):
+        """A report nothing waits for (a key of the remote): sent by the sender
+        thread; dropped when vpapi is so slow that 32 wait already."""
+        try:
+            self.outbox.put_nowait(body)
+        except queue.Full:
+            print(f'vposd: report {body.get("type")} dropped (vpapi slow)', flush=True)
+
+    def send_reports(self):
+        while True:
+            self.report(self.outbox.get())
+
+    def tell(self):
+        """Report the menu opening, showing another page, or closing (and
+        why). Sent again at the next step when vpapi did not get it."""
+        if self.told is None:
+            if not self.report({'type': 'closed', 'reason': 'restart'}):
+                return
+            self.told = (False, None, None)
+        now = self.menu.shown()
+        if now == self.told:
+            return
+        before = self.told
+        if not now[0]:
+            reason = self.menu.closed_reason or 'key'
+            if self.report({'type': 'closed', 'reason': reason}):
+                self.told, self.menu.closed_reason = now, None
+        elif self.report({'type': 'opened' if not before[0] else 'showing', 'owner': now[1], 'page': now[2]}):
+            self.told = now
+
+    def timed_out(self, now):
+        """The Menu Timeout: no key for that long closes the menu (the Dashboard stays)."""
+        m = self.menu
+        if m.open and m.page != 'dashboard' and now - self.last_key > timeout_s(m):
+            m.close('timeout')
+            return True
+        return False
+
+    def press(self, code, repeat, source=None):
+        """A key of the Cube's remote (source "ir" or "bluetooth") or from a
+        controller (source None)."""
+        m = self.menu
+        if not repeat:
+            print(f'vposd: key {code} (menu {"open" if m.open else "closed"}, row {m.sel})', flush=True)
+        if source and not m.open and not repeat and key_name(code):
+            self.report_later({'type': 'key', 'key': key_name(code), 'source': source})
+        self.last_key = time.monotonic()
+        m.message = ''
+        if code in KEY_MENU and not repeat:
+            if m.open:
+                m.close('key')
+            else:
+                m.page, m.sel, m.top, m.stack = 'main', 0, 0, []
+                m.pairing, m.armed, m.door_wait = False, None, None
+                m.by_ir = self.keys.menu_by_ir if source else False
+                m.refresh(remote=True)          # the box not answering: the menu stays closed
+                m.load_pages()
+                m.open = True
+                print(f'vposd: menu rows {[r[0] for r in m.rows()]}', flush=True)
+        elif m.settings is None and not m.open and code not in KEY_PLAYPAUSE:
+            return
+        elif code in KEY_PLAYPAUSE and not repeat:
+            m.refresh()
+            m.compare()
+        elif not m.open:
+            return
+        elif m.page == 'pair':
+            if code in KEY_OK and not repeat:
+                m.start_pairing()
+            elif code in KEY_BACK and not repeat:
+                m.back()
+        elif code == KEY_UP:
+            m.move(False)
+        elif code == KEY_DOWN:
+            m.move(True)
+        elif code in (KEY_LEFT, KEY_RIGHT):
+            m.change(code == KEY_RIGHT, ok=False)
+        elif code in KEY_OK and not repeat:
+            m.change(True)
+        elif code in KEY_BACK and not repeat:
+            m.back()
+        if code in KEY_BACK and not repeat and not m.open:
+            try:
+                os.unlink(os.path.join(self.run_dir, 'pattern.json'))     # Back ends a test pattern
+            except FileNotFoundError:
+                pass
+
+    def inject(self, name):
+        """A key from a controller: taken by the open menu ("used"), or not
+        ("closed"). The Menu Timeout is checked first, here, so a key is never
+        both refused and taken."""
+        if name not in KEY_CODES:
+            return {'error': f'no key {name!r}'}
+        self.timed_out(time.monotonic())
+        self.tell()
+        if not self.menu.open:
+            return {'closed': True}
+        self.press(KEY_CODES[name], False)
+        self.tell()
+        return {'used': True}
+
+    def api_open(self, which):
+        """POST /api/menu/open: a controller page, or (None) the first page."""
+        m = self.menu
+        # From what the Poller read (no HTTP while vpapi waits for the answer),
+        # unless nothing has been read yet.
+        m.schema = m.schema or self.poller.last('schema')
+        m.settings = self.poller.last('settings') or m.settings
+        if m.schema is None or m.settings is None:
+            m.refresh()
+        if which is None:
+            m.remote = self.poller.last('remote') or m.remote
+            self.poller.want_remote.set()
+            self.poller.wake.set()
+        m.load_pages()
+        if which is None:
+            m.page, m.sel, m.top, m.stack = 'main', 0, 0, []
+            m.pairing, m.armed, m.door_wait, m.by_ir = False, None, None, False
+            m.open = True
+        else:
+            owner, name = which.get('owner'), which.get('page')
+            if m.owner_page(('owner', owner, name)) is None:
+                m.load_pages(force=True)
+                if m.owner_page(('owner', owner, name)) is None:
+                    return {'error': f'no page {owner}/{name}'}
+            m.open_owner(owner, name)
+        m.message = ''
+        self.last_key = time.monotonic()
+        if self.told is not None:
+            self.told = (False, None, None)  # an open from the API is always reported as one
+        self.tell()
+        return {'open': True}
+
+    def api_close(self, reason='api'):
+        if self.menu.open:
+            self.menu.close(reason)
+        self.tell()
+        return {'closed': True}
+
+    def serve_all(self):
+        """Every request waiting on the menu socket (never blocks)."""
+        while self.sock and self.serve():
+            pass
+
+    def serve(self):
+        """One request on the menu socket: a JSON line in, a JSON line out.
+        False when none was waiting."""
+        try:
+            conn, _ = self.sock.accept()
+        except OSError:
+            return False
+        with conn:
+            try:
+                conn.settimeout(2)
+                buf = b''
+                while not buf.endswith(b'\n') and len(buf) < 8192:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                req = json.loads(buf or b'{}')
+                if 'key' in req:
+                    out = self.inject(req['key'])
+                elif 'open' in req:
+                    out = self.api_open(req['open'])
+                elif 'close' in req:
+                    out = self.api_close()
+                else:
+                    out = {'error': 'key, open or close'}
+            except (OSError, ValueError, LookupError, TypeError, AttributeError) as e:
+                out = {'error': repr(e)}
+            try:
+                conn.sendall(json.dumps(out).encode() + b'\n')
+            except OSError:
+                pass
+        return True
+
+    def apply_polled(self):
+        """What the Poller read: the status always; settings (another client
+        may have changed one) unless read before this box's own last key, which
+        may have changed them since; the remote list."""
+        m = self.menu
+        got = self.poller.take()
+        if 'status' in got:
+            m.status = got['status'][0] or {}
+        if 'schema' in got:
+            m.schema = m.schema or got['schema'][0]
+        if 'settings' in got and got['settings'][1] >= self.last_key:
+            m.settings = got['settings'][0]
+            m.address = local_address()
+            if m.open and m.schema is not None:
+                m.clamp()
+        if 'remote' in got:
+            m.remote = got['remote'][0]
+
+    def step(self, timeout=0.25):
+        m = self.menu
+        pressed = self.keys.read(timeout, [self.sock] if self.sock else [])
+        if self.sock and self.sock in self.keys.ready:
+            self.serve_all()
+        for code, repeat, source in pressed:
+            self.press(code, repeat, source)
+            self.tell()
+            self.serve_all()
+        if pressed:
+            self.poller.wake.set()              # the status after the key, soon
+        self.apply_polled()
+        now = time.monotonic()
+        if m.pairing and (m.remote or {}).get('scanning_s'):
+            self.last_key = now                 # open through the search, and a while after
+        self.timed_out(now)
+        if m.load_pages():
+            if m.pages_boot != self.boot:
+                if self.boot is not None:
+                    self.told = (False, None, None)   # vpapi restarted: tell the new one what shows
+                self.boot = m.pages_boot
+            m.check_pages()
+        elif m.door_wait:
+            m.check_pages()
+        self.tell()
+        if m.open and (m.pairing or m.remote is None):
+            self.poller.want_remote.set()       # the search's countdown, even while Home is held
+        self.serve_all()
+        self.painter.draw(m, m.status, m.open and m.settings is not None)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--api', default='http://127.0.0.1:80')
     ap.add_argument('--run-dir', default='/run/symphonyvp')
+    ap.add_argument('--fonts', action='append', default=[], metavar='DIR',
+                    help='another directory to look for fonts in (also: SYMPHONYVP_FONTS)')
     a = ap.parse_args()
-    api, keys = Api(a.api), Keys()
-    menu, painter = Menu(api), Painter(a.run_dir)
-    last_key = 0.0
-    status_at = 0.0
-    pair_at = 0.0
+    r = Runner(Api(a.api), a.run_dir, font_dirs=a.fonts)
     print('vposd: started', flush=True)
     while True:
         try:
-            pressed = keys.read(0.25)
-            now = time.monotonic()
-            for code, repeat in pressed:
-                if not repeat:
-                    print(f'vposd: key {code} (menu {"open" if menu.open else "closed"}, row {menu.sel})', flush=True)
-                last_key = now
-                menu.message = ''
-                if code in KEY_MENU and not repeat:
-                    if menu.open:
-                        menu.open = False
-                    else:
-                        menu.page, menu.sel, menu.top, menu.stack = 'main', 0, 0, []
-                        menu.pairing, menu.armed = False, None
-                        menu.by_ir = keys.menu_by_ir
-                        menu.refresh(remote=True)      # the box not answering: the menu stays closed
-                        menu.open = True
-                        print(f'vposd: menu rows {[r[0] for r in menu.rows()]}', flush=True)
-                elif menu.settings is None and not menu.open and code not in KEY_PLAYPAUSE:
-                    continue
-                elif code in KEY_PLAYPAUSE and not repeat:
-                    menu.refresh()
-                    menu.compare()
-                elif not menu.open:
-                    continue
-                elif menu.page == 'pair':
-                    if code in KEY_OK and not repeat:
-                        menu.start_pairing()
-                    elif code in KEY_BACK and not repeat:
-                        menu.back()
-                elif code == KEY_UP:
-                    menu.move(False)
-                elif code == KEY_DOWN:
-                    menu.move(True)
-                elif code in (KEY_LEFT, KEY_RIGHT):
-                    menu.change(code == KEY_RIGHT, ok=False)
-                elif code in KEY_OK and not repeat:
-                    menu.change(True)
-                elif code in KEY_BACK and not repeat:
-                    menu.back()
-            if pressed and any(c in KEY_BACK for c, _ in pressed) and not menu.open:
-                try:
-                    os.unlink(os.path.join(a.run_dir, 'pattern.json'))     # Back ends a test pattern
-                except FileNotFoundError:
-                    pass
-            if menu.pairing and (menu.remote or {}).get('scanning_s'):
-                last_key = now                  # open through the search, and a while after
-            # The Dashboard stays up until Back or Menu: it is for watching.
-            if menu.open and menu.page != 'dashboard' and now - last_key > timeout_s(menu):
-                menu.open = False
-            if menu.open and menu.pairing and now - pair_at >= 1:
-                pair_at = now                   # the search's countdown, even while Home is held
-                menu.read_remote()
-            if pressed or now - status_at > 1:
-                status_at = now
-                try:
-                    menu.status = api.call('GET', '/api/status') or {}
-                except OSError:
-                    pass
-                if menu.open and not pressed:
-                    menu.refresh(remote=menu.remote is None)   # another client may have changed a setting
-            painter.draw(menu, menu.status, menu.open and menu.settings is not None)
+            r.step(0.25)
         except (OSError, ValueError, LookupError, TypeError, StopIteration) as e:
-            menu.message = 'not answering'
-            if menu.settings is None:
-                menu.open = False               # nothing to draw a menu from
+            r.menu.message = 'not answering'
+            if r.menu.settings is None and not r.menu.is_owner():
+                r.menu.open = False             # nothing to draw a menu from
             print(f'vposd: {e!r}', flush=True)
             time.sleep(1)
 

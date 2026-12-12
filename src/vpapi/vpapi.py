@@ -32,10 +32,12 @@ import sys
 import threading
 import time
 import uuid
+import urllib.parse
 from http import HTTPStatus
 
 import edid as edidlib
 import edidedit
+import fonts
 import remote
 import vpupdate
 from http.server import BaseHTTPRequestHandler
@@ -1812,6 +1814,414 @@ class Osd:
                                           for n, m in msgs.items() if n in self.areas])
 
 
+# ---- controller menus ---------------------------------------------------------------
+# A controller (an OWNER: any name it picks, "symphony", "homeassistant")
+# publishes pages that vposd draws in the on-screen menu over the film. vpapi
+# keeps the pages, each owner's lease, the boot id and the event ring, and
+# writes run_dir/menu_pages.json for vposd. vposd keeps the menu itself (what
+# is open, the cursor, the Menu Timeout) and tells vpapi what happens
+# (POST /api/menu/report); keys and opens from a controller go to vposd over
+# the unix socket run_dir/menu.sock, and vposd's answer is the reply.
+
+MENU_NAME = re.compile(r'[A-Za-z0-9_.-]{1,64}')      # owner and page names
+MENU_LANG = re.compile(r'[A-Za-z]{2,8}([_-][A-Za-z0-9]{1,8})*')
+MENU_ROW_TYPES = ('choice', 'number', 'info', 'door', 'action')
+MENU_KEYS = ('up', 'down', 'left', 'right', 'ok', 'back', 'menu')
+MENU_EVENTS = 256
+MENU_OWNERS_MAX = 8
+MENU_PAGES_MAX = 64
+MENU_ROWS_MAX = 100
+MENU_OPTIONS_MAX = 1000          # a player numeric setting arrives as a long choice list
+MENU_TEXT_MAX = 120
+MENU_LEASE = (60, 5, 600)                   # default, low, high (seconds)
+MENU_PENDING = (5, 1, 60)
+MENU_REMOVED_KEEP_S = 30                    # how long vposd can learn why a page went
+MENU_SOCKET_TIMEOUT_S = 2.5               # under a controller's HTTP timeout: a clear 503, not a hang
+
+
+class MenuClosed(Exception):
+    """The menu is closed: the key was not taken (409)."""
+
+
+class MenuUnavailable(Exception):
+    """vposd did not answer on its socket (503)."""
+
+
+def _menu_text(v, what, empty=True):
+    if v is None and empty:
+        return None
+    if not isinstance(v, str) or len(v) > MENU_TEXT_MAX or (not empty and not v.strip()):
+        raise ValueError(f'{what}: text, up to {MENU_TEXT_MAX} characters')
+    return v
+
+
+def _menu_number(v, what):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f'{what}: a number')
+    return v
+
+
+def _menu_scalar(v, what):
+    if v is not None and (isinstance(v, (dict, list)) or (isinstance(v, str) and len(v) > 1000)):
+        raise ValueError(f'{what}: a string, number, true/false or null')
+    return v
+
+
+def menu_row(r):
+    """A page's row, checked: only the fields the box knows are kept."""
+    if not isinstance(r, dict):
+        raise ValueError('a row is an object')
+    rid = r.get('id')
+    if not isinstance(rid, str) or not 1 <= len(rid) <= 128:
+        raise ValueError('row id: 1 to 128 characters')
+    typ = r.get('type')
+    if typ not in MENU_ROW_TYPES:
+        raise ValueError(f'row {rid}: type is one of {", ".join(MENU_ROW_TYPES)}')
+    enabled = r.get('enabled', True)
+    if not isinstance(enabled, bool):
+        raise ValueError(f'row {rid}: enabled is true or false')
+    out = {'id': rid, 'type': typ, 'label': _menu_text(r.get('label') or '', f'row {rid}: label') or '',
+           'enabled': enabled,
+           'note': _menu_text(r.get('note'), f'row {rid}: note') or None}
+    if typ in ('choice', 'number', 'info'):
+        out['value'] = _menu_scalar(r.get('value'), f'row {rid}: value')
+        out['value_label'] = _menu_text(r.get('value_label'), f'row {rid}: value_label')
+    if typ == 'choice':
+        opts = r.get('options')
+        if not isinstance(opts, list) or not 1 <= len(opts) <= MENU_OPTIONS_MAX:
+            raise ValueError(f'row {rid}: options, 1 to {MENU_OPTIONS_MAX} of {{"value", "label"}}')
+        out['options'] = []
+        for o in opts:
+            if not isinstance(o, dict) or 'value' not in o:
+                raise ValueError(f'row {rid}: an option is {{"value", "label"}}')
+            out['options'].append({'value': _menu_scalar(o['value'], f'row {rid}: option value'),
+                                   'label': _menu_text(o.get('label', str(o['value'])), f'row {rid}: option label',
+                                                       empty=False)})
+    elif typ == 'number':
+        lo, hi = _menu_number(r.get('min'), f'row {rid}: min'), _menu_number(r.get('max'), f'row {rid}: max')
+        st = _menu_number(r.get('step', 1), f'row {rid}: step')
+        if lo > hi or st <= 0:
+            raise ValueError(f'row {rid}: min <= max, and step above 0')
+        out.update(min=lo, max=hi, step=st, unit=_menu_text(r.get('unit'), f'row {rid}: unit') or '',
+                   value=_menu_number(r.get('value'), f'row {rid}: value'))
+    elif typ == 'door':
+        if not isinstance(r.get('page'), str) or not MENU_NAME.fullmatch(r['page']):
+            raise ValueError(f'row {rid}: page, the page the door opens (1-64 of A-Z a-z 0-9 _ . -)')
+        out['page'] = r['page']
+    elif typ == 'action':
+        out['confirm'] = _menu_text(r.get('confirm'), f'row {rid}: confirm') or None
+    return out
+
+
+def menu_page(name, body):
+    """A page as PUT, checked. Fields the box does not know are left out."""
+    if not MENU_NAME.fullmatch(str(name)):
+        raise ValueError('page: 1-64 of A-Z a-z 0-9 _ . -')
+    if not isinstance(body, dict):
+        raise ValueError('a page is an object')
+    lang = body.get('lang', 'en') or 'en'
+    if not isinstance(lang, str) or not MENU_LANG.fullmatch(lang):
+        raise ValueError('lang: a language tag (en, ru, es, zh, ja, ...)')
+    root = body.get('root', False)
+    if not isinstance(root, bool):
+        raise ValueError('root: true or false')
+    pending_s = body.get('pending_s', MENU_PENDING[0])
+    if isinstance(pending_s, bool) or not isinstance(pending_s, (int, float)) \
+            or not MENU_PENDING[1] <= pending_s <= MENU_PENDING[2]:
+        raise ValueError(f'pending_s: {MENU_PENDING[1]} to {MENU_PENDING[2]}')
+    ack = body.get('ack', 0)
+    if ack is None:
+        ack = 0
+    if isinstance(ack, bool) or not isinstance(ack, int) or ack < 0:
+        raise ValueError('ack: the seq of the last change the page answers (0: none)')
+    rows = body.get('rows', [])
+    if not isinstance(rows, list) or len(rows) > MENU_ROWS_MAX:
+        raise ValueError(f'rows: a list, up to {MENU_ROWS_MAX}')
+    rows = [menu_row(r) for r in rows]
+    if len({r['id'] for r in rows}) != len(rows):
+        raise ValueError('row ids repeat')
+    message = body.get('message')
+    if message is not None and (not isinstance(message, str) or len(message) > 200):
+        raise ValueError('message: one line, up to 200 characters')
+    title = body.get('title', name)
+    return {'title': _menu_text(title, 'title', empty=False), 'lang': lang, 'root': root, 'rows': rows,
+            'pending_s': pending_s, 'ack': ack, 'message': (message or '').strip() or None}
+
+
+def _limit(v, spec, what):
+    if v is None:
+        return spec[0]
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not spec[1] <= v <= spec[2]:
+        raise ValueError(f'{what}: {spec[1]} to {spec[2]}')
+    return v
+
+
+class Menus:
+    """Controller pages, their owners' leases, and the event stream."""
+
+    def __init__(self, run_dir, clock=time.time, font_dirs=None):
+        self.path = os.path.join(run_dir, 'menu_pages.json')
+        self.sock_path = os.path.join(run_dir, 'menu.sock')
+        self.clock = clock
+        self.boot_id = uuid.uuid4().hex             # new at each start: a controller's seq is void after it
+        self.seq = 0
+        self.events = []                            # the newest MENU_EVENTS
+        self.cond = threading.Condition()           # the lock, and the long polls' wake-up
+        self.owners = {}                            # owner -> {'lease_s', 'renewed', 'pages': {name: page}}
+        self.pending = {}                           # (owner, page, row) -> {'value', 'seq', 'until'}
+        self.removed = {}                           # 'owner/page' -> (reason, when)
+        self.shown = {'open': False, 'owner': None, 'page': None}     # as vposd last said
+        self.langs = fonts.langs(fonts.search_dirs() if font_dirs is None else font_dirs)
+        with self.cond:
+            self._publish()
+
+    # -- the lock is held in the methods starting with _
+
+    def _event(self, typ, **fields):
+        self.seq += 1
+        ev = dict(fields, type=typ, seq=self.seq, time=round(self.clock(), 3))
+        self.events.append(ev)
+        del self.events[:-MENU_EVENTS]
+        self.cond.notify_all()
+        return ev
+
+    def _renew(self, owner, lease_s=None):
+        if not MENU_NAME.fullmatch(str(owner)):
+            raise ValueError('owner: 1-64 of A-Z a-z 0-9 _ . -')
+        o = self.owners.get(owner)
+        if o is None:
+            if len(self.owners) >= MENU_OWNERS_MAX:
+                raise ValueError(f'at most {MENU_OWNERS_MAX} owners')
+            o = self.owners[owner] = {'lease_s': MENU_LEASE[0], 'renewed': self.clock(), 'pages': {}}
+        if lease_s is not None:
+            o['lease_s'] = lease_s
+        o['renewed'] = self.clock()
+        return o
+
+    def _remove(self, owner, names, reason):
+        o = self.owners.get(owner)
+        if not o:
+            return
+        now = self.clock()
+        for n in names:
+            o['pages'].pop(n, None)
+            self.removed[f'{owner}/{n}'] = (reason, now)
+            for k in [k for k in self.pending if k[:2] == (owner, n)]:
+                del self.pending[k]
+
+    def _expire(self):
+        now, changed = self.clock(), False
+        for owner, o in list(self.owners.items()):
+            if now - o['renewed'] > o['lease_s']:
+                self._remove(owner, list(o['pages']), 'lease')
+                del self.owners[owner]
+                changed = True
+        for k, (_, when) in list(self.removed.items()):
+            if now - when > MENU_REMOVED_KEEP_S:
+                del self.removed[k]
+                changed = True
+        if changed:
+            self._publish()
+
+    def _page_out(self, owner, name, page):
+        rows = []
+        for r in page['rows']:
+            p = self.pending.get((owner, name, r['id']))
+            rows.append(dict(r, pending=dict(p)) if p else r)
+        return dict(page, rows=rows)
+
+    def _publish(self):
+        """What vposd draws from: every page, with its rows' pending values
+        (`until` in wall-clock seconds: past it, vposd shows the owner's value
+        and "Not applied"), and why recently removed pages went."""
+        d = {'boot_id': self.boot_id,
+             'owners': {owner: {n: self._page_out(owner, n, p) for n, p in o['pages'].items()}
+                        for owner, o in self.owners.items()},
+             'removed': {k: r for k, (r, _) in self.removed.items()}}
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path + '.tmp', 'w') as f:
+            json.dump(d, f)
+        os.replace(self.path + '.tmp', self.path)
+
+    def _page(self, owner, name):
+        try:
+            return self.owners[owner]['pages'][name]
+        except KeyError:
+            raise KeyError(f'no page {owner}/{name}') from None
+
+    # -- the API
+
+    def expire(self):
+        with self.cond:
+            self._expire()
+
+    def view(self):
+        with self.cond:
+            self._expire()
+            return {'boot_id': self.boot_id, 'seq': self.seq, 'open': self.shown['open'],
+                    'owner': self.shown['owner'], 'page': self.shown['page'],
+                    'owners': {owner: list(o['pages']) for owner, o in self.owners.items()},
+                    'langs': list(self.langs)}
+
+    def put_page(self, owner, name, body):
+        page = menu_page(name, body)
+        with self.cond:
+            self._expire()
+            o = self.owners.get(owner)
+            if (o is None or name not in o['pages']) and o is not None and len(o['pages']) >= MENU_PAGES_MAX:
+                raise ValueError(f'at most {MENU_PAGES_MAX} pages an owner')
+            o = self._renew(owner)
+            # The pending rule: a change newer than this page's ack keeps its
+            # pending value (the PUT answers a step the user has passed); one
+            # the ack covers is answered, and the row shows the owner's value.
+            types = {r['id']: r['type'] for r in page['rows']}
+            for k in [k for k in self.pending if k[:2] == (owner, name)]:
+                if self.pending[k]['seq'] <= page['ack'] or types.get(k[2]) not in ('choice', 'number'):
+                    del self.pending[k]
+            o['pages'][name] = page
+            self.removed.pop(f'{owner}/{name}', None)
+            self._publish()
+        return self.view()
+
+    def lease(self, owner, body):
+        lease_s = _limit(body.get('lease_s'), MENU_LEASE, 'lease_s')
+        with self.cond:
+            self._expire()
+            o = self._renew(owner, lease_s)
+            return {'owner': owner, 'lease_s': o['lease_s'], 'pages': list(o['pages'])}
+
+    def delete(self, owner, name=None):
+        with self.cond:
+            self._expire()
+            o = self.owners.get(owner)
+            if o is None or (name is not None and name not in o['pages']):
+                raise KeyError('no such page')
+            if name is None:
+                self._remove(owner, list(o['pages']), 'api')
+                del self.owners[owner]
+            else:
+                self._renew(owner)
+                self._remove(owner, [name], 'api')
+            self._publish()
+        return self.view()
+
+    def events_since(self, since=0, boot_id=None, timeout=0):
+        """Events newer than `since`, waiting up to `timeout` s for one."""
+        with self.cond:
+            if boot_id and boot_id != self.boot_id:
+                return {'boot_id': self.boot_id, 'seq': self.seq, 'events': []}
+            since = min(since, self.seq)
+            self.cond.wait_for(lambda: self.seq > since, timeout)
+            return {'boot_id': self.boot_id, 'seq': self.seq,
+                    'events': [e for e in self.events if e['seq'] > since]}
+
+    def report(self, body):
+        """What vposd tells: the menu opened, shows another page, closed; a
+        change, an action, a door; a key of the Cube's remote while closed."""
+        typ = body.get('type')
+        with self.cond:
+            self._expire()
+            if typ in ('opened', 'showing'):
+                self.shown = {'open': True, 'owner': body.get('owner'), 'page': body.get('page')}
+                if typ == 'opened':
+                    self._event('menu_opened', owner=body.get('owner'), page=body.get('page'))
+                return {'seq': self.seq}
+            if typ == 'closed':
+                reason = body.get('reason')
+                reason = reason if reason in ('key', 'timeout', 'api', 'lease', 'restart') else 'key'
+                was_open, self.shown = self.shown['open'], {'open': False, 'owner': None, 'page': None}
+                if reason == 'restart' and not was_open:
+                    return {'seq': self.seq}            # vposd started; nothing was open
+                return {'seq': self._event('menu_closed', reason=reason)['seq']}
+            if typ == 'key':
+                if body.get('key') not in MENU_KEYS + ('playpause',):
+                    raise ValueError('key: ' + ', '.join(MENU_KEYS + ('playpause',)))
+                source = body.get('source') if body.get('source') in ('ir', 'bluetooth') else 'ir'
+                return {'seq': self._event('key', key=body['key'], source=source)['seq']}
+            owner, name, rid = body.get('owner'), body.get('page'), body.get('row')
+            page = self._page(owner, name)
+            row = next((r for r in page['rows'] if r['id'] == rid), None)
+            if row is None:
+                raise KeyError(f'no row {rid}')
+            if not row['enabled']:
+                raise ValueError(f'row {rid} is not enabled')
+            if typ == 'change':
+                if row['type'] not in ('choice', 'number'):
+                    raise ValueError(f'row {rid} is not a choice or a number')
+                value = body.get('value')
+                if row['type'] == 'choice' and value not in [o['value'] for o in row['options']]:
+                    raise ValueError(f'row {rid}: not one of its options')
+                if row['type'] == 'number' and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                                or not row['min'] <= value <= row['max']):
+                    raise ValueError(f"row {rid}: {row['min']} to {row['max']}")
+                ev = self._event('change', owner=owner, page=name, row=rid, value=value)
+                self.pending[(owner, name, rid)] = {'value': value, 'seq': ev['seq'],
+                                                    'until': self.clock() + page['pending_s']}
+                self._publish()
+                return {'seq': ev['seq']}
+            if typ == 'action' and row['type'] == 'action':
+                return {'seq': self._event('action', owner=owner, page=name, row=rid)['seq']}
+            if typ == 'door' and row['type'] == 'door':
+                return {'seq': self._event('door', owner=owner, page=name, row=rid, target=row['page'])['seq']}
+            raise ValueError(f'report: {typ} does not fit row {rid}')
+
+    # -- to vposd, over its socket (never with the lock held: vposd reports
+    # back over HTTP while it handles the request)
+
+    def ask_osd(self, msg):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sk:
+                sk.settimeout(MENU_SOCKET_TIMEOUT_S)
+                sk.connect(self.sock_path)
+                sk.sendall(json.dumps(msg).encode() + b'\n')
+                buf = b''
+                while not buf.endswith(b'\n'):
+                    chunk = sk.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+            return json.loads(buf or b'{}')
+        except (OSError, ValueError) as e:
+            raise MenuUnavailable(f'the on-screen menu is not answering ({e.__class__.__name__})') from None
+
+    def key(self, body):
+        k = body.get('key')
+        if k not in MENU_KEYS:
+            raise ValueError('key: one of ' + ', '.join(MENU_KEYS))
+        r = self.ask_osd({'key': k})
+        if r.get('used'):
+            return {'used': True}
+        if r.get('closed'):
+            raise MenuClosed('the menu is closed')
+        raise MenuUnavailable(r.get('error') or 'the on-screen menu did not take the key')
+
+    def open(self, body):
+        owner, name = body.get('owner'), body.get('page')
+        if owner is not None or name is not None:
+            with self.cond:
+                self._expire()
+                self._page(owner, name)              # KeyError: 404
+        r = self.ask_osd({'open': {'owner': owner, 'page': name} if owner is not None else None})
+        if r.get('error'):
+            raise MenuUnavailable(r['error'])
+        return self.view()
+
+    def close(self):
+        r = self.ask_osd({'close': 'api'})
+        if r.get('error'):
+            raise MenuUnavailable(r['error'])
+        return self.view()
+
+    def run(self):
+        """Leases end by themselves."""
+        while True:
+            time.sleep(1)
+            try:
+                self.expire()
+            except Exception as e:                  # keep going whatever happens
+                print(f'vpapi: menus: {e!r}', flush=True)
+
+
 # ---- the screen: fitting the picture to it -----------------------------------
 
 FRAME_RATIO = 16 / 9
@@ -1987,6 +2397,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(self.server.pattern.view())
         if path == '/api/osd':
             return self.send_json(self.server.osd.view())
+        if path == '/api/menu':
+            return self.send_json(self.server.menus.view())
+        if path == '/api/events':
+            return self.menu_events()
         if path in ('/api/logs', '/api/support'):
             if path == '/api/logs':
                 body, ctype = box_logs().encode(), 'text/plain; charset=utf-8'
@@ -2108,6 +2522,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({'rebooting': True}, 202)
             threading.Timer(1.0, lambda: subprocess.run(['systemctl', 'reboot'])).start()
             return
+        if path.startswith('/api/menu/'):
+            return self.menu_post(path)
         if path == '/api/osd/show':
             try:
                 return self.send_json(self.server.osd.show(self.body()))
@@ -2201,6 +2617,12 @@ class Handler(BaseHTTPRequestHandler):
         return self.mutate('PATCH')
 
     def do_DELETE(self):
+        m = re.fullmatch(r'/api/menu/pages/([^/]+)(?:/([^/]+))?', self.path.split('?', 1)[0])
+        if m:
+            try:
+                return self.send_json(self.server.menus.delete(m.group(1), m.group(2)))
+            except KeyError:
+                return self.fail(404, 'no such page')
         if self.path.split('?', 1)[0] == '/api/osd/show':
             return self.send_json(self.server.osd.clear())
         m = re.fullmatch(r'/api/osd/areas/([^/]+)', self.path.split('?', 1)[0])
@@ -2222,6 +2644,12 @@ class Handler(BaseHTTPRequestHandler):
         return self.mutate('DELETE')
 
     def do_PUT(self):
+        m = re.fullmatch(r'/api/menu/pages/([^/]+)/([^/]+)', self.path.split('?', 1)[0])
+        if m:
+            try:
+                return self.send_json(self.server.menus.put_page(m.group(1), m.group(2), self.body()))
+            except (ValueError, TypeError, json.JSONDecodeError) as e:
+                return self.fail(400, str(e))
         m = re.fullmatch(r'/api/osd/areas/([^/]+)', self.path.split('?', 1)[0])
         if m:
             try:
@@ -2250,6 +2678,43 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError, json.JSONDecodeError) as e:
                 return self.fail(400, str(e))
         return self.put_edid()
+
+    def menu_events(self):
+        q = urllib.parse.parse_qs(self.path.split('?', 1)[1] if '?' in self.path else '')
+        try:
+            since = int(q.get('since', ['0'])[0])
+            timeout = max(0.0, min(60.0, float(q.get('timeout', ['0'])[0])))
+        except ValueError:
+            return self.fail(400, 'since: a seq; timeout: seconds, up to 60')
+        return self.send_json(self.server.menus.events_since(since, q.get('boot_id', [None])[0], timeout))
+
+    def menu_post(self, path):
+        menus = self.server.menus
+        try:
+            body = self.body()
+            if path == '/api/menu/report':
+                # vposd, on this box: nobody else speaks for the menu
+                if self.client_address[0] not in ('127.0.0.1', '::1', '::ffff:127.0.0.1'):
+                    return self.fail(403, 'only the box itself reports what its menu does')
+                return self.send_json(menus.report(body))
+            m = re.fullmatch(r'/api/menu/lease/([^/]+)', path)
+            if m:
+                return self.send_json(menus.lease(m.group(1), body))
+            if path == '/api/menu/key':
+                return self.send_json(menus.key(body))
+            if path == '/api/menu/open':
+                return self.send_json(menus.open(body))
+            if path == '/api/menu/close':
+                return self.send_json(menus.close())
+        except KeyError as e:
+            return self.fail(404, str(e.args[0]) if e.args else 'not found')
+        except MenuClosed as e:
+            return self.fail(409, str(e))
+        except MenuUnavailable as e:
+            return self.fail(503, str(e))
+        except (ValueError, TypeError, json.JSONDecodeError) as e:
+            return self.fail(400, str(e))
+        return self.fail(404, 'not found')
 
     def light_view(self):
         return self.server.light.view(self.store.data['processor'].get('light_mode', 'off'))
@@ -2490,6 +2955,8 @@ def main():
     srv.remotes = remote.Remotes()
     srv.pattern = Pattern(a.run_dir)
     srv.osd = Osd(os.path.dirname(a.settings), a.run_dir)
+    srv.menus = Menus(a.run_dir)
+    threading.Thread(target=srv.menus.run, daemon=True, name='menus').start()
     srv.recorder = Recorder(a.run_dir)
     srv.settings_path, srv.run_dir = a.settings, a.run_dir
     srv.web_dir = a.web

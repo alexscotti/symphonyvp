@@ -340,6 +340,31 @@ After the Cube starts, the first key press on a paired remote only connects
 it (the remote sends that key before the Cube has set it up); from the next
 press on, keys work.
 
+### Pages from a controller
+
+A controller (Symphony, Home Assistant) can add its own pages to the menu:
+a player's settings, for instance, changed without leaving the film. They
+look like the box's pages, in the controller's language (Chinese and
+Japanese included). A page the controller puts on the first page has a row
+there, after the box's own rows, with the page's name; OK opens it.
+
+- Left/Right (or OK) change a setting. The new value shows at once, dimmed
+  and followed by "...", until the controller confirms it. If it does not
+  within a few seconds, the old value comes back with "Not applied".
+- A grey row cannot be changed now; the cursor passes over it. A short line
+  under a row says more ("Applies at the next film").
+- A row that asks a question on the first OK ("Restart the film from
+  here?") does it on the second.
+- A line at the top of the page, under its title, is the controller's
+  message (why a change did not work).
+
+Back on a controller page opened from the first page returns to the first
+page. A controller can also open its page by itself (a button on its own
+remote, for instance): Back on that page closes the menu. The Menu Timeout
+closes controller pages too. When a controller stops (it is turned off, or
+loses the network), its pages go after a minute; if one is showing, the menu
+closes.
+
 ## On-screen messages
 
 A controller (a home automation system, a script) can put text over the

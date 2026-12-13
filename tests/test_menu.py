@@ -298,6 +298,48 @@ class MenusTest(unittest.TestCase):
 
 
 @unittest.skipIf(vposd is None, 'Pillow not installed')
+class DelayEventTest(unittest.TestCase):
+    """The `delay` event: the picture's delay, for an AVR's lip sync."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = Clock()
+        self.m = vpapi.Menus(os.path.join(self.tmp.name, 'run'), clock=self.clock, font_dirs=[])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def delays(self):
+        return [e for e in self.m.events_since(0)['events'] if e['type'] == 'delay']
+
+    def test_waits_for_the_figure_to_settle(self):
+        self.m.follow_delay(1125, 1000, 24, 23.976)
+        self.assertEqual(self.delays(), [])
+        self.assertIsNone(self.m.view()['delay'])
+        self.clock.t += 1
+        self.m.follow_delay(175, 50, 3, 59.94)      # passing through another rate
+        self.clock.t += 1.5
+        self.m.follow_delay(175, 50, 3, 59.94)
+        self.assertEqual(self.delays(), [])          # 1.5 s at 175: not yet
+        self.clock.t += 1
+        self.m.follow_delay(175, 50, 3, 59.94)
+        ev = self.delays()
+        self.assertEqual(len(ev), 1)
+        self.assertEqual((ev[0]['picture_ms'], ev[0]['lookahead_ms'], ev[0]['lookahead_frames'], ev[0]['rate']),
+                         (175, 50, 3, 59.94))
+        self.assertEqual(self.m.view()['delay']['picture_ms'], 175)
+
+    def test_one_event_per_change(self):
+        for _ in range(5):
+            self.m.follow_delay(1125, 1000, 24, 23.976)
+            self.clock.t += 1
+        self.assertEqual(len(self.delays()), 1)
+        for _ in range(4):
+            self.m.follow_delay(125, 0, 0, 23.976)   # a low-latency hold
+            self.clock.t += 1
+        self.assertEqual([e['picture_ms'] for e in self.delays()], [1125, 125])
+
+
 class OwnerPageMenuTest(unittest.TestCase):
     """vposd's menu on controller pages, from vpapi's file (in this process)."""
 

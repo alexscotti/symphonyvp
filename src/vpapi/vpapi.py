@@ -1833,6 +1833,7 @@ MENU_PAGES_MAX = 64
 MENU_ROWS_MAX = 100
 MENU_OPTIONS_MAX = 1000          # a player numeric setting arrives as a long choice list
 MENU_TEXT_MAX = 120
+DELAY_SETTLE_S = 2                  # a new picture delay holds this long before its event
 MENU_LEASE = (60, 5, 600)                   # default, low, high (seconds)
 MENU_PENDING = (5, 1, 60)
 MENU_REMOVED_KEEP_S = 30                    # how long vposd can learn why a page went
@@ -1972,6 +1973,8 @@ class Menus:
         self.removed = {}                           # 'owner/page' -> (reason, when)
         self.shown = {'open': False, 'owner': None, 'page': None}     # as vposd last said
         self.langs = fonts.langs(fonts.search_dirs() if font_dirs is None else font_dirs)
+        self.delay = None                           # the picture delay last announced (a `delay` event)
+        self.delay_seen = None                      # (delay, since): a new figure waits DELAY_SETTLE_S
         with self.cond:
             self._publish()
 
@@ -2061,7 +2064,8 @@ class Menus:
             return {'boot_id': self.boot_id, 'seq': self.seq, 'open': self.shown['open'],
                     'owner': self.shown['owner'], 'page': self.shown['page'],
                     'owners': {owner: list(o['pages']) for owner, o in self.owners.items()},
-                    'langs': list(self.langs)}
+                    'langs': list(self.langs),
+                    'delay': dict(self.delay) if self.delay else None}
 
     def put_page(self, owner, name, body):
         page = menu_page(name, body)
@@ -2104,6 +2108,25 @@ class Menus:
                 self._remove(owner, [name], 'api')
             self._publish()
         return self.view()
+
+    def follow_delay(self, picture_ms, lookahead_ms, frames, rate):
+        """The picture's delay now (GET /api/status audio.picture_ms): a `delay`
+        event once a new figure has held DELAY_SETTLE_S (an input change passes
+        through several rates and formats on its way), so a controller that sets
+        an AVR's lip sync follows each film without polling."""
+        now = self.clock()
+        cur = {'picture_ms': picture_ms, 'lookahead_ms': lookahead_ms,
+               'lookahead_frames': frames, 'rate': rate}
+        with self.cond:
+            if self.delay_seen is None or self.delay_seen[0] != cur:
+                self.delay_seen = (cur, now)
+            if cur != self.delay and now - self.delay_seen[1] >= DELAY_SETTLE_S:
+                self.delay = cur
+                self._event('delay', **cur)
+
+    def delay_view(self):
+        with self.cond:
+            return dict(self.delay) if self.delay else None
 
     def events_since(self, since=0, boot_id=None, timeout=0):
         """Events newer than `since`, waiting up to `timeout` s for one."""
@@ -2938,6 +2961,11 @@ def main():
                 srv.store.follow_buffers(read_text(os.path.join(a.run_dir, 'vdin_buffers')))
                 srv.store.follow_lldv(sig.get('lldv'))
                 srv.store.follow_eotf(sig.get('eotf'), sig.get('dolby_vision'))
+                if getattr(srv, 'menus', None) and sig.get('present') and sig.get('rate'):
+                    rate = sig['rate']
+                    la = srv.store.lookahead_frames(rate)
+                    srv.menus.follow_delay(srv.store.picture_delay_ms(rate),
+                                           round(la * 1000 / rate) if la else 0, la, round(rate, 3))
                 if n % 5 == 0:
                     with srv.store.lock:
                         srv.store.write_kernel(srv.store.active())

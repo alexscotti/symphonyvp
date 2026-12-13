@@ -142,8 +142,8 @@ and changes on the exact frame of a scene cut). The box holds the whole
 frames nearest that time at the input's frame rate (at most 24; 150 ms is 4
 frames at 24 Hz, 9 at 60 Hz), so the delay is about the same at every rate
 and one AVR lip sync setting fits. `GET /api/status` reports `lookahead`
-(`frames` held now, `ms`: the picture's extra delay at this rate, for the
-AVR's lip sync) and `engine.lookahead_active`. The frames are never more than
+(`frames` held now, `ms`: the look-ahead's part of the picture's delay at
+this rate; an AVR's lip sync needs the whole delay, `audio.picture_ms`) and `engine.lookahead_active`. The frames are never more than
 the capture's buffers for the input carry (their count less 5): a 2160p
 YUV422 input, kept at 12 bits, gets fewer, bigger buffers, and a longer
 setting is held to what fits, in `time` and in `frames`. No frames are held
@@ -155,7 +155,9 @@ held back as long as the picture) or `off` (the output carries no sound), and
 `audio_offset` (-200 to 500 ms in steps of 5, default 0: added to the sound's
 delay). `GET /api/status` reports `audio`: `setting`, `picture_ms` (how long
 after a frame starts arriving it is shown: the look-ahead and the box's own 3
-frames, at the input's rate), `delay_ms` (what the sound is held: `picture_ms`
+frames, at the input's rate; what an AVR's lip sync is set to when the sound
+does not go through the box, reported whether Audio is on or off, and sent as
+a `delay` event when it changes), `delay_ms` (what the sound is held: `picture_ms`
 and the offset), and from the audio service `state` (`running`, `starting`,
 `no_input`, `off`, or `not_running` when the service is not there), `rate`,
 `channels`, `kind` (`pcm`, `ac3`, `eac3`, `dts`, `dtshd`, `truehd`), `output`
@@ -166,7 +168,7 @@ and `restarts`.
 `lookahead_unit` chooses how it is set: `time` (the default: `lookahead_ms`)
 or `frames` (`lookahead`: 0, 2, 4, 6, 8, 10, 12, 16, 20 or 24 frames whatever the rate, so the
 delay depends on the frame rate: fixed for films that are all 24 fps, or for
-a controller that sets the AVR's delay for each film from `lookahead.ms`). `osd_timeout` (5, 10, 20 or 30
+a controller that sets the AVR's delay for each film from `audio.picture_ms`, or the `delay` event). `osd_timeout` (5, 10, 20 or 30
 s): the on-screen menu closes after this long with no key.
 
 SCREEN fits the picture to the screen from its aspect ratio. `screen_mode`:
@@ -347,7 +349,7 @@ e.g. `symphony`, `homeassistant`). Page names follow the same rule. At most
 | `DELETE /api/menu/pages/<owner>/<page>` | remove one page (renews the lease); 404 when there is none |
 | `DELETE /api/menu/pages/<owner>` | remove all the owner's pages, and the owner |
 | `POST /api/menu/lease/<owner>` | `{"lease_s": n}` (5-600, default 60): renew the owner's lease and set its length. Answers `{"owner", "lease_s", "pages"}` |
-| `GET /api/menu` | `boot_id`, `seq` (the newest event's: start the event long poll from it), `open` (the menu is up), `owner` and `page` (the controller page it shows; both null on the box's own pages), `owners` (`{owner: [page, ...]}`), `langs` (the languages the box's fonts draw: `en`, `ru`, `es`, `zh`, `ja` and others; a box without this field draws English only) |
+| `GET /api/menu` | `boot_id`, `seq` (the newest event's: start the event long poll from it), `open` (the menu is up), `owner` and `page` (the controller page it shows; both null on the box's own pages), `owners` (`{owner: [page, ...]}`), `langs` (the languages the box's fonts draw: `en`, `ru`, `es`, `zh`, `ja` and others; a box without this field draws English only), `delay` (the last `delay` event's fields, null before the first: a controller starting up sets the AVR from it) |
 
 The lease is per owner: when no call from the owner (a PUT, a DELETE of one
 page, a lease) arrives for `lease_s` seconds, all its pages go, and the menu
@@ -443,6 +445,7 @@ Every event has `type`, `seq` and `time` (the box's clock, seconds):
 | `action` | `owner`, `page`, `row` |
 | `door` | `owner`, `page`, `row`, `target` (the page the door asks for) |
 | `key` | `key` (`up`, `down`, `left`, `right`, `ok`, `back`, `menu`, `playpause`), `source` (`ir`, `bluetooth`): a key of the Cube's remote while the menu is closed. Menu and Play/Pause still do what they do on the box |
+| `delay` | `picture_ms`, `lookahead_ms`, `lookahead_frames`, `rate`: the picture's delay changed (a new film, frame rate or format, the Look-ahead setting, a low-latency hold), once the new figure has held 2 s. `picture_ms` is what an AVR's lip sync needs when the sound does not go through the box (as `GET /api/status` `audio.picture_ms`). Only while an input is present |
 
 `POST /api/menu/report` is how the box's menu itself reports these; it
 answers only the box (403 from anywhere else).

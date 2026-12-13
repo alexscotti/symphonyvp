@@ -1031,16 +1031,19 @@ def input_signal():
         depth = 12
     lldv = input_lldv()
     dolby_vision = lldv or (field('Dolby Vision') or '0') != '0'   # the same flags: see input_lldv
+    # Dolby Vision is PQ with no HDR infoframe, so the receiver's EOTF reads SDR for
+    # it: low latency is PQ video (the kernel's vp_lldv labels it so), the standard
+    # kind PQ-coded I P T (tonemap.ko labels its frames so)
+    kind = 'PQ' if dolby_vision or '2048' in eotf or '2084' in eotf else ('HLG' if 'HLG' in eotf else 'SDR')
     return {'present': True, 'width': width, 'height': height,
             'rate': round(int(fr) / 100, 3) if fr and fr.isdigit() else None,
             'colour_format': cs.split('-', 1)[-1] if cs else None,
             'depth': depth,
-            # Dolby Vision is PQ with no HDR infoframe, so the receiver's EOTF reads SDR for
-            # it: low latency is PQ video (the kernel's vp_lldv labels it so), the standard
-            # kind PQ-coded I P T (tonemap.ko labels its frames so)
-            'eotf': 'PQ' if dolby_vision or '2048' in eotf or '2084' in eotf else ('HLG' if 'HLG' in eotf else 'SDR'),
+            'eotf': kind,
             'dolby_vision': dolby_vision,
-            **hdr_metadata(),
+            # tonemap.ko keeps the last HDR film's figures after the input goes
+            # SDR: an SDR input has none
+            **(hdr_metadata() if kind != 'SDR' else {}),
             'lldv': lldv,
             # a standard (TV-led) Dolby Vision input: does its picture arrive whole?
             # (vpin: 'ok', or 'damaged' when the source still sends it converted
@@ -2997,7 +3000,7 @@ def main():
                 if getattr(srv, 'menus', None):
                     srv.menus.follow_output(output_signal(),
                                             srv.store.active().get('output_mode', 'sdr2020'),
-                                            {**sig, **hdr_metadata()} if sig.get('present') else sig)
+                                            sig)
                 if n % 5 == 0:
                     with srv.store.lock:
                         srv.store.write_kernel(srv.store.active())

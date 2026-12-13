@@ -712,6 +712,25 @@ def test_input_depth_of_422_is_the_links_12_bits(monkeypatch):
     assert vpapi.input_signal()['depth'] == 8
 
 
+def test_an_sdr_input_has_no_hdr_metadata(monkeypatch):
+    """tonemap.ko keeps the last HDR film's MaxCLL and mastering figures after
+    the input goes SDR (Staten 2026-12-13: the GUI after 300 read 1000 nits):
+    an SDR input reports none, a PQ or HLG input what tonemap.ko has."""
+    info = ('Color Space: 2-YUV444\nHactive: 3840\nVactive: 2160\nColor Depth: 10\n'
+            'Frame Rate: 2397\nHDR EOTF: %s\nDolby Vision: 0\n')
+    files = {}
+    monkeypatch.setattr(vpapi, 'LLDV_REREAD_S', 0)
+    monkeypatch.setattr(vpapi, 'read_text', lambda path: files.get(path))
+    monkeypatch.setattr(vpapi, 'hdr_metadata', lambda: {'max_cll': 439, 'max_fall': 106, 'mastering_peak': 1000})
+    files['/sys/class/hdmirx/hdmirx0/info'] = info % 'SDR'
+    sig = vpapi.input_signal()
+    assert sig['eotf'] == 'SDR' and 'max_cll' not in sig and 'mastering_peak' not in sig
+    for eotf, kind in (('HDR10-GAMMA_ST2084', 'PQ'), ('HDR10-GAMMA_HLG', 'HLG')):
+        files['/sys/class/hdmirx/hdmirx0/info'] = info % eotf
+        sig = vpapi.input_signal()
+        assert sig['eotf'] == kind and sig['mastering_peak'] == 1000 and sig['max_cll'] == 439
+
+
 def test_dolby_vision_picture_in_the_status(monkeypatch):
     """vpin's word on a standard Dolby Vision input's picture reaches the status
     as it is; anything else in the file, or no file, adds nothing."""

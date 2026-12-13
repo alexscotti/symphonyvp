@@ -99,6 +99,51 @@ static char hdr_meta[80] = "";
 module_param_string(hdr_meta, hdr_meta, sizeof(hdr_meta), 0444);
 MODULE_PARM_DESC(hdr_meta, "the input's HDR metadata: max_cll max_fall master[0] master[1]");
 
+/* The input picture's black bars, from the capture side's luma histogram
+ * (inbars.h): for every input, tone mapped or not. */
+#include <linux/amlogic/media/registers/register_map.h>
+#define VDIN0_HIST_CTRL		0x1230	/* pow 6:5, source 4:2, window 1, read 0 */
+#define VDIN0_HIST_H		0x1231
+#define VDIN0_HIST_V		0x1232
+#define VDIN0_HIST_SRC_VSC	1	/* the vertical scaler's output: rows counted right */
+
+static void inbars_window(u32 hs, u32 he, u32 vs, u32 ve)
+{
+	u32 area = (he - hs) * (ve - vs), rec = 0xffff << 3, pow = 0, c;
+
+	while (area > rec && pow < 3) {		/* as the driver's vdin_set_histogram */
+		pow++;
+		rec <<= 1;
+	}
+	c = aml_read_vcbus(VDIN0_HIST_CTRL) & ~((3u << 5) | (7u << 2));
+	aml_write_vcbus(VDIN0_HIST_CTRL, c | (pow << 5) | (VDIN0_HIST_SRC_VSC << 2) | 3);
+	aml_write_vcbus(VDIN0_HIST_H, (hs << 16) | he);
+	aml_write_vcbus(VDIN0_HIST_V, (vs << 16) | ve);
+}
+
+#include "inbars.h"
+module_param(in_search, uint, 0644);
+MODULE_PARM_DESC(in_search, "find the input's black bars (capture histogram): 1 on, 0 off");
+module_param(in_black_code, uint, 0644);
+MODULE_PARM_DESC(in_black_code, "8-bit luma at or above which a pixel is not black");
+module_param_string(in_bars, in_bars, sizeof(in_bars), 0444);
+MODULE_PARM_DESC(in_bars, "the input's black bars: top bottom left right WxH");
+module_param_string(in_state, in_state, sizeof(in_state), 0444);
+module_param(in_cycles, uint, 0444);
+static char in_diag[120] = "";
+module_param_string(in_diag, in_diag, sizeof(in_diag), 0444);
+
+static void in_bars_frame(const struct vframe_s *vf)
+{
+	const struct vframe_hist_s *h = &vf->prop.hist;
+	bool usable = !(vf->type & VIDTYPE_INTERLACE) && vf->height <= vf->width;
+
+	inbars_frame(vf->width, vf->height, usable, h->pixel_sum, h->gamma);
+	scnprintf(in_diag, sizeof(in_diag), "edge %d band %u writes %lu taken %lu stale %lu pix %u win %u %u %u %u",
+		  ib.edge, ib.band, ib.writes, ib.taken, ib.stale, h->pixel_sum,
+		  ib.win[0], ib.win[1], ib.win[2], ib.win[3]);
+}
+
 void tm_meta(u32 *four)
 {
 	int i;
@@ -127,6 +172,7 @@ void hold_frame_in(struct vframe_s *vf, u32 seq)
 		scnprintf(hdr_meta, sizeof(hdr_meta), "%u %u %u %u", m[0], m[1], m[2], m[3]);
 	}
 
+	in_bars_frame(vf);
 	capture_frame(vf, seq);
 	dvmeta_frame(vf, seq);
 	if (vf_described)

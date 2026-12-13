@@ -26,7 +26,7 @@ class TonemapLogicTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.results = {}
-        for src in ('tonemap_logic_test.c', 'tonemap_window_test.c'):
+        for src in ('tonemap_logic_test.c', 'tonemap_window_test.c', 'inbars_test.c'):
             exe = os.path.join(cls.tmp.name, src[:-2])
             subprocess.run([cc(), '-O2', '-fwrapv', '-std=gnu11',  # the kernel's -fno-strict-overflow
                             '-Wall', '-Werror', '-Wno-unused-function', '-Wno-unused-variable',
@@ -81,6 +81,12 @@ class TonemapLogicTest(unittest.TestCase):
                   'given_at_once', 'given_stays', 'given_wrong_corrected', 'given_changes',
                   'given_uneven_left_to_search', 'given_absurd_left_to_search',
                   'given_refused_then_found', 'given_with_crop_left_to_search'):
+            with self.subTest(n):
+                self.check(n)
+
+    def test_input_bars(self):
+        for n in ('letterbox', 'held_bars_cheap', 'subtitle_bottom_only', 'opens_up', 'pillarbox',
+                  'black_frame', 'after_black', 'new_size', 'never_counted', 'off'):
             with self.subTest(n):
                 self.check(n)
 

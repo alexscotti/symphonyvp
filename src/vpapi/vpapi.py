@@ -2352,10 +2352,14 @@ def screen_placement(mode, ratio, proc):
 KNOWN_RATIOS = (1.33, 1.37, 1.66, 1.78, 1.85, 1.9, 2.0, 2.2, 2.35, 2.39, 2.4, 2.55, 2.76)
 
 
+SNAP = 0.012           # a measured ratio within this of a standard one is that one
+
+
 def snap_ratio(r):
-    """The standard film ratio within 2.5 % of a measured one, else None."""
+    """The standard film ratio within SNAP of a measured one, else None (13
+    dark rows at the foot of a 1080 picture read 1.82: not 1.85)."""
     best = min(KNOWN_RATIOS, key=lambda k: abs(k / r - 1))
-    return best if abs(best / r - 1) <= 0.025 else None
+    return best if abs(best / r - 1) <= SNAP else None
 
 
 def _ints(text, n):
@@ -2371,33 +2375,44 @@ class Aspect:
     (GET /api/aspect, the `aspect` event). Nothing on the box acts on it; the
     Screen works from the ratio a controller sets.
 
-    The bars are tonemap.ko's (its bar search, or the bars a standard Dolby
-    Vision picture names), so they are found only while it measures the
-    picture (it tone maps it): not with no input, an SDR input or Processing
-    Bypass. `state`:
+    The bars: tonemap.ko's input bar search (in_bars: the capture side's luma
+    histogram, for every input, SDR or HDR, before any crop), except for a
+    standard (TV-led) Dolby Vision input, whose signal is not luma: there the
+    tone mapper's bars (the ones its picture names, or its search on the
+    shown frame; `bars_state`). `state`:
       detected     `ratio` is the standard film ratio the bars make, taken once
-                   it has been the same for STABLE_S (a dark scene, which reads
-                   as no standard ratio, or a new search keeps the last one)
+                   it has been the same for STABLE_S (a reading that is no
+                   standard ratio, a black frame, or a new search keeps it)
       searching    no ratio taken yet on this input
-      cropped      the picture reaches an edge the video layer leaves out on
-                   both sides (a crop: the Screen's or the manual one), so how
-                   far it goes is not seen
-      unavailable  no bars are being found (no input, an SDR input,
-                   Processing Bypass): the measurement stopped for STALE_S
-    A new frame size (another input or mode) starts again from `searching`."""
+      cropped      (Dolby Vision only: the tone mapper sees the picture as
+                   shown) a crop on both sides hides how far it goes
+      unavailable  no bars are being found (no input)
+
+    Each reading takes the deeper of the two bars on an axis (a subtitle in
+    one bar makes that one read short), and none when one of them is none (a
+    letterbox or pillarbox has both: a dark edge on one side of a picture is
+    not a bar), and the bars used are the shallowest
+    read over the last HISTORY_S: a dark scene, which reads as deeper bars,
+    does not change the ratio unless it lasts that long, while a picture that
+    grows into its bars (a film opening up) is taken at once. A new frame size
+    (another input or mode) starts again from `searching`."""
     STABLE_S = 3.0
     STALE_S = 2.0
+    HISTORY_S = 10.0
     EDGE = 0.005            # a bar within this share of the frame of the crop reaches it
 
     def __init__(self, tonemap_params=TONEMAP_PARAMS, clock=time.monotonic):
         self.params, self.clock = tonemap_params, clock
         self.lock = threading.Lock()
         self.frames, self.frames_at = None, 0.0
+        self.cycles, self.cycles_at = None, 0.0
         self.frame = None                       # (w, h) the bars are in
+        self.source = None                      # 'input' or 'tonemap'
+        self.history = []                       # [(time, vertical bar, horizontal bar)]
         self.detected = None                    # (ratio, since) taken
         self.candidate = None                   # (ratio, since) seen
         self.last = {'state': 'unavailable', 'ratio': None, 'measured': None, 'bars': None,
-                     'frame': None, 'since_s': None}
+                     'frame': None, 'source': None, 'since_s': None}
 
     def _param(self, name):
         return (read_text(os.path.join(self.params, name)) or '').strip()
@@ -2411,13 +2426,15 @@ class Aspect:
                 'measured': round(measured, 3) if measured else None,
                 'bars': dict(zip(('top', 'bottom', 'left', 'right'), bars)) if bars else None,
                 'frame': {'width': self.frame[0], 'height': self.frame[1]} if self.frame else None,
+                'source': self.source if state != 'unavailable' else None,
                 'since_s': since}
 
-    def update(self, now=None):
-        """Reads tonemap.ko's bars and answers the view now."""
+    def update(self, now=None, dolby_vision_standard=False):
+        """Reads tonemap.ko's bars and answers the view now. `dolby_vision_standard`:
+        the input is standard (TV-led) Dolby Vision."""
         now = self.clock() if now is None else now
         with self.lock:
-            self.last = self._update(now)
+            self.last = self._update(now, dolby_vision_standard)
             return dict(self.last)
 
     def view(self):
@@ -2426,8 +2443,64 @@ class Aspect:
 
     def _reset(self):
         self.detected = self.candidate = None
+        self.history = []
 
-    def _update(self, now):
+    def _new_frame(self, w, h, source):
+        if (w, h) != self.frame or source != self.source:
+            if self.frame is not None and self.detected:
+                print(f'vpapi: aspect: {w}x{h} ({source}): searching again', flush=True)
+            self.frame, self.source = (w, h), source
+            self._reset()
+
+    def _take(self, now, raw, bars):
+        """A raw ratio read: snapped, and taken once stable."""
+        held = 'detected' if self.detected else 'searching'
+        ratio = snap_ratio(raw)
+        if ratio is None:                       # not a film's ratio: hold
+            return self._view(held, now, raw, bars)
+        if self.candidate is None or self.candidate[0] != ratio:
+            self.candidate = (ratio, now)
+        if now - self.candidate[1] >= self.STABLE_S and (self.detected is None or self.detected[0] != ratio):
+            self.detected = (ratio, now)
+            print(f'vpapi: aspect: {ratio:.2f} ({self.source}: bars {" ".join(map(str, bars))} '
+                  f'in {self.frame[0]}x{self.frame[1]})', flush=True)
+        return self._view('detected' if self.detected else 'searching', now, raw, bars)
+
+    def _update(self, now, dv_standard):
+        if dv_standard:
+            return self._update_tonemap(now)
+        return self._update_input(now)
+
+    def _update_input(self, now):
+        c = self._param('in_cycles')
+        if c != self.cycles:
+            self.cycles, self.cycles_at = c, now
+        state = self._param('in_state').split()
+        if not state or state[0] not in ('found', 'searching', 'black'):
+            self._reset()
+            self.frame = None
+            return self._view('unavailable', now)
+        try:
+            w, h = (int(x) for x in state[1].split('x'))
+        except (IndexError, ValueError):
+            return self._view('detected' if self.detected else 'searching', now)
+        self._new_frame(w, h, 'input')
+        held = 'detected' if self.detected else 'searching'
+        if state[0] != 'found' or now - self.cycles_at > self.STALE_S:
+            return self._view(held, now)        # searching, a black frame: hold
+        v = _ints(self._param('in_bars').rsplit(' ', 1)[0], 4)
+        if v is None:
+            return self._view(held, now)
+        t, b, l, r = v
+        self.history = [x for x in self.history if now - x[0] <= self.HISTORY_S]
+        self.history.append((now, max(t, b) if min(t, b) else 0, max(l, r) if min(l, r) else 0))
+        top = min(x[1] for x in self.history)
+        side = min(x[2] for x in self.history)
+        if w - 2 * side <= 0 or h - 2 * top <= 0:
+            return self._view(held, now, bars=v)
+        return self._take(now, (w - 2 * side) / (h - 2 * top), v)
+
+    def _update_tonemap(self, now):
         f = self._param('frames')
         if f != self.frames:
             self.frames, self.frames_at = f, now
@@ -2440,11 +2513,7 @@ class Aspect:
             w, h = (int(x) for x in state[1].split('x'))
         except (IndexError, ValueError):
             return self._view('detected' if self.detected else 'searching', now)
-        if (w, h) != self.frame:
-            if self.frame is not None and self.detected:
-                print(f'vpapi: aspect: a new frame {w}x{h}: searching again', flush=True)
-            self.frame = (w, h)
-            self._reset()
+        self._new_frame(w, h, 'tonemap')
         bars = _ints(self._param('bars'), 4)
         held = 'detected' if self.detected else 'searching'
         if state[0] != 'found' or bars is None or w <= 0 or h <= 0:
@@ -2461,16 +2530,7 @@ class Aspect:
             return self._view('cropped', now, bars=bars)
         if w - 2 * side <= 0 or h - 2 * top <= 0:
             return self._view(held, now, bars=bars)
-        raw = (w - 2 * side) / (h - 2 * top)
-        ratio = snap_ratio(raw)
-        if ratio is None:                       # not a film's ratio (a dark scene): hold
-            return self._view(held, now, raw, bars)
-        if self.candidate is None or self.candidate[0] != ratio:
-            self.candidate = (ratio, now)
-        if now - self.candidate[1] >= self.STABLE_S and (self.detected is None or self.detected[0] != ratio):
-            self.detected = (ratio, now)
-            print(f'vpapi: aspect: {ratio:.2f} (bars {t} {b} {l} {r} in {w}x{h})', flush=True)
-        return self._view('detected' if self.detected else 'searching', now, raw, bars)
+        return self._take(now, (w - 2 * side) / (h - 2 * top), bars)
 
 
 class Screen:
@@ -3141,7 +3201,8 @@ def main():
                     srv.menus.follow_output(output_signal(),
                                             srv.store.active().get('output_mode', 'sdr2020'),
                                             sig)
-                aspect = srv.aspect.update()
+                aspect = srv.aspect.update(
+                    dolby_vision_standard=bool(sig.get('dolby_vision') and not sig.get('lldv')))
                 if getattr(srv, 'menus', None):
                     srv.menus.follow_aspect(aspect)
                 if n % 5 == 0:

@@ -362,6 +362,8 @@ class OutputEventTest(unittest.TestCase):
     SDR = {'mode': '2160p23hz', 'depth': 10, 'colour_format': '444', 'signal': 'SDR',
            'colorimetry': 'BT2020', 'frame_packing': False}
     HDR = dict(SDR, signal='SMPTE-ST-2084')
+    FILM = {'present': True, 'eotf': 'PQ', 'dolby_vision': False, 'lldv': False,
+            'max_cll': 1000, 'max_fall': 400, 'mastering_peak': 4000, 'mastering_black': 0.005}
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -374,21 +376,21 @@ class OutputEventTest(unittest.TestCase):
     def outputs(self):
         return [e for e in self.m.events_since(0)['events'] if e['type'] == 'output']
 
-    def hold(self, signal, mode, seconds=3):
+    def hold(self, signal, mode, seconds=3, inp=FILM):
         for _ in range(seconds):
-            self.m.follow_output(signal, mode)
+            self.m.follow_output(signal, mode, inp)
             self.clock.t += 1
 
     def test_waits_for_the_output_to_settle(self):
-        self.m.follow_output(dict(self.SDR, mode='1080p60hz'), 'sdr2020')   # passing through
+        self.m.follow_output(dict(self.SDR, mode='1080p60hz'), 'sdr2020', self.FILM)   # passing through
         self.clock.t += 1
-        self.m.follow_output(self.SDR, 'sdr2020')
+        self.m.follow_output(self.SDR, 'sdr2020', self.FILM)
         self.clock.t += 1.5
-        self.m.follow_output(self.SDR, 'sdr2020')
+        self.m.follow_output(self.SDR, 'sdr2020', self.FILM)
         self.assertEqual(self.outputs(), [])
         self.assertIsNone(self.m.view()['output'])
         self.clock.t += 1
-        self.m.follow_output(self.SDR, 'sdr2020')
+        self.m.follow_output(self.SDR, 'sdr2020', self.FILM)
         ev = self.outputs()
         self.assertEqual(len(ev), 1)
         self.assertEqual((ev[0]['mode'], ev[0]['signal'], ev[0]['output_mode']), ('2160p23hz', 'SDR', 'sdr2020'))
@@ -401,10 +403,20 @@ class OutputEventTest(unittest.TestCase):
         self.assertEqual([(e['mode'], e['output_mode']) for e in self.outputs()],
                          [('2160p23hz', 'sdr2020'), ('2160p23hz', 'hdr10'), ('2160p24hz', 'hdr10')])
 
+    def test_the_input_with_it(self):
+        self.hold(self.SDR, 'sdr2020')
+        self.hold(self.SDR, 'sdr2020', inp=dict(self.FILM, mastering_peak=1000))   # another film, same output
+        self.hold(self.SDR, 'sdr2020', inp={'present': False})
+        ev = self.outputs()
+        self.assertEqual([e['input']['mastering_peak'] for e in ev], [4000, 1000, None])
+        self.assertEqual(ev[0]['input']['eotf'], 'PQ')
+        self.assertEqual(ev[2]['input'], {k: None for k in vpapi.OUTPUT_EVENT_INPUT} | {'present': False})
+        self.assertEqual(self.m.view()['output']['input']['present'], False)
+
     def test_independent_of_the_delay_event(self):
         for _ in range(3):
             self.m.follow_delay(175, 50, 3, 59.94, 'on', 0)
-            self.m.follow_output(self.SDR, 'sdr2020')
+            self.m.follow_output(self.SDR, 'sdr2020', self.FILM)
             self.clock.t += 1
         types = [e['type'] for e in self.m.events_since(0)['events']]
         self.assertEqual(sorted(types), ['delay', 'output'])

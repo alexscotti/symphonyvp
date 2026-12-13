@@ -1834,6 +1834,8 @@ MENU_ROWS_MAX = 100
 MENU_OPTIONS_MAX = 1000          # a player numeric setting arrives as a long choice list
 MENU_TEXT_MAX = 120
 DELAY_SETTLE_S = 2                  # a new picture delay or output holds this long before its event
+OUTPUT_EVENT_INPUT = ('present', 'eotf', 'dolby_vision', 'lldv', 'max_cll', 'max_fall',
+                      'mastering_peak', 'mastering_black')   # the input's part of an `output` event
 MENU_LEASE = (60, 5, 600)                   # default, low, high (seconds)
 MENU_PENDING = (5, 1, 60)
 MENU_REMOVED_KEEP_S = 30                    # how long vposd can learn why a page went
@@ -2124,13 +2126,17 @@ class Menus:
                'lookahead_frames': frames, 'rate': rate, 'audio': audio, 'audio_offset': audio_offset}
         self._settle('delay', cur, now)
 
-    def follow_output(self, signal, output_mode):
+    def follow_output(self, signal, output_mode, inp):
         """The video output now (GET /api/status output: mode, colour_format,
-        depth, signal, colorimetry, frame_packing) with the Output Mode setting:
-        an `output` event once it has held DELAY_SETTLE_S, so a controller that
-        sets a display's picture mode (SDR or HDR10, 3D) follows each film
-        without polling."""
-        self._settle('output', {**signal, 'output_mode': output_mode}, self.clock())
+        depth, signal, colorimetry, frame_packing) with the Output Mode setting
+        and the input it comes from (GET /api/status input: OUTPUT_EVENT_INPUT,
+        None when not known): an `output` event once it has held
+        DELAY_SETTLE_S, so a controller that sets a display's picture mode (SDR
+        or HDR10, 3D, or by the film's own HDR) follows each film without
+        polling."""
+        src = {k: inp.get(k) for k in OUTPUT_EVENT_INPUT}
+        src['present'] = bool(src['present'])
+        self._settle('output', {**signal, 'output_mode': output_mode, 'input': src}, self.clock())
 
     def _settle(self, kind, cur, now):
         """A `kind` event (self.<kind>, self.<kind>_seen) once `cur` has held
@@ -2990,7 +2996,8 @@ def main():
                                            proc.get('audio', 'on'), proc.get('audio_offset', 0))
                 if getattr(srv, 'menus', None):
                     srv.menus.follow_output(output_signal(),
-                                            srv.store.active().get('output_mode', 'sdr2020'))
+                                            srv.store.active().get('output_mode', 'sdr2020'),
+                                            {**sig, **hdr_metadata()} if sig.get('present') else sig)
                 if n % 5 == 0:
                     with srv.store.lock:
                         srv.store.write_kernel(srv.store.active())

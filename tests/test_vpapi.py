@@ -223,7 +223,7 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(f.read().strip(), '2')
         s.change(lambda d: d['profiles'][0].update(measure='frame'))
         with open(path) as f:
-            self.assertEqual(f.read().strip(), '0')
+            self.assertEqual(f.read().strip(), '4', 'the whole frame, the bars still found')
 
     def test_lookahead_as_a_time_follows_the_frame_rate(self):
         tm = os.path.join(self.tmp.name, 'tonemap')
@@ -543,6 +543,14 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(st['active_profile'], first)                  # deleting the active one
         self.assertEqual(engine(self.run)['display_peak'], '300')
         self.assertEqual(self.call('DELETE', f'/api/profiles/{first}')[0], 400)   # never the last
+
+    def test_aspect(self):
+        tm = os.path.join(self.tmp.name, 'tonemap')
+        os.makedirs(tm)
+        self.srv.aspect = self.srv.live.aspect = vpapi.Aspect(tonemap_params=tm)
+        code, a = self.call('GET', '/api/aspect')
+        self.assertEqual((code, a['state'], a['ratio']), (200, 'unavailable', None))
+        self.assertEqual(self.call('GET', '/api/status')[1]['aspect']['state'], 'unavailable')
 
     def test_status_without_engine(self):
         self.srv.live.store = self.srv.store       # as main() joins them

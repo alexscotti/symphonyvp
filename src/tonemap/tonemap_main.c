@@ -24,7 +24,9 @@
  *   /sys/module/tonemap/parameters/clip_restores  video clamps restored (below)
  *   /sys/module/tonemap/parameters/window_mode  measure: 0 whole frame, 1 the
  *       picture without letterbox/pillarbox bars (found by probing), 2 the
- *       same without the bottom subtitle band, 3 the `window` parameter
+ *       same without the bottom subtitle band, 3 the `window` parameter,
+ *       4 the whole frame, with the bars still found (for vpapi's aspect
+ *       ratio report: `bars` and `bars_state` as in mode 1)
  *   /sys/module/tonemap/parameters/window   mode 3: "hs he vs ve" in frame pixels
  *   /sys/module/tonemap/parameters/picture  the measured area now: "hs he vs ve"
  *   /sys/module/tonemap/parameters/bars     bars found: "top bottom left right"
@@ -279,7 +281,7 @@ static bool vp_frame_size(u32 *w, u32 *h)
 #include "window.h"
 
 module_param(window_mode, uint, 0644);
-MODULE_PARM_DESC(window_mode, "0 whole frame, 1 without bars, 2 also without the subtitle band, 3 the window parameter");
+MODULE_PARM_DESC(window_mode, "0 whole frame, 1 without bars, 2 also without the subtitle band, 3 the window parameter, 4 whole frame with the bars found");
 module_param_string(window, window, sizeof(window), 0644);
 MODULE_PARM_DESC(window, "mode 3: hs he vs ve");
 module_param_string(picture, picture, sizeof(picture), 0444);

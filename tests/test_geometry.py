@@ -179,7 +179,83 @@ class ScreenTest(unittest.TestCase):
         self.mode()
         self.store.change(lambda d: d['profiles'][0].update(measure='frame'))
         with open(os.path.join(self.tm, 'window_mode')) as f:
-            self.assertEqual(f.read().strip(), '0')
+            self.assertEqual(f.read().strip(), '4', 'the whole frame, the bars still found')
+
+
+class AspectTest(unittest.TestCase):
+    """The aspect ratio found from the bars: reported only (Aspect)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tm = os.path.join(self.tmp.name, 'tonemap')
+        os.makedirs(self.tm)
+        self.frames = 0
+        self.aspect = vpapi.Aspect(tonemap_params=self.tm)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def tm_set(self, state, bars, crop='0 0 0 0', count=True):
+        if count:
+            self.frames += 24
+        for k, v in (('bars_state', state), ('bars', bars), ('frames', str(self.frames)), ('crop', crop)):
+            with open(os.path.join(self.tm, k), 'w') as f:
+                f.write(v + '\n')
+
+    def at(self, now, *a, **kw):
+        self.tm_set(*a, **kw)
+        return self.aspect.update(now=now)
+
+    def test_snap(self):
+        self.assertEqual(vpapi.snap_ratio(3840 / 1600), 2.4)
+        self.assertEqual(vpapi.snap_ratio(3840 / 1606), 2.39)
+        self.assertEqual(vpapi.snap_ratio(1.5), None)
+
+    def test_nothing_measured_is_unavailable(self):
+        st = self.aspect.update(now=100)
+        self.assertEqual((st['state'], st['ratio']), ('unavailable', None))
+        self.assertEqual(self.at(101, 'off', '')['state'], 'unavailable', 'the bar search is off')
+
+    def test_detected_after_it_is_stable(self):
+        st = self.at(100, 'found 3840x2160', '280 280 0 0')       # 3840x1600: 2.40
+        self.assertEqual((st['state'], st['ratio'], st['measured']), ('searching', None, 2.4))
+        self.assertEqual(st['frame'], {'width': 3840, 'height': 2160})
+        self.assertEqual(st['bars'], {'top': 280, 'bottom': 280, 'left': 0, 'right': 0})
+        st = self.at(103.5, 'found 3840x2160', '280 280 0 0')
+        self.assertEqual((st['state'], st['ratio'], st['since_s']), ('detected', 2.4, 0.0))
+        self.assertEqual(self.aspect.view()['ratio'], 2.4)
+        self.assertEqual(self.at(104, 'searching 3840x2160', '0 0 0 0')['ratio'], 2.4, 'a new search: held')
+        self.assertEqual(self.at(105, 'found 3840x2160', '0 0 0 0')['ratio'], 2.4, 'a brief 16:9 reading: held')
+        self.assertEqual(self.at(106, 'found 3840x2160', '600 600 0 0')['ratio'], 2.4,
+                         'not a film ratio (a dark scene): held')
+        self.at(107, 'found 3840x2160', '0 0 0 0')
+        st = self.at(110.5, 'found 3840x2160', '0 0 0 0')
+        self.assertEqual((st['state'], st['ratio']), ('detected', 1.78), 'opened up to 16:9')
+
+    def test_pillarbox(self):
+        self.at(100, 'found 1920x1080', '0 0 240 240')
+        self.assertEqual(self.at(104, 'found 1920x1080', '0 0 240 240')['ratio'], 1.33)
+
+    def test_measurement_that_stops_is_unavailable(self):
+        self.at(100, 'found 3840x2160', '280 280 0 0')
+        self.at(104, 'found 3840x2160', '280 280 0 0')
+        st = self.at(107, 'found 3840x2160', '280 280 0 0', count=False)   # frames stopped (an SDR input)
+        self.assertEqual((st['state'], st['ratio'], st['frame']), ('unavailable', None, None))
+
+    def test_a_new_frame_searches_again(self):
+        self.at(100, 'found 3840x2160', '280 280 0 0')
+        self.at(104, 'found 3840x2160', '280 280 0 0')
+        st = self.at(105, 'found 1920x1080', '140 140 0 0')
+        self.assertEqual((st['state'], st['ratio']), ('searching', None))
+
+    def test_a_crop_on_both_sides_hides_the_picture(self):
+        self.at(100, 'found 3840x2160', '280 280 0 0')
+        self.at(104, 'found 3840x2160', '280 280 0 0')
+        st = self.at(105, 'found 3840x2160', '280 280 0 0', crop='270 0 270 0')
+        self.assertEqual((st['state'], st['ratio']), ('cropped', None))
+        st = self.at(106, 'found 3840x2160', '300 280 0 0', crop='300 0 0 0')   # one side (a shift): seen
+        self.assertEqual(st['state'], 'searching')
+        self.assertEqual(st['measured'], 2.4, 'the bar on the side not cropped')
 
 
 class KernelSettingsTest(unittest.TestCase):

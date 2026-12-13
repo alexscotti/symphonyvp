@@ -118,6 +118,26 @@ int main(void)
 	tm_bars(&t, &l, &b, &r, &fw, &fh);
 	CHECK("mode3_no_bars", t == 0 && b == 0, "%u %u", t, b);
 
+	/* mode 4: the bars found and reported, the whole frame measured */
+	reset(3840, 2160);
+	bar_t = bar_b = 280;
+	window_mode = 4;
+	settle(1500);
+	{
+		unsigned int bt = 0, bb = 0, bl = 9, br = 9, w = 0, h = 0;
+		int n;
+
+		sscanf(bars, "%u %u %u %u", &bt, &bb, &bl, &br);
+		CHECK("mode4_bars_found", bt >= 270 && bt <= 280 && bb == bt && bl == 0 && br == 0 &&
+		      sscanf(bars_state, "found %ux%u", &w, &h) == 2 && w == 3840 && h == 2160,
+		      "bars \"%s\" state \"%s\"", bars, bars_state);
+		for (n = 0; n < 100 && (lb.probe != P_NONE || !step()); n++)
+			;
+		CHECK("mode4_whole_frame_measured", !strcmp(picture, "0 3839 0 2159"), "picture \"%s\"", picture);
+		tm_bars(&t, &l, &b, &r, &fw, &fh);
+		CHECK("mode4_capture_whole", t == 0 && b == 0 && l == 0 && r == 0 && fw == 0, "%u %u %u %u", t, b, l, r);
+	}
+
 	/* K10a: from a manual window back to bars: the frame, not the window, is learned */
 	window_mode = 1;
 	{

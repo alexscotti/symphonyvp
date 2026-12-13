@@ -422,6 +422,46 @@ class OutputEventTest(unittest.TestCase):
         self.assertEqual(sorted(types), ['delay', 'output'])
 
 
+@unittest.skipIf(vposd is None, 'Pillow not installed')
+class AspectEventTest(unittest.TestCase):
+    """The `aspect` event: the ratio found from the bars, reported only."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = Clock()
+        self.m = vpapi.Menus(os.path.join(self.tmp.name, 'run'), clock=self.clock, font_dirs=[])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def events(self):
+        return [e for e in self.m.events_since(0)['events'] if e['type'] == 'aspect']
+
+    def hold(self, state, ratio, seconds=3, measured=None):
+        for _ in range(seconds):
+            self.m.follow_aspect({'state': state, 'ratio': ratio, 'measured': measured, 'bars': None,
+                                  'frame': None, 'since_s': None})
+            self.clock.t += 1
+
+    def test_one_event_per_change(self):
+        self.assertIsNone(self.m.view()['aspect'])
+        self.hold('searching', None)
+        self.hold('detected', 2.39, measured=2.38)
+        self.hold('detected', 2.39, measured=2.4)             # the raw reading moves: no event
+        self.hold('detected', 1.78)
+        self.hold('unavailable', None)
+        self.assertEqual([(e['state'], e['ratio']) for e in self.events()],
+                         [('searching', None), ('detected', 2.39), ('detected', 1.78), ('unavailable', None)])
+        self.assertEqual(self.m.view()['aspect'], {'state': 'unavailable', 'ratio': None})
+
+    def test_waits_to_settle(self):
+        self.hold('detected', 2.39, seconds=1)
+        self.hold('detected', 1.85, seconds=2)
+        self.assertEqual(self.events(), [])
+        self.hold('detected', 1.85, seconds=1)
+        self.assertEqual([e['ratio'] for e in self.events()], [1.85])
+
+
 class OwnerPageMenuTest(unittest.TestCase):
     """vposd's menu on controller pages, from vpapi's file (in this process)."""
 

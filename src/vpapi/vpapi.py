@@ -433,7 +433,9 @@ def gamut_of(p):
     gamut = {'sdr2020': 'bt2020', 'sdr2020_p3': 'p3', 'sdr709': 'bt709' if table else 'bt2020',
              'hdr10': 'bt2020'}[p['output_mode']]
     return gamut, (p['gamut_mapping'] if table else 'clip')
-WINDOW_MODE = {'frame': 0, 'bars': 1, 'bars_subs': 2}     # tonemap.ko window_mode
+# tonemap.ko window_mode; the whole frame is measured in mode 4, which still finds the
+# bars, for the aspect ratio report (Aspect)
+WINDOW_MODE = {'frame': 4, 'bars': 1, 'bars_subs': 2}
 TONEMAP_PARAMS = '/sys/module/tonemap/parameters'
 SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1.5)}
 # Light Speed: (light_fall stops a second, light_hold share) for vpd
@@ -1071,6 +1073,7 @@ class Live:
     edid = None                      # the InputEdid (for the LLDV target)
     geometry = None                  # the Geometry
     store = None                     # the Store (processing / compare)
+    aspect = None                    # the Aspect (the ratio found from the bars)
 
     def __init__(self, run_dir, version):
         self.status_path = os.path.join(run_dir, 'status.json')
@@ -1096,7 +1099,8 @@ class Live:
                     inp['lldv_target_trusted'] = bool(eng.get('lldv_trusted'))
         out = {'api_version': API_VERSION, 'version': self.version, 'input': inp,
                'geometry': self.geometry.view() if self.geometry else None,
-               'output': output_signal(), 'engine_running': bool(eng and age is not None and age < 2)}
+               'output': output_signal(), 'engine_running': bool(eng and age is not None and age < 2),
+               'aspect': self.aspect.view() if self.aspect else None}
         if self.store:
             out.update(self.store.processing_view())
             rate = inp.get('rate') or 0
@@ -1982,6 +1986,8 @@ class Menus:
         self.delay_seen = None                      # (delay, since): a new figure waits DELAY_SETTLE_S
         self.output = None                          # the video output last announced (an `output` event)
         self.output_seen = None                     # (output, since): as delay_seen
+        self.aspect = None                          # the aspect ratio last announced (an `aspect` event)
+        self.aspect_seen = None                     # (aspect, since): as delay_seen
         with self.cond:
             self._publish()
 
@@ -2073,7 +2079,8 @@ class Menus:
                     'owners': {owner: list(o['pages']) for owner, o in self.owners.items()},
                     'langs': list(self.langs),
                     'delay': dict(self.delay) if self.delay else None,
-                    'output': dict(self.output) if self.output else None}
+                    'output': dict(self.output) if self.output else None,
+                    'aspect': dict(self.aspect) if self.aspect else None}
 
     def put_page(self, owner, name, body):
         page = menu_page(name, body)
@@ -2140,6 +2147,12 @@ class Menus:
         src = {k: inp.get(k) for k in OUTPUT_EVENT_INPUT}
         src['present'] = bool(src['present'])
         self._settle('output', {**signal, 'output_mode': output_mode, 'input': src}, self.clock())
+
+    def follow_aspect(self, aspect):
+        """The picture's aspect ratio as found from the black bars now (Aspect's
+        view): an `aspect` event with its `state` and `ratio` once they have
+        held DELAY_SETTLE_S. Reported only: the box does nothing with it."""
+        self._settle('aspect', {'state': aspect['state'], 'ratio': aspect['ratio']}, self.clock())
 
     def _settle(self, kind, cur, now):
         """A `kind` event (self.<kind>, self.<kind>_seen) once `cur` has held
@@ -2336,6 +2349,130 @@ def screen_placement(mode, ratio, proc):
     return None
 
 
+KNOWN_RATIOS = (1.33, 1.37, 1.66, 1.78, 1.85, 1.9, 2.0, 2.2, 2.35, 2.39, 2.4, 2.55, 2.76)
+
+
+def snap_ratio(r):
+    """The standard film ratio within 2.5 % of a measured one, else None."""
+    best = min(KNOWN_RATIOS, key=lambda k: abs(k / r - 1))
+    return best if abs(best / r - 1) <= 0.025 else None
+
+
+def _ints(text, n):
+    try:
+        v = [int(x) for x in (text or '').split()]
+    except ValueError:
+        return None
+    return v if len(v) == n else None
+
+
+class Aspect:
+    """The picture's aspect ratio, found from its black bars: reported only
+    (GET /api/aspect, the `aspect` event). Nothing on the box acts on it; the
+    Screen works from the ratio a controller sets.
+
+    The bars are tonemap.ko's (its bar search, or the bars a standard Dolby
+    Vision picture names), so they are found only while it measures the
+    picture (it tone maps it): not with no input, an SDR input or Processing
+    Bypass. `state`:
+      detected     `ratio` is the standard film ratio the bars make, taken once
+                   it has been the same for STABLE_S (a dark scene, which reads
+                   as no standard ratio, or a new search keeps the last one)
+      searching    no ratio taken yet on this input
+      cropped      the picture reaches an edge the video layer leaves out on
+                   both sides (a crop: the Screen's or the manual one), so how
+                   far it goes is not seen
+      unavailable  no bars are being found (no input, an SDR input,
+                   Processing Bypass): the measurement stopped for STALE_S
+    A new frame size (another input or mode) starts again from `searching`."""
+    STABLE_S = 3.0
+    STALE_S = 2.0
+    EDGE = 0.005            # a bar within this share of the frame of the crop reaches it
+
+    def __init__(self, tonemap_params=TONEMAP_PARAMS, clock=time.monotonic):
+        self.params, self.clock = tonemap_params, clock
+        self.lock = threading.Lock()
+        self.frames, self.frames_at = None, 0.0
+        self.frame = None                       # (w, h) the bars are in
+        self.detected = None                    # (ratio, since) taken
+        self.candidate = None                   # (ratio, since) seen
+        self.last = {'state': 'unavailable', 'ratio': None, 'measured': None, 'bars': None,
+                     'frame': None, 'since_s': None}
+
+    def _param(self, name):
+        return (read_text(os.path.join(self.params, name)) or '').strip()
+
+    def _view(self, state, now, measured=None, bars=None):
+        if state == 'detected':
+            ratio, since = self.detected[0], round(now - self.detected[1], 1)
+        else:
+            ratio, since = None, None
+        return {'state': state, 'ratio': ratio,
+                'measured': round(measured, 3) if measured else None,
+                'bars': dict(zip(('top', 'bottom', 'left', 'right'), bars)) if bars else None,
+                'frame': {'width': self.frame[0], 'height': self.frame[1]} if self.frame else None,
+                'since_s': since}
+
+    def update(self, now=None):
+        """Reads tonemap.ko's bars and answers the view now."""
+        now = self.clock() if now is None else now
+        with self.lock:
+            self.last = self._update(now)
+            return dict(self.last)
+
+    def view(self):
+        with self.lock:
+            return dict(self.last)
+
+    def _reset(self):
+        self.detected = self.candidate = None
+
+    def _update(self, now):
+        f = self._param('frames')
+        if f != self.frames:
+            self.frames, self.frames_at = f, now
+        state = self._param('bars_state').split()
+        if now - self.frames_at > self.STALE_S or not state or state[0] not in ('found', 'searching'):
+            self._reset()
+            self.frame = None
+            return self._view('unavailable', now)
+        try:
+            w, h = (int(x) for x in state[1].split('x'))
+        except (IndexError, ValueError):
+            return self._view('detected' if self.detected else 'searching', now)
+        if (w, h) != self.frame:
+            if self.frame is not None and self.detected:
+                print(f'vpapi: aspect: a new frame {w}x{h}: searching again', flush=True)
+            self.frame = (w, h)
+            self._reset()
+        bars = _ints(self._param('bars'), 4)
+        held = 'detected' if self.detected else 'searching'
+        if state[0] != 'found' or bars is None or w <= 0 or h <= 0:
+            return self._view(held, now, bars=bars)              # searching: hold
+        t, b, l, r = bars
+        ct, cl, cb, cr = _ints(self._param('crop'), 4) or (0, 0, 0, 0)
+        # The bar on the side shown less cropped is the one measured; the
+        # picture is centred, so the other is the same.
+        top = b if ct > cb else t
+        side = r if cl > cr else l
+        if (min(ct, cb) > 0 and top - min(ct, cb) < self.EDGE * h) or \
+           (min(cl, cr) > 0 and side - min(cl, cr) < self.EDGE * w):
+            self._reset()
+            return self._view('cropped', now, bars=bars)
+        if w - 2 * side <= 0 or h - 2 * top <= 0:
+            return self._view(held, now, bars=bars)
+        raw = (w - 2 * side) / (h - 2 * top)
+        ratio = snap_ratio(raw)
+        if ratio is None:                       # not a film's ratio (a dark scene): hold
+            return self._view(held, now, raw, bars)
+        if self.candidate is None or self.candidate[0] != ratio:
+            self.candidate = (ratio, now)
+        if now - self.candidate[1] >= self.STABLE_S and (self.detected is None or self.detected[0] != ratio):
+            self.detected = (ratio, now)
+            print(f'vpapi: aspect: {ratio:.2f} (bars {t} {b} {l} {r} in {w}x{h})', flush=True)
+        return self._view('detected' if self.detected else 'searching', now, raw, bars)
+
+
 class Screen:
     """The Screen: while its mode is on, the placement that fits a picture of
     the aspect ratio a controller set (PUT /api/screen {"picture_ratio": r};
@@ -2488,6 +2625,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(self.server.remotes.view())
         if path == '/api/screen':
             return self.send_json(self.server.screen.view())
+        if path == '/api/aspect':
+            return self.send_json(self.server.aspect.view())
         m = re.fullmatch(r'/api/edid/(advertised|display|custom|builtin)\.json', path)
         if m:
             data = self.server.edid.file(m.group(1))
@@ -2975,6 +3114,7 @@ def main():
     srv.light = Light(a.run_dir)
     srv.screen = Screen(srv.store, srv.geometry)
     srv.screen.refresh()
+    srv.aspect = Aspect()
 
     def keep_kernel():
         # Restarting tonemap.ko (or the kernel's own resets) puts its
@@ -3001,6 +3141,9 @@ def main():
                     srv.menus.follow_output(output_signal(),
                                             srv.store.active().get('output_mode', 'sdr2020'),
                                             sig)
+                aspect = srv.aspect.update()
+                if getattr(srv, 'menus', None):
+                    srv.menus.follow_aspect(aspect)
                 if n % 5 == 0:
                     with srv.store.lock:
                         srv.store.write_kernel(srv.store.active())
@@ -3014,6 +3157,7 @@ def main():
     srv.live = Live(a.run_dir, version)
     srv.live.edid = srv.edid
     srv.live.geometry = srv.geometry
+    srv.live.aspect = srv.aspect
     srv.live.store = srv.store
     srv.remotes = remote.Remotes()
     srv.pattern = Pattern(a.run_dir)

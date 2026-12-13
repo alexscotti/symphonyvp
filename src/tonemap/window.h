@@ -73,6 +73,10 @@ static void picture_window(u32 *pw)
 	pw[1] = lb.w - 1 - right;
 	pw[2] = top;
 	pw[3] = lb.h - 1 - bottom;
+	if (window_mode == 4) {		/* the bars found, the whole frame measured */
+		pw[0] = 0; pw[1] = lb.w - 1; pw[2] = 0; pw[3] = lb.h - 1;
+		return;
+	}
 	mirror_rows(pw);
 	if (window_mode == 2)		/* the subtitle band: always the bottom */
 		pw[3] -= (pw[3] - pw[2]) * SUB_BAND_PCT / 100;
@@ -258,7 +262,7 @@ static bool measure_window_do(const int *hist, u32 pixels, u32 *cur, u32 *want, 
 	bool fresh = vp_hdr_hist_window_get(cur);
 	unsigned int m = READ_ONCE(window_mode);
 
-	if (m == 0 || m > 3) {
+	if (m == 0 || m > 4) {
 		vp_hdr_hist_window_set(0, 0, 0, 0, 0);
 		lb.w = 0;
 		scnprintf(picture, sizeof(picture), "whole frame");
@@ -415,10 +419,12 @@ static bool measure_window(const int *hist, u32 pixels)
 	return ok;
 }
 
-/* capture.c: the bars found on the shown frames, in frame pixels. */
+/* capture.c: the bars the measurement leaves out, in frame pixels. */
 void tm_bars(u32 *t, u32 *l, u32 *b, u32 *r, u32 *fw, u32 *fh)
 {
-	if (!READ_ONCE(lb.w)) {		/* no bars known now (whole frame, manual, learning) */
+	if (!READ_ONCE(lb.w) || READ_ONCE(window_mode) == 4) {
+		/* no bars known now (whole frame, manual, learning), or the whole
+		 * frame measured although they are found (mode 4) */
 		*t = *l = *b = *r = *fw = *fh = 0;
 		return;
 	}

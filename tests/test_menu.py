@@ -313,16 +313,16 @@ class DelayEventTest(unittest.TestCase):
         return [e for e in self.m.events_since(0)['events'] if e['type'] == 'delay']
 
     def test_waits_for_the_figure_to_settle(self):
-        self.m.follow_delay(1125, 1000, 24, 23.976)
+        self.m.follow_delay(1125, 1000, 24, 23.976, 'on', 0)
         self.assertEqual(self.delays(), [])
         self.assertIsNone(self.m.view()['delay'])
         self.clock.t += 1
-        self.m.follow_delay(175, 50, 3, 59.94)      # passing through another rate
+        self.m.follow_delay(175, 50, 3, 59.94, 'on', 0)      # passing through another rate
         self.clock.t += 1.5
-        self.m.follow_delay(175, 50, 3, 59.94)
+        self.m.follow_delay(175, 50, 3, 59.94, 'on', 0)
         self.assertEqual(self.delays(), [])          # 1.5 s at 175: not yet
         self.clock.t += 1
-        self.m.follow_delay(175, 50, 3, 59.94)
+        self.m.follow_delay(175, 50, 3, 59.94, 'on', 0)
         ev = self.delays()
         self.assertEqual(len(ev), 1)
         self.assertEqual((ev[0]['picture_ms'], ev[0]['lookahead_ms'], ev[0]['lookahead_frames'], ev[0]['rate']),
@@ -331,13 +331,28 @@ class DelayEventTest(unittest.TestCase):
 
     def test_one_event_per_change(self):
         for _ in range(5):
-            self.m.follow_delay(1125, 1000, 24, 23.976)
+            self.m.follow_delay(1125, 1000, 24, 23.976, 'on', 0)
             self.clock.t += 1
         self.assertEqual(len(self.delays()), 1)
         for _ in range(4):
-            self.m.follow_delay(125, 0, 0, 23.976)   # a low-latency hold
+            self.m.follow_delay(125, 0, 0, 23.976, 'on', 0)   # a low-latency hold
             self.clock.t += 1
         self.assertEqual([e['picture_ms'] for e in self.delays()], [1125, 125])
+
+    def test_audio_setting_and_offset(self):
+        for _ in range(3):
+            self.m.follow_delay(200, 150, 9, 60.0, 'on', 0)
+            self.clock.t += 1
+        for _ in range(3):
+            self.m.follow_delay(200, 150, 9, 60.0, 'off', 0)    # the sound no longer goes through the box
+            self.clock.t += 1
+        for _ in range(3):
+            self.m.follow_delay(200, 150, 9, 60.0, 'off', -20)
+            self.clock.t += 1
+        ev = self.delays()
+        self.assertEqual([(e['audio'], e['audio_offset']) for e in ev], [('on', 0), ('off', 0), ('off', -20)])
+        self.assertEqual(self.m.view()['delay']['audio'], 'off')
+        self.assertEqual(self.m.view()['delay']['audio_offset'], -20)
 
 
 class OwnerPageMenuTest(unittest.TestCase):

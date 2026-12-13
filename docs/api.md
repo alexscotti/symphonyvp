@@ -445,7 +445,7 @@ Every event has `type`, `seq` and `time` (the box's clock, seconds):
 | `action` | `owner`, `page`, `row` |
 | `door` | `owner`, `page`, `row`, `target` (the page the door asks for) |
 | `key` | `key` (`up`, `down`, `left`, `right`, `ok`, `back`, `menu`, `playpause`), `source` (`ir`, `bluetooth`): a key of the Cube's remote while the menu is closed. Menu and Play/Pause still do what they do on the box |
-| `delay` | `picture_ms`, `lookahead_ms`, `lookahead_frames`, `rate`: the picture's delay changed (a new film, frame rate or format, the Look-ahead setting, a low-latency hold), once the new figure has held 2 s. `picture_ms` is what an AVR's lip sync needs when the sound does not go through the box (as `GET /api/status` `audio.picture_ms`). Only while an input is present |
+| `delay` | `picture_ms`, `lookahead_ms`, `lookahead_frames`, `rate`, `audio` (the Audio setting: `on`, the box carries the sound and holds it back itself; `off`, it does not), `audio_offset` (the Audio Offset setting, ms): the picture's delay or one of these settings changed (a new film, frame rate or format, the Look-ahead setting, a low-latency hold, Audio, Audio Offset), once the new figures have held 2 s. With `audio` `off`, an AVR's lip sync is `picture_ms` plus `audio_offset` (no less than 0): what the box would have held the sound (`GET /api/status` `audio.delay_ms`). Only while an input is present |
 
 `POST /api/menu/report` is how the box's menu itself reports these; it
 answers only the box (403 from anywhere else).

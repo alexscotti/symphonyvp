@@ -2109,14 +2109,16 @@ class Menus:
             self._publish()
         return self.view()
 
-    def follow_delay(self, picture_ms, lookahead_ms, frames, rate):
-        """The picture's delay now (GET /api/status audio.picture_ms): a `delay`
-        event once a new figure has held DELAY_SETTLE_S (an input change passes
-        through several rates and formats on its way), so a controller that sets
-        an AVR's lip sync follows each film without polling."""
+    def follow_delay(self, picture_ms, lookahead_ms, frames, rate, audio, audio_offset):
+        """The picture's delay now (GET /api/status audio.picture_ms), with the
+        Audio setting and Audio Offset: a `delay` event once a new figure has
+        held DELAY_SETTLE_S (an input change passes through several rates and
+        formats on its way), so a controller that sets an AVR's lip sync
+        follows each film, and whether the box carries the sound, without
+        polling."""
         now = self.clock()
         cur = {'picture_ms': picture_ms, 'lookahead_ms': lookahead_ms,
-               'lookahead_frames': frames, 'rate': rate}
+               'lookahead_frames': frames, 'rate': rate, 'audio': audio, 'audio_offset': audio_offset}
         with self.cond:
             if self.delay_seen is None or self.delay_seen[0] != cur:
                 self.delay_seen = (cur, now)
@@ -2964,8 +2966,10 @@ def main():
                 if getattr(srv, 'menus', None) and sig.get('present') and sig.get('rate'):
                     rate = sig['rate']
                     la = srv.store.lookahead_frames(rate)
+                    proc = srv.store.data['processor']
                     srv.menus.follow_delay(srv.store.picture_delay_ms(rate),
-                                           round(la * 1000 / rate) if la else 0, la, round(rate, 3))
+                                           round(la * 1000 / rate) if la else 0, la, round(rate, 3),
+                                           proc.get('audio', 'on'), proc.get('audio_offset', 0))
                 if n % 5 == 0:
                     with srv.store.lock:
                         srv.store.write_kernel(srv.store.active())

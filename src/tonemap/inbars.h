@@ -24,6 +24,10 @@
  * whose last bar still holds (that band black, a band a little deeper not)
  * takes 2 probes; otherwise a binary search (about 10).
  *
+ * A 12-bit tunnel input (4:2:2) stores chroma where this histogram reads
+ * luma (measured on the Cube 2026-12-13: a film's bars read 128): fbars.h
+ * reads those frames instead.
+ *
  * The includer provides inbars_window(hs, he, vs, ve) (programs the window,
  * ends exclusive) and calls inbars_frame() for every captured frame. */
 #ifndef VP_INBARS_H

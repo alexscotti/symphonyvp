@@ -99,8 +99,10 @@ static char hdr_meta[80] = "";
 module_param_string(hdr_meta, hdr_meta, sizeof(hdr_meta), 0444);
 MODULE_PARM_DESC(hdr_meta, "the input's HDR metadata: max_cll max_fall master[0] master[1]");
 
-/* The input picture's black bars, from the capture side's luma histogram
- * (inbars.h): for every input, tone mapped or not. */
+/* The input picture's black bars, for every input, tone mapped or not:
+ * found with the capture side's luma histogram (inbars.h), or for a 12-bit
+ * tunnel input, whose luma that histogram does not see, read from the stored
+ * frame (fbars.h). */
 #include <linux/amlogic/media/registers/register_map.h>
 #define VDIN0_HIST_CTRL		0x1230	/* pow 6:5, source 4:2, window 1, read 0 */
 #define VDIN0_HIST_H		0x1231
@@ -122,26 +124,33 @@ static void inbars_window(u32 hs, u32 he, u32 vs, u32 ve)
 }
 
 #include "inbars.h"
+#include "fbars.h"
 module_param(in_search, uint, 0644);
-MODULE_PARM_DESC(in_search, "find the input's black bars (capture histogram): 1 on, 0 off");
+MODULE_PARM_DESC(in_search, "find the input's black bars: 1 on, 0 off");
 module_param(in_black_code, uint, 0644);
 MODULE_PARM_DESC(in_black_code, "8-bit luma at or above which a pixel is not black");
 module_param_string(in_bars, in_bars, sizeof(in_bars), 0444);
 MODULE_PARM_DESC(in_bars, "the input's black bars: top bottom left right WxH");
 module_param_string(in_state, in_state, sizeof(in_state), 0444);
 module_param(in_cycles, uint, 0444);
-static char in_diag[120] = "";
-module_param_string(in_diag, in_diag, sizeof(in_diag), 0444);
+static char in_stats[160] = "";
+module_param_string(in_stats, in_stats, sizeof(in_stats), 0444);
+MODULE_PARM_DESC(in_stats, "the bar search's counts: histogram probes, frames read");
+static unsigned int in_n;
 
 static void in_bars_frame(const struct vframe_s *vf)
 {
 	const struct vframe_hist_s *h = &vf->prop.hist;
 	bool usable = !(vf->type & VIDTYPE_INTERLACE) && vf->height <= vf->width;
 
+	if (fbars_frame((struct vframe_s *)vf))		/* a tunnel frame: read from memory */
+		usable = false;
 	inbars_frame(vf->width, vf->height, usable, h->pixel_sum, h->gamma);
-	scnprintf(in_diag, sizeof(in_diag), "edge %d band %u writes %lu taken %lu stale %lu pix %u win %u %u %u %u",
-		  ib.edge, ib.band, ib.writes, ib.taken, ib.stale, h->pixel_sum,
-		  ib.win[0], ib.win[1], ib.win[2], ib.win[3]);
+	if (++in_n % 24 == 0)
+		scnprintf(in_stats, sizeof(in_stats),
+			  "histogram: probes %lu taken %lu rewritten %lu; frames read %lu black %lu skipped %lu avg %llu us",
+			  ib.writes, ib.taken, ib.stale, fb_done, fb_black, fb_skip,
+			  fb_done ? div64_u64(fb_ns, fb_done * 1000) : 0);
 }
 
 void tm_meta(u32 *four)
@@ -622,8 +631,16 @@ static int __init tonemap_init(void)
 		misc_deregister(&tm_dev);
 		return ret;
 	}
+	ret = fbars_init();
+	if (ret) {
+		dvmeta_exit();
+		capture_exit();
+		misc_deregister(&tm_dev);
+		return ret;
+	}
 	ret = hold_init();
 	if (ret) {
+		fbars_exit();
 		dvmeta_exit();
 		capture_exit();
 		misc_deregister(&tm_dev);
@@ -640,6 +657,7 @@ static void __exit tonemap_exit(void)
 	cancel_delayed_work_sync(&clip_work);
 	lut3d_exit();
 	hold_exit();
+	fbars_exit();
 	dvmeta_exit();
 	capture_exit();
 	WRITE_ONCE(tmo->pre_hdr10_tmo_alg, NULL);

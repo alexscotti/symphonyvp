@@ -26,7 +26,7 @@ class TonemapLogicTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.results = {}
-        for src in ('tonemap_logic_test.c', 'tonemap_window_test.c', 'inbars_test.c'):
+        for src in ('tonemap_logic_test.c', 'tonemap_window_test.c', 'inbars_test.c', 'fbars_test.c'):
             exe = os.path.join(cls.tmp.name, src[:-2])
             subprocess.run([cc(), '-O2', '-fwrapv', '-std=gnu11',  # the kernel's -fno-strict-overflow
                             '-Wall', '-Werror', '-Wno-unused-function', '-Wno-unused-variable',
@@ -87,6 +87,11 @@ class TonemapLogicTest(unittest.TestCase):
     def test_input_bars(self):
         for n in ('letterbox', 'held_bars_cheap', 'subtitle_bottom_only', 'opens_up', 'pillarbox',
                   'black_frame', 'after_black', 'new_size', 'never_counted', 'off'):
+            with self.subTest(n):
+                self.check(n)
+
+    def test_tunnel_frame_bars(self):
+        for n in ('fb_letterbox', 'fb_shifted', 'fb_subtitle_in_bar', 'fb_pillarbox', 'fb_all_black'):
             with self.subTest(n):
                 self.check(n)
 

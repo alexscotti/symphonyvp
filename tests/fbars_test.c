@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Host checks of src/tonemap/fbars_math.h (the bars of a tunnel frame, read
+ * from memory) on synthetic luma. Built and run by tests/test_tonemap_logic.py. */
+#include <stdio.h>
+#include <string.h>
+#include "linux/types.h"
+#include "fbars_math.h"
+
+static int fails;
+#define CHECK(name, cond, ...) do { if (cond) printf("ok %s\n", name); \
+	else { fails++; printf("FAIL %s: ", name); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static u32 W = 1920, H = 1080, px0, px1, py0, py1, sub[4];
+static int sub_on, dark;
+
+static unsigned int luma(void *c, u32 x, u32 y)
+{
+	if (sub_on && x >= sub[0] && x < sub[1] && y >= sub[2] && y < sub[3])
+		return 235;
+	if (dark || x < px0 || x >= px1 || y < py0 || y >= py1)
+		return 16;
+	return 40 + (x * 7 + y * 3) % 150;
+}
+
+static int bars_are(u32 t, u32 b, u32 l, u32 r)
+{
+	u32 v[4] = { 0 };
+
+	return fb_bars(luma, NULL, W, H, 4, 8, 28, v) && v[0] == t && v[1] == b && v[2] == l && v[3] == r;
+}
+
+int main(void)
+{
+	px0 = 0; px1 = 1920; py0 = 140; py1 = 940;
+	CHECK("fb_letterbox", bars_are(140, 140, 0, 0), "");
+	py0 = 280; py1 = 1080;				/* shifted down: all the black on top */
+	CHECK("fb_shifted", bars_are(280, 0, 0, 0), "");
+	py0 = 140; py1 = 940; sub_on = 1; sub[0] = 700; sub[1] = 1200; sub[2] = 1000; sub[3] = 1040;
+	CHECK("fb_subtitle_in_bar", bars_are(140, 40, 0, 0), "");
+	sub_on = 0;
+	px0 = 240; px1 = 1680; py0 = 0; py1 = 1080;
+	CHECK("fb_pillarbox", bars_are(0, 0, 240, 240), "");
+	dark = 1;
+	{
+		u32 v[4];
+		CHECK("fb_all_black", !fb_bars(luma, NULL, W, H, 4, 8, 28, v), "");
+	}
+	return fails != 0;
+}

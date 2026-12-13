@@ -2380,25 +2380,36 @@ class Aspect:
     standard (TV-led) Dolby Vision input, whose signal is not luma: there the
     tone mapper's bars (the ones its picture names, or its search on the
     shown frame; `bars_state`). `state`:
-      detected     `ratio` is the standard film ratio the bars make, taken once
-                   it has been the same for STABLE_S (a reading that is no
-                   standard ratio, a black frame, or a new search keeps it)
+      detected     `ratio` is the standard film ratio the bars make (below); a
+                   black frame or a new search keeps it
       searching    no ratio taken yet on this input
       cropped      (Dolby Vision only: the tone mapper sees the picture as
                    shown) a crop on both sides hides how far it goes
       unavailable  no bars are being found (no input)
 
-    Each reading takes the deeper of the two bars on an axis (a subtitle in
-    one bar makes that one read short), and none when one of them is none (a
-    letterbox or pillarbox has both: a dark edge on one side of a picture is
-    not a bar), and the bars used are the shallowest
-    read over the last HISTORY_S: a dark scene, which reads as deeper bars,
-    does not change the ratio unless it lasts that long, while a picture that
-    grows into its bars (a film opening up) is taken at once. A new frame size
-    (another input or mode) starts again from `searching`."""
+    The input's bars (one reading a second): the picture is the frame less
+    the bars found at the top and bottom, whatever their split (a source that
+    moves the picture down for an image shift sends all the black on top), and
+    less the left and right bars when both are there (a pillarbox is centred;
+    a dark edge on one side is no bar). Each reading's ratio within SNAP of a
+    standard one is a vote; the ratio is the one with at least VOTE_SHARE of
+    the votes of the last HISTORY_S, and at least MIN_VOTES; a reading within
+    STICK of the ratio taken votes for it (standard ratios a row apart, 2.39
+    and 2.40, do not take turns as a bar reads a row deeper). A reading no
+    standard ratio matches (a subtitle in a bar, a dark scene reaching into
+    the bars) does not vote, and a stray one is outvoted. A change of ratio
+    is taken once the new one has the votes: about 6 s.
+
+    The tone mapper's bars (standard Dolby Vision) are taken as centred, and a
+    ratio once it has been the same for STABLE_S.
+
+    A new frame size (another input or mode) starts again from `searching`."""
     STABLE_S = 3.0
     STALE_S = 2.0
     HISTORY_S = 10.0
+    VOTE_SHARE = 0.6
+    STICK = 0.006
+    MIN_VOTES = 5
     EDGE = 0.005            # a bar within this share of the frame of the crop reaches it
 
     def __init__(self, tonemap_params=TONEMAP_PARAMS, clock=time.monotonic):
@@ -2408,7 +2419,7 @@ class Aspect:
         self.cycles, self.cycles_at = None, 0.0
         self.frame = None                       # (w, h) the bars are in
         self.source = None                      # 'input' or 'tonemap'
-        self.history = []                       # [(time, vertical bar, horizontal bar)]
+        self.history = []                       # [(time, the standard ratio voted)]
         self.detected = None                    # (ratio, since) taken
         self.candidate = None                   # (ratio, since) seen
         self.last = {'state': 'unavailable', 'ratio': None, 'measured': None, 'bars': None,
@@ -2492,13 +2503,29 @@ class Aspect:
         if v is None:
             return self._view(held, now)
         t, b, l, r = v
-        self.history = [x for x in self.history if now - x[0] <= self.HISTORY_S]
-        self.history.append((now, max(t, b) if min(t, b) else 0, max(l, r) if min(l, r) else 0))
-        top = min(x[1] for x in self.history)
-        side = min(x[2] for x in self.history)
-        if w - 2 * side <= 0 or h - 2 * top <= 0:
+        side = l + r if min(l, r) else 0
+        if w - side <= 0 or h - t - b <= 0:
             return self._view(held, now, bars=v)
-        return self._take(now, (w - 2 * side) / (h - 2 * top), v)
+        raw = (w - side) / (h - t - b)
+        self.history = [x for x in self.history if now - x[0] <= self.HISTORY_S]
+        # within STICK of the ratio taken: a vote for it (2.39 and 2.40 are a
+        # row apart at 1080; a bar read a row deeper must not change it)
+        if self.detected and abs(raw / self.detected[0] - 1) <= self.STICK:
+            vote = self.detected[0]
+        else:
+            vote = snap_ratio(raw)
+        if vote is not None:
+            self.history.append((now, vote))
+        votes = [x[1] for x in self.history]
+        if votes:
+            best = max(set(votes), key=votes.count)
+            n = votes.count(best)
+            if n >= self.MIN_VOTES and n >= self.VOTE_SHARE * len(votes) and \
+               (self.detected is None or self.detected[0] != best):
+                self.detected = (best, now)
+                print(f'vpapi: aspect: {best:.2f} (input: bars {t} {b} {l} {r} in {w}x{h}; '
+                      f'{n} of {len(votes)} readings)', flush=True)
+        return self._view('detected' if self.detected else 'searching', now, raw, v)
 
     def _update_tonemap(self, now):
         f = self._param('frames')

@@ -1,0 +1,173 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* fbars.h - the input's black bars for a 12-bit tunnel input (4:2:2), read
+ * from the stored frame. Included once by tonemap_main.c after inbars.h,
+ * whose in_bars / in_state / in_cycles it publishes into.
+ *
+ * The capture side's histogram counts a frame's first byte a pixel as luma;
+ * a tunnel frame (kernel patch 0013) stores the receiver's bytes, chroma
+ * first (capture.c), so the histogram sees chroma there. Its luma is the
+ * second byte of each pixel, three bytes a pixel in 8-byte words stored last
+ * byte first (tun_at). A frame stored whole (1080p and smaller) is read
+ * directly; a compressed one (larger) through its copy at a third of the
+ * width (capture.c's tun_copy_ok), the bars scaled back to the frame.
+ *
+ * One frame in FB_EVERY is handed to the thread "vp_bars" when it is idle
+ * (interrupt context only records where the frame is). The frame may have
+ * been given back to vdin and written again while it is read: a reading then
+ * mixes two frames of the same picture, which the aspect report's smoothing
+ * absorbs. */
+#ifndef VP_FBARS_H
+#define VP_FBARS_H
+
+#include <linux/kthread.h>
+#include <linux/mm.h>
+#include <linux/amlogic/media/codec_mm/codec_mm.h>
+#include "capture_math.h"
+#include "fbars_math.h"
+
+#ifndef VIDTYPE_EXT_VP_TUNNEL
+#define VIDTYPE_EXT_VP_TUNNEL 0x8000	/* kernel patch 0013 */
+#endif
+#define FB_EVERY	6		/* 4 readings a second at 24p */
+
+static struct fb_job {
+	unsigned long phys;
+	u32 stride, w, h;		/* the stored picture read: bytes a line, pixels, lines */
+	u32 fw, fh;			/* the frame */
+} fb_job;
+static bool fb_pending;
+static DEFINE_SPINLOCK(fb_lock);
+static DECLARE_WAIT_QUEUE_HEAD(fb_wait);
+static struct task_struct *fb_worker;
+static unsigned int fb_count;
+static unsigned long fb_done, fb_black, fb_skip;
+static u64 fb_ns;
+
+struct fb_ctx {
+	const u8 *base;
+	u32 stride;
+};
+
+static unsigned int fb_luma(void *c, u32 x, u32 y)
+{
+	const struct fb_ctx *f = c;
+
+	return f->base[(size_t)y * f->stride + tun_at(x * 3 + 1)];
+}
+
+/* Interrupt context: a tunnel frame, if it is to be read. true: it is one
+ * (the histogram's search is not for it). */
+static bool fbars_frame(struct vframe_s *vf)
+{
+	const struct canvas_config_s *c = &vf->canvas0_config[0];
+	struct fb_job j;
+	unsigned long flags;
+
+	if (!(vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) || !(vf->type & VIDTYPE_VIU_444))
+		return false;
+	if (++fb_count % FB_EVERY)
+		return true;
+	if (vf->plane_num != 1 || !c->phy_addr || c->block_mode || !vf->width || !vf->height ||
+	    (vf->type & VIDTYPE_INTERLACE) || vf->height > vf->width) {
+		fb_skip++;
+		return true;
+	}
+	j.phys = c->phy_addr;
+	j.stride = c->width;
+	j.w = vf->width;
+	j.h = vf->height;
+	if (vf->type & VIDTYPE_COMPRESS) {		/* the copy at a third of the width */
+		if (!tun_copy_ok(vf->compWidth, vf->width, c->width)) {
+			fb_skip++;
+			return true;
+		}
+		j.fw = vf->compWidth;
+		j.fh = vf->compHeight ? vf->compHeight : vf->height;
+	} else {
+		if (c->width < vf->width * 3) {
+			fb_skip++;
+			return true;
+		}
+		j.fw = vf->width;
+		j.fh = vf->height;
+	}
+	spin_lock_irqsave(&fb_lock, flags);
+	if (!fb_pending) {
+		fb_job = j;
+		fb_pending = true;
+	}
+	spin_unlock_irqrestore(&fb_lock, flags);
+	wake_up(&fb_wait);
+	return true;
+}
+
+static void fb_measure(const struct fb_job *j)
+{
+	struct fb_ctx f;
+	u32 bars[4], ys = max_t(u32, 2, j->h / 135);	/* 8 at 1080 */
+	u64 t0 = ktime_get_ns();
+	u8 *base;
+
+	if (!pfn_valid(PHYS_PFN(j->phys)) || !(base = page_address(pfn_to_page(PHYS_PFN(j->phys))))) {
+		fb_skip++;
+		return;
+	}
+	/* what vdin wrote, not what an earlier read left in the cache */
+	codec_mm_dma_flush(base, (size_t)j->stride * j->h, DMA_FROM_DEVICE);
+	f.base = base;
+	f.stride = j->stride;
+	if (!fb_bars(fb_luma, &f, j->w, j->h, max_t(u32, 2, j->w / 480), ys, READ_ONCE(in_black_code), bars)) {
+		fb_black++;
+		scnprintf(in_state, sizeof(in_state), "black %ux%u", j->fw, j->fh);
+		return;
+	}
+	if (j->fw != j->w || j->fh != j->h) {		/* the copy: back to the frame */
+		bars[0] = bars[0] * j->fh / j->h;
+		bars[1] = bars[1] * j->fh / j->h;
+		bars[2] = bars[2] * j->fw / j->w;
+		bars[3] = bars[3] * j->fw / j->w;
+	}
+	scnprintf(in_bars, sizeof(in_bars), "%u %u %u %u %ux%u", bars[0], bars[1], bars[2], bars[3], j->fw, j->fh);
+	scnprintf(in_state, sizeof(in_state), "found %ux%u", j->fw, j->fh);
+	WRITE_ONCE(in_cycles, in_cycles + 1);
+	fb_done++;
+	fb_ns += ktime_get_ns() - t0;
+}
+
+static int fb_thread(void *arg)
+{
+	while (!kthread_should_stop()) {
+		struct fb_job j;
+		unsigned long flags;
+		bool have = false;
+
+		wait_event_interruptible(fb_wait, fb_pending || kthread_should_stop());
+		spin_lock_irqsave(&fb_lock, flags);
+		if (fb_pending) {
+			j = fb_job;
+			have = true;
+		}
+		spin_unlock_irqrestore(&fb_lock, flags);
+		if (have && READ_ONCE(in_search))
+			fb_measure(&j);
+		spin_lock_irqsave(&fb_lock, flags);
+		fb_pending = false;
+		spin_unlock_irqrestore(&fb_lock, flags);
+	}
+	return 0;
+}
+
+static int fbars_init(void)
+{
+	fb_worker = kthread_run(fb_thread, NULL, "vp_bars");
+	return IS_ERR(fb_worker) ? PTR_ERR(fb_worker) : 0;
+}
+
+static void fbars_exit(void)
+{
+	if (!IS_ERR_OR_NULL(fb_worker))
+		kthread_stop(fb_worker);
+	fb_worker = NULL;
+}
+
+#endif

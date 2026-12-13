@@ -225,64 +225,69 @@ class AspectTest(unittest.TestCase):
         self.write(in_state='off')
         self.assertEqual(self.aspect.update(now=101)['state'], 'unavailable')
 
-    def test_detected_after_it_is_stable(self):
-        st = self.inp(100, '140 139 0 0')                       # 1920x800: 2.40
+    def run_inp(self, t0, seconds, bars, **kw):
+        st = None
+        for t in range(seconds):
+            st = self.inp(t0 + t, bars, **kw)
+        return st
+
+    def test_detected_once_it_has_the_votes(self):
+        st = self.run_inp(100, 4, '140 140 0 0')                # 1920x800: 2.40
         self.assertEqual((st['state'], st['ratio'], st['measured'], st['source']), ('searching', None, 2.4, 'input'))
         self.assertEqual(st['frame'], {'width': 1920, 'height': 1080})
-        self.assertEqual(st['bars'], {'top': 140, 'bottom': 139, 'left': 0, 'right': 0})
-        st = self.inp(103.5, '140 139 0 0')
+        self.assertEqual(st['bars'], {'top': 140, 'bottom': 140, 'left': 0, 'right': 0})
+        st = self.inp(104, '140 140 0 0')
         self.assertEqual((st['state'], st['ratio'], st['since_s']), ('detected', 2.4, 0.0))
         self.assertEqual(self.aspect.view()['ratio'], 2.4)
 
-    def test_a_dark_scene_does_not_move_it(self):
-        self.inp(100, '140 139 0 0')
-        self.inp(104, '140 139 0 0')
-        for t in range(105, 114):                               # 9 s of a dark scene: deeper bars
-            st = self.inp(t, '300 300 0 0')
+    def test_a_picture_moved_down_by_its_source(self):
+        st = self.run_inp(100, 5, '280 0 0 0')                  # all the black on top
         self.assertEqual(st['ratio'], 2.4)
-        self.inp(114.5, '140 139 0 0')
-        self.assertEqual(self.aspect.view()['ratio'], 2.4)
 
-    def test_a_subtitle_in_one_bar(self):
-        self.inp(100, '140 49 0 0')
-        self.assertEqual(self.inp(104, '140 49 0 0')['ratio'], 2.4, 'the deeper bar of the two')
+    def test_a_dark_scene_does_not_move_it(self):
+        self.run_inp(100, 6, '140 140 0 0')
+        st = self.run_inp(106, 4, '300 300 0 0')               # deeper bars: no standard ratio
+        self.assertEqual(st['ratio'], 2.4)
+        st = self.run_inp(110, 3, '160 165 0 0')               # 2.55: a stray standard one
+        self.assertEqual(st['ratio'], 2.4, 'outvoted')
 
-    def test_opening_up_is_taken_at_once_narrowing_after_the_history(self):
-        self.inp(100, '140 139 0 0')
-        self.inp(104, '140 139 0 0')
-        self.inp(105, '0 0 0 0')
-        st = self.inp(108.5, '0 0 0 0')
-        self.assertEqual(st['ratio'], 1.78, 'opened up: taken once stable')
-        for t in range(109, 120):                               # back to 2.40: the history first
-            st = self.inp(t, '140 139 0 0')
-        self.assertEqual(st['ratio'], 1.78, 'deeper bars wait HISTORY_S')
-        for t in range(120, 124):
-            st = self.inp(t, '140 139 0 0')
+    def test_subtitles_in_a_bar(self):
+        self.run_inp(100, 6, '140 140 0 0')
+        for t in range(106, 126):                               # subtitles on and off
+            st = self.inp(t, '140 49 0 0' if t % 3 else '140 140 0 0')
         self.assertEqual(st['ratio'], 2.4)
 
     def test_a_dark_edge_on_one_side_is_no_bar(self):
-        self.inp(100, '0 13 0 0')                       # a 16:9 picture dark at its foot
-        st = self.inp(104, '0 13 0 0')
-        self.assertEqual((st['state'], st['ratio']), ('detected', 1.78))
+        st = self.run_inp(100, 5, '0 13 0 0')                   # 1.80: a 16:9 picture dark at its foot
+        self.assertEqual(st['ratio'], 1.78)
+        st = self.run_inp(105, 5, '13 13 0 0')                  # 1.82: no standard ratio, no votes
+        self.assertEqual(st['ratio'], 1.78)
+        st = self.run_inp(105, 5, '0 0 0 16')                   # one side: no pillarbox
+        self.assertEqual(st['ratio'], 1.78)
 
-    def test_close_to_a_standard_ratio_is_not_it(self):
-        self.inp(100, '13 13 0 0')                      # 1.822: neither 1.78 nor 1.85
-        self.assertEqual(self.inp(104, '13 13 0 0')['state'], 'searching')
+    def test_the_ratio_changes(self):
+        self.run_inp(100, 6, '140 140 0 0')
+        st = self.run_inp(106, 5, '0 0 0 0')
+        self.assertEqual(st['ratio'], 2.4, 'not yet the votes')
+        st = self.run_inp(111, 3, '0 0 0 0')
+        self.assertEqual(st['ratio'], 1.78, 'opened up')
+
+    def test_a_row_either_way_does_not_change_it(self):
+        self.run_inp(100, 6, '140 140 0 0')                     # 2.400
+        st = self.run_inp(106, 15, '139 139 0 0')               # 2.394: nearer 2.39
+        self.assertEqual(st['ratio'], 2.4)
 
     def test_pillarbox(self):
-        self.inp(100, '0 0 240 239')
-        self.assertEqual(self.inp(104, '0 0 240 239')['ratio'], 1.33)
+        self.assertEqual(self.run_inp(100, 5, '0 0 240 240')['ratio'], 1.33)
 
     def test_black_and_searching_hold(self):
-        self.inp(100, '140 139 0 0')
-        self.inp(104, '140 139 0 0')
-        self.assertEqual(self.inp(105, '140 139 0 0', state='black')['ratio'], 2.4)
-        self.assertEqual(self.inp(106, '140 139 0 0', state='searching')['ratio'], 2.4)
+        self.run_inp(100, 6, '140 140 0 0')
+        self.assertEqual(self.inp(106, '140 140 0 0', state='black')['ratio'], 2.4)
+        self.assertEqual(self.inp(107, '140 140 0 0', state='searching')['ratio'], 2.4)
 
     def test_a_new_frame_searches_again(self):
-        self.inp(100, '140 139 0 0')
-        self.inp(104, '140 139 0 0')
-        st = self.inp(105, '280 279 0 0', size='3840x2160')
+        self.run_inp(100, 6, '140 140 0 0')
+        st = self.inp(106, '280 280 0 0', size='3840x2160')
         self.assertEqual((st['state'], st['ratio']), ('searching', None))
 
     def test_dolby_vision_takes_the_tone_mappers_bars(self):

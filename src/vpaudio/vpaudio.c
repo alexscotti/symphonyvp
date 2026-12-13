@@ -171,8 +171,8 @@ static void read_input(struct input *in)
 	long r = ctl_get("HDMIIN audio samplerate"), c = ctl_get("HDMIIN audio channels");
 
 	in->rate = r >= 0 && r < 8 ? rates[r] : 0;
-	in->channels = c > 0 ? (int)c + 1 : 0;
 	in->hbr = ctl_get("HDMIIN Audio Packet") == PACKET_HBR;
+	in->channels = va_input_channels(c > 0 ? (int)c + 1 : 0, in->hbr);
 	in->stable = ctl_get("HDMIIN audio stable") == 1 && in->rate && in->channels;
 }
 

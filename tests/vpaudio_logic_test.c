@@ -112,6 +112,9 @@ static void test_route(void)
 	/* high bit rate packets before the first burst is seen: eight channels already */
 	r = va_route_of(VA_PCM, 192000, 2, 1);
 	CHECK("route_hbr_unknown_yet", r.tdm && r.channels == 8, "tdm %d ch %d", r.tdm, r.channels);
+	CHECK("channels_hbr_no_count", va_input_channels(0, 1) == 8, "%d", va_input_channels(0, 1));
+	CHECK("channels_counted", va_input_channels(2, 0) == 2 && va_input_channels(8, 1) == 8, "");
+	CHECK("channels_none", va_input_channels(0, 0) == 0, "%d", va_input_channels(0, 0));
 }
 
 static void test_ring(void)

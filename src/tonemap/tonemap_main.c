@@ -143,6 +143,14 @@ static void in_bars_frame(const struct vframe_s *vf)
 	const struct vframe_hist_s *h = &vf->prop.hist;
 	bool usable = !(vf->type & VIDTYPE_INTERLACE) && vf->height <= vf->width;
 
+	if (dvmeta_takes((struct vframe_s *)vf)) {
+		/* standard Dolby Vision: no luma to read; the tone mapper's bars
+		 * (the ones its picture names) stand instead (vpapi) */
+		inbars_frame(vf->width, vf->height, false, 0, h->gamma);
+		scnprintf(in_state, sizeof(in_state), "dv %ux%u", vf->width, vf->height);
+		in_bars[0] = 0;
+		return;
+	}
 	if (fbars_frame((struct vframe_s *)vf))		/* a tunnel frame: read from memory */
 		usable = false;
 	inbars_frame(vf->width, vf->height, usable, h->pixel_sum, h->gamma);

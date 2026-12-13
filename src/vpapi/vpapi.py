@@ -2377,8 +2377,8 @@ class Aspect:
 
     The bars: tonemap.ko's input bar search (in_bars: the capture side's luma
     histogram, for every input, SDR or HDR, before any crop), except for a
-    standard (TV-led) Dolby Vision input, whose signal is not luma: there the
-    tone mapper's bars (the ones its picture names, or its search on the
+    standard (TV-led) Dolby Vision input (tonemap.ko's in_state "dv"), whose
+    signal is not luma: there the tone mapper's bars (the ones its picture names, or its search on the
     shown frame; `bars_state`). `state`:
       detected     `ratio` is the standard film ratio the bars make (below); a
                    black frame or a new search keeps it
@@ -2440,12 +2440,11 @@ class Aspect:
                 'source': self.source if state != 'unavailable' else None,
                 'since_s': since}
 
-    def update(self, now=None, dolby_vision_standard=False):
-        """Reads tonemap.ko's bars and answers the view now. `dolby_vision_standard`:
-        the input is standard (TV-led) Dolby Vision."""
+    def update(self, now=None):
+        """Reads tonemap.ko's bars and answers the view now."""
         now = self.clock() if now is None else now
         with self.lock:
-            self.last = self._update(now, dolby_vision_standard)
+            self.last = self._update(now)
             return dict(self.last)
 
     def view(self):
@@ -2477,8 +2476,9 @@ class Aspect:
                   f'in {self.frame[0]}x{self.frame[1]})', flush=True)
         return self._view('detected' if self.detected else 'searching', now, raw, bars)
 
-    def _update(self, now, dv_standard):
-        if dv_standard:
+    def _update(self, now):
+        # tonemap.ko marks a standard Dolby Vision input frame by frame ("dv")
+        if self._param('in_state').startswith('dv'):
             return self._update_tonemap(now)
         return self._update_input(now)
 
@@ -3228,8 +3228,7 @@ def main():
                     srv.menus.follow_output(output_signal(),
                                             srv.store.active().get('output_mode', 'sdr2020'),
                                             sig)
-                aspect = srv.aspect.update(
-                    dolby_vision_standard=bool(sig.get('dolby_vision') and not sig.get('lldv')))
+                aspect = srv.aspect.update()
                 if getattr(srv, 'menus', None):
                     srv.menus.follow_aspect(aspect)
                 if n % 5 == 0:

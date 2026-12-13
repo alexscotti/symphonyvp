@@ -211,8 +211,8 @@ class AspectTest(unittest.TestCase):
         """The tone mapper's bars, for a standard Dolby Vision input."""
         if count:
             self.frames += 24
-        self.write(bars_state=state, bars=bars, frames=str(self.frames), crop=crop)
-        return self.aspect.update(now=now, dolby_vision_standard=True)
+        self.write(bars_state=state, bars=bars, frames=str(self.frames), crop=crop, in_state='dv 3840x2160')
+        return self.aspect.update(now=now)
 
     def test_snap(self):
         self.assertEqual(vpapi.snap_ratio(3840 / 1600), 2.4)

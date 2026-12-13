@@ -355,6 +355,61 @@ class DelayEventTest(unittest.TestCase):
         self.assertEqual(self.m.view()['delay']['audio_offset'], -20)
 
 
+@unittest.skipIf(vposd is None, 'Pillow not installed')
+class OutputEventTest(unittest.TestCase):
+    """The `output` event: the video output, for a display's picture mode."""
+
+    SDR = {'mode': '2160p23hz', 'depth': 10, 'colour_format': '444', 'signal': 'SDR',
+           'colorimetry': 'BT2020', 'frame_packing': False}
+    HDR = dict(SDR, signal='SMPTE-ST-2084')
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = Clock()
+        self.m = vpapi.Menus(os.path.join(self.tmp.name, 'run'), clock=self.clock, font_dirs=[])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def outputs(self):
+        return [e for e in self.m.events_since(0)['events'] if e['type'] == 'output']
+
+    def hold(self, signal, mode, seconds=3):
+        for _ in range(seconds):
+            self.m.follow_output(signal, mode)
+            self.clock.t += 1
+
+    def test_waits_for_the_output_to_settle(self):
+        self.m.follow_output(dict(self.SDR, mode='1080p60hz'), 'sdr2020')   # passing through
+        self.clock.t += 1
+        self.m.follow_output(self.SDR, 'sdr2020')
+        self.clock.t += 1.5
+        self.m.follow_output(self.SDR, 'sdr2020')
+        self.assertEqual(self.outputs(), [])
+        self.assertIsNone(self.m.view()['output'])
+        self.clock.t += 1
+        self.m.follow_output(self.SDR, 'sdr2020')
+        ev = self.outputs()
+        self.assertEqual(len(ev), 1)
+        self.assertEqual((ev[0]['mode'], ev[0]['signal'], ev[0]['output_mode']), ('2160p23hz', 'SDR', 'sdr2020'))
+        self.assertEqual(self.m.view()['output']['mode'], '2160p23hz')
+
+    def test_one_event_per_change(self):
+        self.hold(self.SDR, 'sdr2020', 5)
+        self.hold(self.HDR, 'hdr10')
+        self.hold(dict(self.HDR, mode='2160p24hz'), 'hdr10')
+        self.assertEqual([(e['mode'], e['output_mode']) for e in self.outputs()],
+                         [('2160p23hz', 'sdr2020'), ('2160p23hz', 'hdr10'), ('2160p24hz', 'hdr10')])
+
+    def test_independent_of_the_delay_event(self):
+        for _ in range(3):
+            self.m.follow_delay(175, 50, 3, 59.94, 'on', 0)
+            self.m.follow_output(self.SDR, 'sdr2020')
+            self.clock.t += 1
+        types = [e['type'] for e in self.m.events_since(0)['events']]
+        self.assertEqual(sorted(types), ['delay', 'output'])
+
+
 class OwnerPageMenuTest(unittest.TestCase):
     """vposd's menu on controller pages, from vpapi's file (in this process)."""
 

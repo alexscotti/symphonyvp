@@ -1833,7 +1833,7 @@ MENU_PAGES_MAX = 64
 MENU_ROWS_MAX = 100
 MENU_OPTIONS_MAX = 1000          # a player numeric setting arrives as a long choice list
 MENU_TEXT_MAX = 120
-DELAY_SETTLE_S = 2                  # a new picture delay holds this long before its event
+DELAY_SETTLE_S = 2                  # a new picture delay or output holds this long before its event
 MENU_LEASE = (60, 5, 600)                   # default, low, high (seconds)
 MENU_PENDING = (5, 1, 60)
 MENU_REMOVED_KEEP_S = 30                    # how long vposd can learn why a page went
@@ -1975,6 +1975,8 @@ class Menus:
         self.langs = fonts.langs(fonts.search_dirs() if font_dirs is None else font_dirs)
         self.delay = None                           # the picture delay last announced (a `delay` event)
         self.delay_seen = None                      # (delay, since): a new figure waits DELAY_SETTLE_S
+        self.output = None                          # the video output last announced (an `output` event)
+        self.output_seen = None                     # (output, since): as delay_seen
         with self.cond:
             self._publish()
 
@@ -2065,7 +2067,8 @@ class Menus:
                     'owner': self.shown['owner'], 'page': self.shown['page'],
                     'owners': {owner: list(o['pages']) for owner, o in self.owners.items()},
                     'langs': list(self.langs),
-                    'delay': dict(self.delay) if self.delay else None}
+                    'delay': dict(self.delay) if self.delay else None,
+                    'output': dict(self.output) if self.output else None}
 
     def put_page(self, owner, name, body):
         page = menu_page(name, body)
@@ -2119,12 +2122,27 @@ class Menus:
         now = self.clock()
         cur = {'picture_ms': picture_ms, 'lookahead_ms': lookahead_ms,
                'lookahead_frames': frames, 'rate': rate, 'audio': audio, 'audio_offset': audio_offset}
+        self._settle('delay', cur, now)
+
+    def follow_output(self, signal, output_mode):
+        """The video output now (GET /api/status output: mode, colour_format,
+        depth, signal, colorimetry, frame_packing) with the Output Mode setting:
+        an `output` event once it has held DELAY_SETTLE_S, so a controller that
+        sets a display's picture mode (SDR or HDR10, 3D) follows each film
+        without polling."""
+        self._settle('output', {**signal, 'output_mode': output_mode}, self.clock())
+
+    def _settle(self, kind, cur, now):
+        """A `kind` event (self.<kind>, self.<kind>_seen) once `cur` has held
+        DELAY_SETTLE_S and differs from the last one sent."""
         with self.cond:
-            if self.delay_seen is None or self.delay_seen[0] != cur:
-                self.delay_seen = (cur, now)
-            if cur != self.delay and now - self.delay_seen[1] >= DELAY_SETTLE_S:
-                self.delay = cur
-                self._event('delay', **cur)
+            seen = getattr(self, kind + '_seen')
+            if seen is None or seen[0] != cur:
+                seen = (cur, now)
+                setattr(self, kind + '_seen', seen)
+            if cur != getattr(self, kind) and now - seen[1] >= DELAY_SETTLE_S:
+                setattr(self, kind, cur)
+                self._event(kind, **cur)
 
     def delay_view(self):
         with self.cond:
@@ -2970,6 +2988,9 @@ def main():
                     srv.menus.follow_delay(srv.store.picture_delay_ms(rate),
                                            round(la * 1000 / rate) if la else 0, la, round(rate, 3),
                                            proc.get('audio', 'on'), proc.get('audio_offset', 0))
+                if getattr(srv, 'menus', None):
+                    srv.menus.follow_output(output_signal(),
+                                            srv.store.active().get('output_mode', 'sdr2020'))
                 if n % 5 == 0:
                     with srv.store.lock:
                         srv.store.write_kernel(srv.store.active())

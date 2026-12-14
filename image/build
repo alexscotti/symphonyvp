@@ -45,6 +45,7 @@ fi
 "$REPO/src/kernel/build"
 "$REPO/src/vpin/build" >/dev/null
 "$REPO/src/tonemap/build" >/dev/null
+"$REPO/src/wdt/build" >/dev/null
 "$REPO/src/vpd/build" >/dev/null
 "$REPO/src/vpaudio/build" >/dev/null
 mkdir -p "$BUILD"

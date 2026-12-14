@@ -1,0 +1,25 @@
+SymphonyVP: userspace feeds the hardware watchdog
+
+The SoC's watchdog (meson-sc2-wdt; driver src/wdt, symphonyvp-wdt) is fed by
+the kernel in the stock tree (mode 1): a [watchdogd] kernel thread pings it
+and keeps /dev/watchdog0 to itself, so the box restarts only when the kernel
+itself stops. Mode 0 leaves it to userspace: symphonyvp-watchdog.service has
+systemd (PID 1) own it with RuntimeWatchdogSec, so a box whose userspace is
+stuck also restarts. Either dtb works with either software: mode 0 without
+the service leaves the watchdog off; mode 1 with it leaves the kernel feeding
+(systemd cannot open the device and logs it).
+
+--- a/arch/arm64/boot/dts/amlogic/mesont7.dtsi	2026-12-14 02:40:13.672761008 +0000
++++ b/arch/arm64/boot/dts/amlogic/mesont7.dtsi	2026-12-14 02:40:13.673761008 +0000
+@@ -1350,7 +1350,10 @@
+ 				compatible = "amlogic,meson-sc2-wdt";
+ 				status = "okay";
+ 				/* 0:userspace, 1:kernel */
+-				amlogic,feed_watchdog_mode = <1>;
++				/* SymphonyVP: userspace (systemd) feeds it, so a hung userspace
++				 * also restarts the box; symphonyvp-watchdog.service.
++				 */
++				amlogic,feed_watchdog_mode = <0>;
+ 				reg = <0x0 0x2100 0x0 0x10>;
+ 				clocks = <&xtal>;
+ 			};

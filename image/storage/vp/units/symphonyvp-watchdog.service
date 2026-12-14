@@ -1,0 +1,18 @@
+[Unit]
+Description=SymphonyVP hardware watchdog (systemd feeds it; the box restarts if it stops)
+# The driver is built as a module (src/wdt): the release kernel leaves it out.
+# With the dtb's feed mode 0 (dts patch 0005) systemd opens /dev/watchdog0,
+# pings it every 15 s and the SoC resets the box 30 s after the last ping: a
+# hung kernel or a stuck PID 1. The next boot's kernel command line then has
+# vp_reboot_mode=watchdog_reboot. Stopping this unit stops the watchdog.
+# busctl talks to PID 1 over the system bus.
+After=dbus.service
+Wants=dbus.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'grep -q "^meson_gxbb_wdt " /proc/modules || insmod /storage/.vp/modules/meson_gxbb_wdt.ko'
+ExecStart=/usr/bin/busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t 30000000
+ExecStop=/usr/bin/busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t 0
+[Install]
+WantedBy=multi-user.target

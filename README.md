@@ -90,6 +90,23 @@ kernel's own dynamic curve.
 `src/tonemap/build` builds the module against the kernel tree
 `src/kernel/build` made and its Module.symvers.
 
+## The hardware watchdog (`src/wdt/`)
+
+The SoC's watchdog restarts the box when nothing pings it for 30 s. The
+release kernel leaves its driver out (and our kernel keeps the release's
+config), so `src/wdt/build` builds the vendor driver from the release's own
+common_drivers as `meson_gxbb_wdt.ko` (platform driver name
+`symphonyvp-wdt`; the kernel's built-in mainline driver holds the stock name
+and does not match the Cube). dts patch 0005 hands the watchdog to userspace,
+and `symphonyvp-watchdog` loads the module and has systemd (PID 1) feed it
+(`RuntimeWatchdogSec` 30 s, set over D-Bus since SYSTEM is the release's). A
+hung kernel or PID 1 restarts the box; the next boot's command line has
+`vp_reboot_mode=watchdog_reboot` (a slot on trial falls back). A stuck
+service on a live kernel and PID 1 is not caught. `systemctl stop
+symphonyvp-watchdog` turns it off. Measured 2026-12-14: a process holding
+`/dev/watchdog0` without pinging reset the box in under 40 s, back on its own
+slot.
+
 ## The kernel (`src/kernel/`)
 
 `src/kernel/build` builds the kernel the way CoreELEC's recipe for the

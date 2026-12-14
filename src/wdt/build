@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# build - meson_gxbb_wdt.ko, the Cube's hardware watchdog driver, for the
+# SymphonyVP kernel.
+#
+# The release kernel leaves CONFIG_AMLOGIC_MESON_GXBB_WATCHDOG off and our
+# kernel must keep the release's config (src/kernel/inner.sh), so the vendor
+# driver from the release's own common_drivers is built here as an external
+# module, against the tree src/kernel/build made. Run src/kernel/build first.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$HERE/../.." && pwd)"
+docker run --rm --platform linux/arm64 -v "$REPO:/repo:ro" -v symphonyvp-kernel:/k -v "$HERE:/out" \
+  "$("$REPO/src/kernel/image")" bash /repo/src/wdt/inner.sh
+file "$HERE/meson_gxbb_wdt.ko"

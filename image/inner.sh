@@ -139,7 +139,8 @@ cat > "$A/oe_settings.xml" <<X
 X
 if [ -n "${AUTH_KEYS:-}" ]; then mkdir -p "$S/.ssh"; cp "$AUTH_KEYS" "$S/.ssh/authorized_keys"; chmod 700 "$S/.ssh"; chmod 600 "$S/.ssh/authorized_keys"; echo "   ssh keys: $(wc -l < "$S/.ssh/authorized_keys")"; fi
 # The processor itself: vpin (built by src/vpin/build), the tone curve module
-# tonemap.ko (src/tonemap/build), the curve daemon vpd + libplacebo
+# tonemap.ko (src/tonemap/build), the watchdog driver meson_gxbb_wdt.ko
+# (src/wdt/build), the curve daemon vpd + libplacebo
 # (src/vpd/build), the audio carrier vpaudio (src/vpaudio/build), the
 # settings/API/web UI server vpapi (src/vpapi), the menu's CJK fonts and the
 # input EDID,
@@ -149,6 +150,7 @@ ln -sf /dev/null "$S/.config/system.d/kodi.service"
 mkdir -p "$S/.vp/bin" "$S/.vp/units"
 cp /repo/src/vpin/vpin "$S/.vp/bin/vpin"; chmod 755 "$S/.vp/bin/vpin"
 mkdir -p "$S/.vp/modules"; cp /repo/src/tonemap/tonemap.ko "$S/.vp/modules/tonemap.ko"
+cp /repo/src/wdt/meson_gxbb_wdt.ko "$S/.vp/modules/meson_gxbb_wdt.ko"
 cp /repo/src/vpd/out/bin/vpd "$S/.vp/bin/vpd"; chmod 755 "$S/.vp/bin/vpd"
 mkdir -p "$S/.vp/lib"; cp /repo/src/vpd/out/lib/libplacebo.so.* "$S/.vp/lib/"
 cp /repo/src/vpaudio/vpaudio "$S/.vp/bin/vpaudio"; chmod 755 "$S/.vp/bin/vpaudio"

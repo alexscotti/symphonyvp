@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+obj-m := meson_gxbb_wdt.o
+# Defining gki_module.h's guard leaves module_init and __setup as the kernel
+# has them: the release kernel has no gki_tool (__module_init_hook), and the
+# driver's boot-line options are not used (the module's parameters are).
+ccflags-y += -I$(srctree)/common_drivers/include -I$(srctree)/drivers/watchdog -D__GKI_MODULE_AMLOGIC_H -Wno-unused-function

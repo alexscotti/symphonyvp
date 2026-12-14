@@ -349,7 +349,7 @@ def handle(req):
             'bytes': len(raw), 'summary': edidlib.summary(raw)}
 
 
-# ---- the Input EDID's LLDV addition --------------------------------------------------
+# ---- the Input EDID's Dolby Vision block --------------------------------------------------
 
 LLDV_TARGETS = (203, 320, 499, 774, 1037, 1604, 2147, 2875, 3857, 6013, 9434)
 
@@ -374,12 +374,18 @@ def lldv_at_or_below(nits):
     return fit[-1] if fit else LLDV_ALL[0]
 
 
-def add_lldv(raw, nits):
-    """`raw` with Dolby Vision low latency at target `nits`: any Dolby Vision
-    block the EDID already has is replaced by ours, a v2 block with the
-    low-latency interface only (a standard-interface source would send a
-    tunnel the input cannot use) and the defaults of DEFAULT_DV. Answers the
-    new bytes."""
+DV_INTERFACES = ('standard+low_latency', 'low_latency')
+
+
+def add_dv(raw, nits, interface='standard+low_latency'):
+    """`raw` with our Dolby Vision block: any Dolby Vision block the EDID
+    already has is replaced by a v2 block with the defaults of DEFAULT_DV,
+    the low-latency target `nits` and `interface`: standard + low latency
+    (the source may send standard, TV-led Dolby Vision, which the box
+    decodes and tone maps itself, or LLDV mapped to `nits`) or low latency
+    only. Answers the new bytes."""
+    if interface not in DV_INTERFACES:
+        raise EditError(f'unknown Dolby Vision interface {interface!r}')
     obj = parse(to_json(raw))
     ext = cta_ext(obj)
     if ext is None:
@@ -390,7 +396,7 @@ def add_lldv(raw, nits):
             e['padding'] = ''
     try:
         add_block(obj, dict(DEFAULT_DV))
-        new, _ = set_dv(obj, {'max_cdm2': nits, 'interface': 'low_latency'})
+        new, _ = set_dv(obj, {'max_cdm2': nits, 'interface': interface})
     except EditError as e:
         raise EditError(f'Dolby Vision does not fit in this EDID ({e})')
     return new

@@ -100,11 +100,11 @@ HDMI input shows it. **Setup > Input EDID** chooses that EDID:
 
 | Choice | What the source sees |
 |---|---|
-| Follow Display (default) | An exact copy of your display's EDID. Change the display and the source is told at once. |
+| Follow Display (default) | A copy of your display's EDID, with **Dolby Vision** below. Change the display and the source is told at once. |
 | Built-in | Everything the box takes in: up to 4K60, HDR10 and HLG. |
-| Custom | An EDID file you upload (choose Custom, then **Upload EDID file**), exactly as it is. |
+| Custom | An EDID file you upload (choose Custom, then **Upload EDID file**), with **Dolby Vision** below. |
 
-Follow Display passes on everything the display says, including what the box
+Follow Display passes on everything else the display says, including what the box
 cannot take in (above 4K60, HDMI 2.1 features), and an SDR
 display means the source sends SDR, which the box passes through. For HDR
 from the source to an SDR display or projector, use Built-in, or upload an
@@ -113,10 +113,22 @@ EDID that offers HDR.
 The page shows the display's EDID beside the one the input presents, and
 both can be downloaded.
 
-**Add LLDV** adds Dolby Vision low latency to whichever EDID is chosen above.
-A player that supports it then sends its Dolby Vision picture, already mapped
-by the player to the peak the EDID names, and SymphonyVP maps what arrives to
-your display. **LLDV Tone Mapping** chooses that peak, which is who does the
+**Dolby Vision** chooses the Dolby Vision the EDID offers, whichever EDID is
+chosen above:
+
+- **Standard and LLDV** (the default): a player may send standard (TV-led)
+  Dolby Vision, unmapped with the film's own metadata, which SymphonyVP reads
+  and tone maps itself (see Standard Dolby Vision below), or low latency
+  (LLDV), mapped by the player.
+- **LLDV only**: low latency only, for a player that does not manage
+  standard Dolby Vision.
+- **As the EDID has it**: nothing added. The EDID is presented exactly as it
+  is, with Dolby Vision only if it has its own block (a Dolby Vision display
+  followed, or a custom EDID made in the editor below).
+
+With low latency, the player sends its Dolby Vision picture already mapped
+to the peak the EDID names, and SymphonyVP maps what arrives to your
+display. **LLDV Tone Mapping** chooses that peak, which is who does the
 tone mapping:
 
 - **Shared** (the default): the player's Dolby Vision mapping, with the
@@ -140,12 +152,10 @@ instead, whatever is set here (set that device to pass the EDID through, or
 give it SymphonyVP's, which the Input page lets you download). If the
 picture arrives clearly brighter than the peak, SymphonyVP stops relying on
 it and the Dashboard says so. The EDID tells the player the display shows all of BT.2020, so the
-player leaves the colours alone and Target Colour Space decides them. Switch
-Add LLDV off and the EDID is exactly as before.
+player leaves the colours alone and Target Colour Space decides them.
 
-**Standard Dolby Vision.** With a Dolby Vision block in the EDID that is
-not low latency (Follow Display of a Dolby Vision display, or a custom EDID
-made in the editor below), a player can send its Dolby Vision picture
+**Standard Dolby Vision.** With Standard and LLDV (or an EDID of its own
+that offers standard Dolby Vision), a player can send its Dolby Vision picture
 unmapped, with the film's own metadata inside it. SymphonyVP reads that
 metadata on every frame and tone maps the picture itself: the peak is each
 shot's own figure from the metadata (steady through the shot, a new figure
@@ -391,8 +401,8 @@ the same frames.
 
 ## What it does today, and does not
 
-- HDR10 input is tone mapped, and so is Dolby Vision, low latency (Add LLDV)
-  or standard (both under Input EDID). HLG input is not handled by
+- HDR10 input is tone mapped, and so is Dolby Vision, standard (TV-led) or
+  low latency (both offered by default, Dolby Vision under Input EDID). HLG input is not handled by
   SymphonyVP's curve yet; SDR input passes through.
 - The output follows the input's frame rate (23.976, 24, 25, 29.97, 30, 50,
   59.94 or 60) at the input's resolution, or the largest the display offers at

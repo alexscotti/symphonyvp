@@ -208,30 +208,34 @@ drawn black. The on-screen menu and on-screen messages appear in both eyes
 
 INPUT, the input EDID, `edid_mode`:
 
-- `edid_mode`: `follow` (default) an exact copy of the display's EDID as read
-  from HDMI OUT, nothing added or removed, following a change of display (the
+- `edid_mode`: `follow` (default) a copy of the display's EDID as read
+  from HDMI OUT (with `edid_dv`'s Dolby Vision block), following a change of display (the
   last display seen is kept, so it still applies while the display is off).
   `builtin`: SymphonyVP's own EDID (`edid/make_edid.py`), everything the input
-  takes. `custom`: the uploaded EDID, exactly as uploaded. With no display
+  takes. `custom`: the uploaded EDID. With no display
   seen yet, a display EDID of more than 4 blocks, or no upload, the built-in
   one is used (`source` and `note` in `/api/edid` say so).
 
-- `edid_lldv` (`off`, the default, or `on`) adds Dolby Vision low latency to
-  that EDID, whichever mode: a Dolby Vision v2 block with the low-latency
-  interface only and BT.2020 primaries (so the player leaves the colours to
-  the processor), at the target `lldv_mode` gives: `shared` (the default:
+- `edid_dv`, the Dolby Vision the input offers, whichever mode: `standard`
+  (the default) puts a Dolby Vision v2 block with the standard and
+  low-latency interfaces in that EDID, so a player may send standard
+  (TV-led) Dolby Vision, unmapped with its metadata, or low latency; `lldv`
+  the same block with the low-latency interface only; `edid` adds nothing,
+  so the EDID is presented exactly as it is (Dolby Vision only if it has
+  its own block). The block has BT.2020 primaries (so the player leaves
+  the colours to the processor) and the low-latency target `lldv_mode` gives: `shared` (the default:
   the player's Dolby mapping to `lldv_shared`, 300, 500, 700, 1000 (default)
   or 1500 nits, held in the block as 320, 499, 669, 1037, 1604, and the
   processor's from there), `player` (the active profile's `display_peak`, the nearest
   storable value at or below it: the player maps all of it), `processor`
   (9434: the player hardly maps) or `custom` (`edid_lldv_nits`, any of the 32
   values the block can store, 93 to 9434; default 3857). Any Dolby Vision
-  block the EDID already has is replaced by this one. The player sends PQ
-  video mapped to that target (both layers, 12-bit); the kernel (`vp_lldv`)
+  block the EDID already has is replaced by this one. For low latency the
+  player sends PQ video mapped to that target (both layers, 12-bit); the kernel (`vp_lldv`)
   takes it as PQ / BT.2020 and the curve tone maps it. While the input is
   LLDV the engine never takes the measured peak above the target (5 % to
   spare), and in Static mode the target is the source peak. The target is
-  the one in the EDID the input presents (Add LLDV's, a Custom EDID's own
+  the one in the EDID the input presents (`edid_dv`'s block, or with `edid` a Custom EDID's own
   Dolby Vision block, or a followed display's); with no Dolby Vision v2 block
   there is none. `/api/status`
   reports `input.lldv`, `input.lldv_target_nits` and

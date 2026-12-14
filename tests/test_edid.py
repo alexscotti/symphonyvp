@@ -128,6 +128,7 @@ class InputEdidTest(unittest.TestCase):
         return x
 
     def test_follow_is_the_default_and_loads_once(self):
+        self.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies: nothing added
         x = self.make()
         self.assertTrue(x.refresh())
         self.assertEqual(self.loads, [SAMSUNG], 'an exact copy')
@@ -141,6 +142,7 @@ class InputEdidTest(unittest.TestCase):
         self.assertFalse(y.refresh(), 'what was loaded before is what boot loads')
 
     def test_display_change_and_absence(self):
+        self.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies: nothing added
         x = self.make(); x.refresh()
         self.display = TV21
         self.assertTrue(x.refresh())
@@ -150,6 +152,7 @@ class InputEdidTest(unittest.TestCase):
         self.assertIn('not connected', x.state['note'])
 
     def test_modes_and_custom(self):
+        self.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies: nothing added
         x = self.make(); x.refresh()
         self.store.change(lambda d: d['processor'].update(edid_mode='builtin'))
         self.assertEqual(self.loads[-1], BUILTIN)
@@ -166,6 +169,7 @@ class InputEdidTest(unittest.TestCase):
         self.assertEqual(self.loads[-1], BUILTIN, 'undo restores the EDID too')
 
     def test_display_edid_too_big(self):
+        self.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies: nothing added
         big = bytearray(SAMSUNG); big[126] = 4
         b0 = bytearray(big[:128]); E.fix_checksum(b0); big[:128] = b0
         self.display = bytes(big) + bytes(128 * 3)
@@ -174,13 +178,30 @@ class InputEdidTest(unittest.TestCase):
         self.assertEqual(x.state['source'], 'builtin')
         self.assertIn('at most 4', x.state['note'])
 
+    def test_dolby_vision_standard_and_low_latency_by_default(self):
+        import edidedit as X
+        for mode, display, base in (('follow', SAMSUNG, SAMSUNG), ('builtin', SAMSUNG, BUILTIN),
+                                    ('follow', TV21, TV21)):
+            self.loads.clear()
+            self.display = display
+            self.store.change(lambda d: d['processor'].update(edid_mode=mode))
+            x = self.make(); x.refresh()
+            got = self.loads[-1]
+            self.assertIn('Dolby Vision', E.summary(got)['hdr'], mode)
+            self.assertEqual(E.summary(got)['modes'], E.summary(base)['modes'], 'the modes, untouched')
+            dvs = [db for e in X.parse(X.to_json(got))['extensions'] for db in e.get('data_blocks', [])
+                   if db.get('kind') == 'dolby_vision']
+            self.assertEqual(len(dvs), 1, 'one Dolby Vision block')
+            dv = X.handle({'json': X.to_json(got), 'op': 'validate'})['dv']
+            self.assertEqual((dv['interface'], dv['max_cdm2']), ('standard+low_latency', 1037),
+                             'standard (TV-led) and low latency at the Shared level')
+
     def test_lldv_tone_mapping_sets_the_target(self):
         import edidedit as X
         x = self.make(); x.refresh()
 
         def target():
             return X.handle({'json': X.to_json(self.loads[-1]), 'op': 'validate'})['dv']['max_cdm2']
-        self.store.change(lambda d: d['processor'].update(edid_lldv='on'))
         self.assertEqual(target(), 1037, 'Shared, the default, at 1000: the value the block holds nearest it')
         for level, held in ((300, 320), (500, 499), (700, 669), (1500, 1604), (1000, 1037)):
             self.store.change(lambda d: d['processor'].update(lldv_shared=level))
@@ -207,7 +228,7 @@ class InputEdidTest(unittest.TestCase):
     def test_add_lldv_on_top_of_follow(self):
         import edidedit as X
         x = self.make(); x.refresh()
-        self.store.change(lambda d: d['processor'].update(edid_lldv='on', lldv_mode='custom', edid_lldv_nits=3857))
+        self.store.change(lambda d: d['processor'].update(edid_dv='lldv', lldv_mode='custom', edid_lldv_nits=3857))
         got = self.loads[-1]
         self.assertIn('Dolby Vision', E.summary(got)['hdr'])
         self.assertEqual(E.summary(got)['modes'], E.summary(SAMSUNG)['modes'], 'the display\'s modes, untouched')
@@ -215,10 +236,10 @@ class InputEdidTest(unittest.TestCase):
         self.assertEqual((dv['max_cdm2'], dv['interface']), (3857, 'low_latency'))
         self.store.change(lambda d: d['processor'].update(edid_lldv_nits=203))
         self.assertEqual(X.handle({'json': X.to_json(self.loads[-1]), 'op': 'validate'})['dv']['max_cdm2'], 203)
-        self.store.change(lambda d: d['processor'].update(edid_lldv='off'))
-        self.assertEqual(self.loads[-1], SAMSUNG, 'off: the exact copy again')
+        self.store.change(lambda d: d['processor'].update(edid_dv='edid'))
+        self.assertEqual(self.loads[-1], SAMSUNG, 'as the EDID has it: the exact copy again')
         self.display = TV21                            # a TV with its own Dolby Vision block
-        self.store.change(lambda d: d['processor'].update(edid_lldv='on'))
+        self.store.change(lambda d: d['processor'].update(edid_dv='lldv'))
         dvs = [db for db in X.parse(X.to_json(self.loads[-1]))['extensions'][0]['data_blocks'] if db.get('kind') == 'dolby_vision']
         self.assertEqual(len(dvs), 1, 'one Dolby Vision block, not two')
         self.assertEqual(dvs[0]['interface'], 'low_latency')
@@ -230,11 +251,11 @@ class InputEdidTest(unittest.TestCase):
         x = self.make(); x.refresh()
         self.store.follow_lldv(True)
         target = lambda: vpapi_engine(self.dir)['lldv_target']
-        self.store.change(lambda d: d['processor'].update(edid_lldv='on', lldv_shared=500))
-        self.assertEqual(target(), '499', 'Add LLDV: the Shared level the block holds')
-        # a custom EDID with its own Dolby Vision block, Add LLDV off: that block's target
-        dv = X.add_lldv(SAMSUNG, 3857)
-        self.store.change(lambda d: d['processor'].update(edid_lldv='off', edid_mode='custom'))
+        self.store.change(lambda d: d['processor'].update(lldv_shared=500))
+        self.assertEqual(target(), '499', 'our block: the Shared level it holds')
+        # a custom EDID with its own Dolby Vision block, presented as it is: that block's target
+        dv = X.add_dv(SAMSUNG, 3857, 'low_latency')
+        self.store.change(lambda d: d['processor'].update(edid_dv='edid', edid_mode='custom'))
         x.set_custom(dv)
         self.assertEqual(target(), '3857')
         self.store.change(lambda d: d['profiles'][0].update(mode='fixed'))
@@ -242,6 +263,9 @@ class InputEdidTest(unittest.TestCase):
         # no Dolby Vision block: nothing known, no ceiling
         self.store.change(lambda d: d['processor'].update(edid_mode='follow'))
         self.assertEqual(target(), '0')
+        # the default again: our block on the display's EDID
+        self.store.change(lambda d: d['processor'].update(edid_dv='standard'))
+        self.assertEqual(target(), '499')
 
     def test_3d_422_withdrawn_while_flagged(self):
         # vpin flags a frame packed 3D input arriving as 4:2:2: 4:2:2 is withdrawn, nothing else changes
@@ -265,6 +289,7 @@ class InputEdidTest(unittest.TestCase):
         self.assertFalse(x.refresh(), 'and not again')
 
     def test_never_seen_a_display(self):
+        self.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies: nothing added
         self.display = None
         x = self.make()
         self.assertFalse(x.refresh(), 'the built-in EDID is what boot loaded')
@@ -279,6 +304,7 @@ class EdidApiTest(unittest.TestCase):
         self.srv = vpapi.Server(('127.0.0.1', 0), vpapi.Handler)
         self.srv.store = vpapi.Store(os.path.join(d, 'settings.json'), os.path.join(d, 'run'),
                                      kernel_params=os.path.join(d, 'params'))
+        self.srv.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies
         self.loads = []
         self.srv.edid = vpapi.InputEdid(self.srv.store, d, os.path.join(d, 'builtin.bin'),
                                         read_display=lambda: SAMSUNG, loader=self.loads.append)
@@ -323,7 +349,7 @@ class EdidApiTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(self.loads[-1], TV21)
         code, s = self.call('GET', '/api/schema')
-        self.assertEqual([e['key'] for e in s['processor'] if e.get('group') == 'INPUT'], ['edid_mode', 'edid_lldv', 'lldv_mode', 'lldv_shared', 'edid_lldv_nits'])
+        self.assertEqual([e['key'] for e in s['processor'] if e.get('group') == 'INPUT'], ['edid_mode', 'edid_dv', 'lldv_mode', 'lldv_shared', 'edid_lldv_nits'])
         self.assertEqual(self.call('DELETE', '/api/edid/custom')[1]['custom'], None)
         self.assertEqual(self.loads[-1], BUILTIN)
 

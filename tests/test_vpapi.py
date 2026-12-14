@@ -125,7 +125,7 @@ class StoreTest(unittest.TestCase):
 
     def test_lldv_target_reaches_the_engine_only_for_an_lldv_input(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
-        s.change(lambda d: d['processor'].update(edid_lldv='on'))
+        s.change(lambda d: d['processor'].update(lldv_mode='shared'))
         self.assertEqual(engine(self.run)['lldv_target'], '0', 'HDR10 or SDR in: no ceiling')
         s.follow_lldv(True)
         self.assertEqual(engine(self.run)['lldv_target'], '1037', 'Shared, at 1000')

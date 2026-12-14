@@ -95,7 +95,7 @@ class EditorTest(unittest.TestCase):
 
     def test_dolby_vision_goes_where_it_fits(self):
         raw = self.two_extensions(first_fill=120 - sum(len(d) for d in E.cta_blocks(SAMSUNG[128:256])[0]))
-        got = X.add_lldv(raw, 1000)
+        got = X.add_dv(raw, 1000, 'low_latency')
         exts = X.parse(X.to_json(got))['extensions']
         self.assertTrue(any(db.get('kind') == 'dolby_vision' for db in exts[1].get('data_blocks', [])))
 
@@ -119,6 +119,7 @@ class ApiTest(unittest.TestCase):
         self.srv = vpapi.Server(('127.0.0.1', 0), vpapi.Handler)
         self.srv.store = vpapi.Store(os.path.join(d, 'settings.json'), os.path.join(d, 'run'),
                                      kernel_params=os.path.join(d, 'params'))
+        self.srv.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies
         self.loads = []
         self.srv.edid = vpapi.InputEdid(self.srv.store, d, os.path.join(d, 'builtin.bin'),
                                         read_display=lambda: SAMSUNG, loader=self.loads.append)

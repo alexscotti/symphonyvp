@@ -3,12 +3,16 @@
 
 Three modes (vpapi's processor setting edid_mode):
 
-  follow   (default) an exact copy of the display's EDID, read from HDMI OUT.
-           Nothing is added or removed: what the display advertises beyond
-           what the input takes (above 4K60 / 600 MHz, HDMI 2.1 FRL, Dolby
-           Vision) is advertised too.
+  follow   (default) a copy of the display's EDID, read from HDMI OUT.
+           Nothing else is added or removed: what the display advertises
+           beyond what the input takes (above 4K60 / 600 MHz, HDMI 2.1 FRL)
+           is advertised too.
   builtin  SymphonyVP's own EDID (edid/make_edid.py): everything the input takes.
-  custom   an uploaded EDID, presented exactly as uploaded.
+  custom   an uploaded EDID.
+
+Whichever mode, vpapi's setting edid_dv then puts our Dolby Vision block in
+it (standard + low latency by default; low latency only), or leaves it as it
+is (edid).
 
 The kernel takes up to 4 blocks per slot (1.4 and 2.0, written the same), and
 loads the EDID as written (rpt_edid_selection=1, hdr_priority 0).

@@ -10,7 +10,7 @@ what the processor can take in on the T7's HDMI 2.0 input:
   - RGB, YCbCr 4:4:4 / 4:2:2, 10 and 12 bit; up to 600 MHz (HDMI Forum VSDB, SCDC)
   - BT.2020 colorimetry; HDR static metadata: SDR, HDR, PQ (HDR10), HLG
   - stereo LPCM audio (sources refuse a sink with no audio at all)
-  - no Dolby Vision, no HDR10+ (not yet)
+  - no HDR10+; no Dolby Vision here (vpapi's Dolby Vision setting adds its block)
 
   make_edid.py [out.bin]      (default: symphonyvp.bin beside this file)
 Check: edid-decode -c out.bin  (conformity must PASS)

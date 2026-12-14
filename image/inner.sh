@@ -149,6 +149,7 @@ if [ -n "${AUTH_KEYS:-}" ]; then mkdir -p "$S/.ssh"; cp "$AUTH_KEYS" "$S/.ssh/au
 ln -sf /dev/null "$S/.config/system.d/kodi.service"
 mkdir -p "$S/.vp/bin" "$S/.vp/units"
 cp /repo/src/vpin/vpin "$S/.vp/bin/vpin"; chmod 755 "$S/.vp/bin/vpin"
+cp /repo/src/wdt/vplogs "$S/.vp/bin/vplogs"; chmod 755 "$S/.vp/bin/vplogs"
 mkdir -p "$S/.vp/modules"; cp /repo/src/tonemap/tonemap.ko "$S/.vp/modules/tonemap.ko"
 cp /repo/src/wdt/meson_gxbb_wdt.ko "$S/.vp/modules/meson_gxbb_wdt.ko"
 cp /repo/src/vpd/out/bin/vpd "$S/.vp/bin/vpd"; chmod 755 "$S/.vp/bin/vpd"

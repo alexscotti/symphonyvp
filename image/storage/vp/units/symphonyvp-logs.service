@@ -1,0 +1,16 @@
+[Unit]
+Description=SymphonyVP logs kept across restarts (journal on /storage, crash store saved)
+# src/wdt/vplogs. Early, so the journal is on the stick for nearly the whole
+# boot; it is handed back to /run before /storage is unmounted.
+DefaultDependencies=no
+RequiresMountsFor=/storage
+After=systemd-journald.service local-fs.target
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/storage/.vp/bin/vplogs
+ExecStop=/usr/bin/journalctl --relinquish-var
+[Install]
+WantedBy=multi-user.target

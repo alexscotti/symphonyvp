@@ -1,18 +1,28 @@
 [Unit]
 Description=SymphonyVP hardware watchdog (systemd feeds it; the box restarts if it stops)
 # The driver is built as a module (src/wdt): the release kernel leaves it out.
-# With the dtb's feed mode 0 (dts patch 0005) systemd opens /dev/watchdog0,
-# pings it every 15 s and the SoC resets the box 30 s after the last ping: a
-# hung kernel or a stuck PID 1. The next boot's kernel command line then has
+# With the dtb's feed mode 0 (dts patch 0005) systemd opens /dev/watchdog0 and
+# the box resets 150 s after systemd's last ping (the hardware's own timeout
+# is at most 65 s; the kernel's watchdog thread pings it in between while PID 1
+# is alive). The next boot's kernel command line has
 # vp_reboot_mode=watchdog_reboot. Stopping this unit stops the watchdog.
-# busctl talks to PID 1 over the system bus.
+#
+# A hardware reset records nothing, so the kernel's own detectors are set to
+# panic first: a panic writes the log and stack traces to the crash store
+# (pstore; symphonyvp-logs saves it) and restarts the box after 5 s.
+#   soft lockup (a CPU stuck in the kernel)   20 s  (already panics)
+#   RCU stall                                 21 s
+#   a task blocked in the kernel (D state)    60-120 s
+# All of them before the watchdog's 150 s.
 After=dbus.service
 Wants=dbus.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/sh -c 'grep -q "^meson_gxbb_wdt " /proc/modules || insmod /storage/.vp/modules/meson_gxbb_wdt.ko'
-ExecStart=/usr/bin/busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t 30000000
+ExecStart=/bin/sh -c 'echo 1 > /proc/sys/kernel/softlockup_panic; echo 1 > /proc/sys/kernel/panic_on_rcu_stall; echo 60 > /proc/sys/kernel/hung_task_timeout_secs; echo 1 > /proc/sys/kernel/hung_task_panic; echo 5 > /proc/sys/kernel/panic'
+ExecStart=/usr/bin/busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t 150000000
 ExecStop=/usr/bin/busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t 0
+ExecStop=/bin/sh -c 'echo 0 > /proc/sys/kernel/hung_task_panic; echo 0 > /proc/sys/kernel/panic_on_rcu_stall'
 [Install]
 WantedBy=multi-user.target

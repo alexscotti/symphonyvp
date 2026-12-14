@@ -90,22 +90,39 @@ kernel's own dynamic curve.
 `src/tonemap/build` builds the module against the kernel tree
 `src/kernel/build` made and its Module.symvers.
 
-## The hardware watchdog (`src/wdt/`)
+## The hardware watchdog and crash logs (`src/wdt/`)
 
-The SoC's watchdog restarts the box when nothing pings it for 30 s. The
-release kernel leaves its driver out (and our kernel keeps the release's
-config), so `src/wdt/build` builds the vendor driver from the release's own
-common_drivers as `meson_gxbb_wdt.ko` (platform driver name
+The SoC's watchdog restarts the box when systemd (PID 1) has not pinged it
+for 150 s. The release kernel leaves its driver out (and our kernel keeps the
+release's config), so `src/wdt/build` builds the vendor driver from the
+release's own common_drivers as `meson_gxbb_wdt.ko` (platform driver name
 `symphonyvp-wdt`; the kernel's built-in mainline driver holds the stock name
-and does not match the Cube). dts patch 0005 hands the watchdog to userspace,
-and `symphonyvp-watchdog` loads the module and has systemd (PID 1) feed it
-(`RuntimeWatchdogSec` 30 s, set over D-Bus since SYSTEM is the release's). A
-hung kernel or PID 1 restarts the box; the next boot's command line has
-`vp_reboot_mode=watchdog_reboot` (a slot on trial falls back). A stuck
-service on a live kernel and PID 1 is not caught. `systemctl stop
-symphonyvp-watchdog` turns it off. Measured 2026-12-14: a process holding
-`/dev/watchdog0` without pinging reset the box in under 40 s, back on its own
-slot.
+and does not match the Cube). dts patch 0005 hands the watchdog to userspace;
+`symphonyvp-watchdog` loads the module and sets systemd's
+`RuntimeWatchdogSec` over D-Bus (SYSTEM is the release's). The hardware's own
+timeout is at most 65 s; the kernel's watchdog thread pings it in between
+while PID 1 is alive. `systemctl stop symphonyvp-watchdog` turns it off.
+
+A watchdog reset records nothing, so the same unit has the kernel panic first
+on what it can see (a panic writes the log and stack traces to the crash
+store, pstore/ramoops, and restarts after 5 s): a soft lockup (20 s), an RCU
+stall (21 s), a task blocked in the kernel (`hung_task_timeout_secs` 60, so
+60-120 s). A stuck service on a live kernel and PID 1 is not caught.
+
+`symphonyvp-logs` (`vplogs`, early in boot) keeps what a restart loses:
+- the journal on the stick (`/storage/.cache/log/journal`, 64 MB, written
+  every 10 s): `journalctl --list-boots`, `journalctl -b -1`;
+- after a restart that was not `normal`, or when a panic left a record, the
+  crash store in `/storage/.vp-crash/<n>-<reason>/` (`dmesg-ramoops-*` holds
+  the panic, `README` the boot ids; the newest 20 are kept);
+- `/storage/.vp-crash/boots.log`: each boot's id and `vp_reboot_mode`
+  (`normal`, `kernel_panic`, `watchdog_reboot`, `cold_boot`).
+
+Measured 2026-12-14: a process holding `/dev/watchdog0` without pinging reset
+the box 161 s later (`watchdog_reboot`, own slot); `echo c >
+/proc/sysrq-trigger` left `0001-kernel_panic/dmesg-ramoops-0` with the panic
+and its call trace, and `journalctl -b -1` up to a few seconds before it. Not
+yet seen: a hung-task or RCU-stall panic.
 
 ## The kernel (`src/kernel/`)
 

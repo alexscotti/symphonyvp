@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# vplogs - keeps what a restart would lose (symphonyvp-logs.service, at boot).
+#
+#  1. The journal goes to /storage/.cache/log/journal (CoreELEC keeps it in
+#     RAM): written to the stick every 10 s, 64 MB at the most, so the run up
+#     to a hang or a panic is there after the restart (journalctl -b -1).
+#  2. The kernel's crash store (pstore, ramoops in RAM, which a warm restart
+#     keeps): after a restart that was not a normal one, or when a panic left
+#     a dmesg record, it is copied to /storage/.vp-crash/<n>-<reason>/ and the
+#     panic records are freed. The newest 20 are kept.
+#  3. /storage/.vp-crash/boots.log: one line per boot, the boot id (as
+#     journalctl --list-boots shows it) and why the box restarted
+#     (vp_reboot_mode from the bootloader: normal, kernel_panic,
+#     watchdog_reboot, cold_boot, ...).
+set -u
+J=/storage/.cache/log/journal
+C=/storage/.vp-crash
+mode=$(sed -n 's/.*vp_reboot_mode=\([a-z_]*\).*/\1/p' /proc/cmdline)
+mode=${mode:-unknown}
+boot=$(tr -d - < /proc/sys/kernel/random/boot_id)
+
+mkdir -p "$J" /run/systemd/journald.conf.d "$C"
+cat > /run/systemd/journald.conf.d/symphonyvp.conf <<EOF
+[Journal]
+Storage=persistent
+SystemMaxUse=64M
+SyncIntervalSec=10s
+EOF
+# /var is a tmpfs; /var/log is not there yet this early
+mkdir -p /var/log
+if [ ! -L /var/log/journal ]; then rm -rf /var/log/journal; ln -s "$J" /var/log/journal; fi
+systemctl restart systemd-journald
+journalctl --flush
+
+echo "$boot $mode" >> "$C/boots.log"
+tail -n 500 "$C/boots.log" > "$C/boots.log.new" && mv "$C/boots.log.new" "$C/boots.log"
+
+dmesg_recs=$(ls /sys/fs/pstore/ 2>/dev/null | grep '^dmesg-')
+if [ "$mode" != normal ] || [ -n "$dmesg_recs" ]; then
+  n=$(ls "$C" | sed -n 's/^\([0-9]*\)-.*/\1/p' | sort -n | tail -1)
+  d="$C/$(printf %04d $(( ${n:-0} + 1 )))-$mode"
+  mkdir -p "$d"
+  cp /sys/fs/pstore/* "$d/" 2>/dev/null
+  # the boot that crashed is the one before this one
+  { echo "reason: $mode"; echo "found by boot: $boot"; echo "previous boot: $(journalctl --list-boots --no-pager 2>/dev/null | awk '$1 == -1 {print $2}')"; } > "$d/README"
+  for r in $dmesg_recs; do rm -f "/sys/fs/pstore/$r"; done
+  set -- $(ls -d "$C"/[0-9]*-* 2>/dev/null | sort)
+  while [ $# -gt 20 ]; do rm -rf "$1"; shift; done
+fi
+exit 0

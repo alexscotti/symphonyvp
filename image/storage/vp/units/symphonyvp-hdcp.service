@@ -10,12 +10,13 @@ Description=SymphonyVP HDCP keys (the device's own, through its secure firmware)
 # unencrypted picture only (a Dune). Run once, before the input opens, after
 # CoreELEC's OP-TEE supplicant. The firmware output goes to /tmp: nothing is
 # written to the Cube's internal storage.
-# After CoreELEC's media modules: tee_hdcp holds a CPU in the secure
-# firmware while it loads, and a module loaded meanwhile waits for every
-# CPU (flush_module_icache): the kernel stalled 20 s and panicked (RCU
-# stall, seen 2026-12-14 on 4 boots at Staten, modprobe against tee_hdcp).
-After=opentee_linuxdriver.service media_modules-aml.service systemd-modules-load.service
-Before=symphonyvp-input.service
+# Before CoreELEC's media modules: media_modules-aml hands the kernel the
+# Android firmware version, and the kernel then loads the video firmware
+# through the secure firmware too. tee_hdcp running into that load held a
+# CPU in the secure firmware for 20 s: RCU stall, panic (2026-12-14, 4 boots
+# at Staten, and every web update to 0.9.2). tee_hdcp takes about 40 ms.
+After=opentee_linuxdriver.service
+Before=media_modules-aml.service symphonyvp-input.service
 ConditionPathExists=/vendor/bin/tee_hdcp
 
 [Service]

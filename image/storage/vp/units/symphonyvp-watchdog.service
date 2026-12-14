@@ -1,7 +1,7 @@
 [Unit]
 Description=SymphonyVP hardware watchdog (systemd feeds it; the box restarts if it stops)
 # The driver is built as a module (src/wdt): the release kernel leaves it out.
-# With the dtb's feed mode 0 (dts patch 0005) systemd opens /dev/watchdog0 and
+# The module leaves it to userspace (src/wdt/inner.sh): systemd opens /dev/watchdog0 and
 # the box resets 150 s after systemd's last ping (the hardware's own timeout
 # is at most 65 s; the kernel's watchdog thread pings it in between while PID 1
 # is alive). The next boot's kernel command line has

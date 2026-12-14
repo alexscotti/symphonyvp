@@ -97,8 +97,9 @@ for 150 s. The release kernel leaves its driver out (and our kernel keeps the
 release's config), so `src/wdt/build` builds the vendor driver from the
 release's own common_drivers as `meson_gxbb_wdt.ko` (platform driver name
 `symphonyvp-wdt`; the kernel's built-in mainline driver holds the stock name
-and does not match the Cube). dts patch 0005 hands the watchdog to userspace;
-`symphonyvp-watchdog` loads the module and sets systemd's
+and does not match the Cube). The module always leaves the watchdog to
+userspace (the device tree, which asks for the kernel to feed it, stays the
+release's, so web page updates install); `symphonyvp-watchdog` loads the module and sets systemd's
 `RuntimeWatchdogSec` over D-Bus (SYSTEM is the release's). The hardware's own
 timeout is at most 65 s; the kernel's watchdog thread pings it in between
 while PID 1 is alive. `systemctl stop symphonyvp-watchdog` turns it off.

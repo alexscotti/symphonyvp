@@ -91,7 +91,9 @@ Work through these once, in this order.
    The default, Follow Display, tells the source exactly what your display
    accepts. If your display or projector takes HDR, keep it. If it takes only
    SDR, choose **Built-in**, so the source still sends HDR for the box to tone
-   map.
+   map. Whichever you choose, the box offers Dolby Vision (standard and low
+   latency) to the source by default (**Dolby Vision**, below it), whether
+   or not your display takes Dolby Vision.
 2. **Your display** (Tune):
    - **Display Peak**: how bright your display is with full white, in nits.
      With a meter, measure it on the Display page (a white window, 10 % of

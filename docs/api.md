@@ -222,7 +222,13 @@ INPUT, the input EDID, `edid_mode`:
   (TV-led) Dolby Vision, unmapped with its metadata, or low latency; `lldv`
   the same block with the low-latency interface only; `edid` adds nothing,
   so the EDID is presented exactly as it is (Dolby Vision only if it has
-  its own block). The block has BT.2020 primaries (so the player leaves
+  its own block). An EDID whose CTA-861 extensions have no room (an AVR's,
+  often) has room made for it with what the box cannot use: audio formats
+  its audio path does not carry (One Bit Audio / DSD, DST), then pixel
+  repetition SD modes at the end of the video block (never a mode another
+  block refers to). Only when that is not enough does it get an extension
+  block of its own (at most 4 blocks in all), which a repeater that keeps
+  256 bytes (an HDFury) drops. The block has BT.2020 primaries (so the player leaves
   the colours to the processor) and the low-latency target `lldv_mode` gives: `shared` (the default:
   the player's Dolby mapping to `lldv_shared`, 300, 500, 700, 1000 (default)
   or 1500 nits, held in the block as 320, 499, 669, 1037, 1604, and the

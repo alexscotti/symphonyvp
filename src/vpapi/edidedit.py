@@ -395,8 +395,109 @@ def add_dv(raw, nits, interface='standard+low_latency'):
             e['data_blocks'] = [db for db in e['data_blocks'] if db.get('kind') != 'dolby_vision']
             e['padding'] = ''
     try:
-        add_block(obj, dict(DEFAULT_DV))
+        fit_block(obj, dict(DEFAULT_DV))
         new, _ = set_dv(obj, {'max_cdm2': nits, 'interface': interface})
     except EditError as e:
         raise EditError(f'Dolby Vision does not fit in this EDID ({e})')
     return new
+
+
+# Audio formats the box's audio path cannot carry (vpaudio: PCM and IEC 61937
+# bitstreams): One Bit Audio (DSD) and DST.
+SAD_NOT_CARRIED = (9, 13)
+# CTA-861 VICs with pixel repetition (720 and 1440 wide pictures sent 1440 or
+# 2880 wide): SD modes no film player uses.
+VIC_PIXEL_REPEAT = frozenset((6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 21, 22, 23, 24, 25, 26, 27, 28,
+                              29, 30, 35, 36, 37, 38, 44, 45, 50, 51, 54, 55, 58, 59))
+
+
+def _svd_refs(obj):
+    """The highest SVD index (0-based) other blocks refer to: the HDMI VSDB's
+    3D fields (its masks cover the first 16; 2D_VIC_order names indices) and
+    the YCbCr 4:2:0 capability map. -1: none."""
+    top = -1
+    for ext in cta_exts(obj):
+        for db in ext['data_blocks']:
+            if db.get('kind') == 'hdmi' and db.get('hdmi_video_hex'):
+                v = bytes.fromhex(db['hdmi_video_hex'])
+                if len(v) < 2 or not v[0] & 0x80:
+                    continue                       # no 3D fields
+                multi, i = v[0] & 0x60, 2 + (v[1] >> 5)
+                end = min(len(v), i + (v[1] & 0x1F))
+                if multi in (0x20, 0x40):
+                    top = max(top, 15)
+                    i += 2 if multi == 0x20 else 4
+                while i < end:
+                    top = max(top, v[i] >> 4)
+                    i += 2 if (v[i] & 0x0F) >= 8 else 1
+            elif db.get('block') == 'ycbcr420_capability_map':
+                bits = bytes.fromhex(db.get('map') or '')
+                if not bits:
+                    return 10 ** 6                 # every SVD: nothing may move
+                top = max([top] + [8 * n + b for n, x in enumerate(bits) for b in range(8) if x >> b & 1])
+    return top
+
+
+def _drop_sads_not_carried(obj):
+    for ext in cta_exts(obj):
+        for db in ext['data_blocks']:
+            if db.get('block') == 'audio':
+                keep = [a for a in db['sads'] if a.get('format_code') not in SAD_NOT_CARRIED]
+                if keep and len(keep) < len(db['sads']):
+                    db['sads'] = keep
+                    return True
+    return False
+
+
+def _drop_trailing_pixel_repeat(obj):
+    """The pixel repetition SVDs at the end of the video block, past every
+    index another block refers to (so no reference moves)."""
+    top = _svd_refs(obj)
+    for ext in cta_exts(obj):
+        for db in ext['data_blocks']:
+            if db.get('block') == 'video':
+                svds = db['svds']
+                cut = len(svds)
+                while cut > top + 1 and cut > 1 and svds[cut - 1].get('vic') in VIC_PIXEL_REPEAT \
+                        and not svds[cut - 1].get('native'):
+                    cut -= 1
+                if cut < len(svds):
+                    db['svds'] = svds[:cut]
+                    return True
+                return False
+    return False
+
+
+def fit_block(obj, block):
+    """`block` in the first two blocks when it can be: in a CTA extension with
+    room; else room made with what the box cannot use anyway (audio formats
+    it cannot carry, then trailing pixel repetition SD modes); only then an
+    extension of its own (a repeater that keeps 256 bytes, an HDFury for
+    one, drops that). Answers the normalized object."""
+    snapshot = json.loads(json.dumps(obj))
+    for make_room in (None, _drop_sads_not_carried, _drop_trailing_pixel_repeat):
+        if make_room and not make_room(obj):
+            continue
+        try:
+            return add_block(obj, block)
+        except EditError:
+            pass
+    obj.clear()
+    obj.update(snapshot)                        # nothing dropped for a block that goes elsewhere
+    return add_cta_ext(obj, block)
+
+
+def add_cta_ext(obj, block):
+    """`block` in a CTA-861 extension of its own, after the others, for an
+    EDID whose extensions are full (an AVR's, often). Byte 3 is the first
+    extension's (CTA-861 wants it the same in every one). The version stays
+    (HDMI wants EDID 1.3; 1.3's block map past 2 blocks would take block 1,
+    where HDMI wants the first CTA extension, and sources go by the
+    extension count)."""
+    first = cta_ext(obj)
+    if len(obj.get('extensions', [])) + 2 > edidlib.MAX_BLOCKS:
+        raise EditError(f'no room for another extension (at most {edidlib.MAX_BLOCKS} blocks)')
+    obj['extensions'].append({'type': 'cta-861', 'revision': first.get('revision', 3),
+                              'flags': dict(first['flags']), 'data_blocks': [block],
+                              'dtds': [], 'padding': ''})
+    return normalize(obj)

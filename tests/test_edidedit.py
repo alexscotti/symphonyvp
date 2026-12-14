@@ -99,6 +99,78 @@ class EditorTest(unittest.TestCase):
         exts = X.parse(X.to_json(got))['extensions']
         self.assertTrue(any(db.get('kind') == 'dolby_vision' for db in exts[1].get('data_blocks', [])))
 
+    def full_avr_like(self, map420=None):
+        """SAMSUNG's one extension with no room left (as an AVR's often is), its
+        video block ending in pixel repetition SD modes and its audio block
+        offering One Bit Audio (DSD), which the box cannot carry."""
+        blk = SAMSUNG[128:256]
+        dbs, _ = E.cta_blocks(blk)
+        video = [d for d in dbs if d[0] >> 5 == 2][0]
+        audio = [d for d in dbs if d[0] >> 5 == 1][0]
+        rest = [d for d in dbs if d[0] >> 5 not in (1, 2)]
+        tail = [14, 15, 29, 30, 35, 36, 37, 38]
+        own = list(video[1:])
+        own += [v for v in (1, 2, 3, 4, 5, 16, 17, 18, 19, 20, 31, 32, 33, 34, 93, 94, 95) if v not in own]
+        video = E.mk_db(2, own[:20] + tail)          # the tail past the 16 the HDMI block's 3D mask covers
+        audio = E.mk_db(1, list(audio[1:]) + [(9 << 3) | 5, 0x02, 0x00])
+        extra = [E.mk_db(7, map420, 15)] if map420 is not None else []
+        dbs = [video, audio] + rest + extra
+        room = 123 - sum(len(d) for d in dbs)
+        while room >= 4:                              # a few bytes may stay free: not 12
+            n = min(31, room - 1)
+            dbs.append(E.mk_db(3, [0x00, 0x00, 0x00] + [0] * (n - 3)))
+            room -= n + 1
+        b = bytearray(SAMSUNG[:128]); b[126] = 1; E.fix_checksum(b)
+        return bytes(b) + bytes(E.cta_build((blk[0], blk[1], blk[3]), dbs, [])), len(video) - 1 - len(tail)
+
+    def test_dolby_vision_made_room_for_in_256_bytes(self):
+        # a repeater that keeps 256 bytes (an HDFury) drops a third block: room is made in the first
+        raw, kept = self.full_avr_like()
+        got = X.add_dv(raw, 1000)
+        self.assertEqual(len(got), 256, 'still two blocks')
+        obj = X.parse(X.to_json(got))
+        dbs = obj['extensions'][0]['data_blocks']
+        self.assertEqual([db.get('kind') for db in dbs if db.get('kind') == 'dolby_vision'], ['dolby_vision'])
+        self.assertEqual(X.dv_form(obj)['interface'], 'standard+low_latency')
+        before = X.parse(X.to_json(raw))['extensions'][0]['data_blocks']
+        vid = lambda b: [v['vic'] for db in b if db.get('block') == 'video' for v in db['svds']]
+        sad = lambda b: [a['format_code'] for db in b if db.get('block') == 'audio' for a in db['sads']]
+        self.assertEqual(sad(dbs), [c for c in sad(before) if c != 9], 'only One Bit Audio goes')
+        self.assertEqual(vid(dbs), vid(before)[:len(vid(dbs))], 'the modes in order, from the front')
+        self.assertTrue(set(vid(before)) - set(vid(dbs)) <= X.VIC_PIXEL_REPEAT, 'only pixel repetition modes go')
+        self.assertGreaterEqual(len(vid(dbs)), kept, "every one of the display's own modes kept")
+
+    def test_referenced_modes_are_not_dropped(self):
+        # a 4:2:0 map naming the last mode: the modes stay, and the block goes in an extension of its own
+        raw, _ = self.full_avr_like(map420=[0, 0, 0, 1 << 3])    # index 27, the last mode: byte 3, bit 3
+        got = X.add_dv(raw, 1000)
+        self.assertEqual(len(got), 384, 'a third block')
+        self.assertEqual(got[128:256], raw[128:256], 'nothing dropped from the first extension')
+
+    def test_dolby_vision_in_its_own_extension_when_all_are_full(self):
+        # one CTA extension with no room (an AVR's, often): a third block carries the Dolby Vision block
+        blk = SAMSUNG[128:256]
+        dbs, dtds = E.cta_blocks(blk)
+        room = 123 - sum(len(d) for d in dbs)
+        fill = []
+        while room > 0:
+            n = min(31, room - 1)
+            fill.append(E.mk_db(3, [0x00, 0x00, 0x00] + [0] * (n - 3)))
+            room -= n + 1
+        b = bytearray(SAMSUNG[:128]); b[126] = 1; E.fix_checksum(b)
+        raw = bytes(b) + bytes(E.cta_build((blk[0], blk[1], blk[3]), dbs + fill, []))
+        got = X.add_dv(raw, 1000)
+        self.assertEqual((len(got), got[126]), (384, 2), 'a third block, counted in block 0')
+        self.assertEqual(got[:126], raw[:126], 'block 0 otherwise untouched (EDID 1.3 kept)')
+        self.assertEqual(got[128:256], raw[128:256], 'the full extension untouched')
+        self.assertEqual(got[256 + 3], raw[128 + 3], 'byte 3 as the first extension')
+        exts = X.parse(X.to_json(got))['extensions']
+        self.assertEqual([db.get('kind') for db in exts[1]['data_blocks']], ['dolby_vision'])
+        self.assertEqual(X.dv_form(X.parse(X.to_json(got)))['interface'], 'standard+low_latency')
+        four = bytearray(raw[:128]); four[126] = 3; E.fix_checksum(four)
+        with self.assertRaises(X.EditError):        # already 4 blocks: no room for another
+            X.add_dv(bytes(four) + raw[128:256] * 3, 1000)
+
     def test_errors(self):
         with self.assertRaises(X.EditError):
             X.handle({'json': '{nope', 'op': 'validate'})

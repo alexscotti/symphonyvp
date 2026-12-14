@@ -704,6 +704,21 @@ async function uploadEdid(file) {
   toast('Custom EDID loaded');
 }
 
+// The box restarted itself (a hang or a kernel panic): shown on every page until hidden.
+async function loadRestart() {
+  let v; try { v = await api('GET', '/api/restart'); } catch { return; }
+  const r = v.restart, box = $('#restart-notice');
+  box.hidden = !r;
+  if (!r) return;
+  box.dataset.id = r.id;
+  $('#restart-when').textContent = r.time ? `on ${new Date(r.time * 1000).toLocaleString()}` : '';
+  $('#restart-why').textContent = r.why;
+  const mail = $('#restart-email');
+  mail.textContent = v.email;
+  mail.href = `mailto:${v.email}?subject=${encodeURIComponent(`SymphonyVP restarted itself (${r.reason}, ${r.id})`)}` +
+    `&body=${encodeURIComponent('The support bundle is attached.\n\nWhat was playing, and what I saw:\n')}`;
+}
+
 // Software updates: two slots (A/B); an update goes into the one not running.
 async function loadUpdate() {
   try { state.update = await api('GET', '/api/update'); } catch { return; }
@@ -952,6 +967,12 @@ async function main() {
   loadScreen();
   loadEdid();
   loadUpdate();
+  loadRestart();
+  setInterval(() => { if (!document.hidden) loadRestart(); }, 60000);
+  $('#restart-hide').addEventListener('click', async () => {
+    try { await api('POST', '/api/restart/dismiss', { id: $('#restart-notice').dataset.id }); } catch (err) { return toast(err.message); }
+    loadRestart();
+  });
   for (const b of document.querySelectorAll('[data-load]')) b.addEventListener('click', () => edLoad(b.dataset.load));
   $('#ed-file').addEventListener('change', e => { if (e.target.files[0]) edFile(e.target.files[0]); e.target.value = ''; });
   $('#ed-validate').addEventListener('click', () => edEdit('validate'));

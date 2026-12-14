@@ -59,6 +59,7 @@ h2 { font-size: 16px; margin: 0 0 10px; }
 .row-end { display: flex; justify-content: flex-end; gap: 8px; }
 .muted { color: var(--text-muted); margin: 0 0 10px; }
 .notice { padding: 8px 10px; border-radius: 6px; background: var(--surface-2); color: var(--text-secondary); margin-bottom: 10px; }
+.notice.restart { border-left: 4px solid var(--warn); color: var(--text-primary); display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 12px; }
 .tile { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; }
 .tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }

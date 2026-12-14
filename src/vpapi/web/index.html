@@ -23,6 +23,14 @@
 </header>
 
 <main>
+  <div id="restart-notice" class="notice restart" hidden>
+    <div><strong>The box restarted itself</strong> <span id="restart-when"></span>: <span id="restart-why"></span>.
+      Please download the support bundle and email it to <a id="restart-email" href="#"></a>.</div>
+    <div class="row-end">
+      <a class="btn primary" href="/api/support" download>Download support bundle</a>
+      <button class="btn" id="restart-hide">Sent: hide this</button>
+    </div>
+  </div>
   <section id="page-dashboard" class="page">
     <div class="grid-2">
       <div class="card">
@@ -294,7 +302,7 @@
     </div>
     <div class="card">
       <h2>Maintenance</h2>
-      <p class="help">For a bug report, download the support bundle (settings, status, logs, the signal) and attach it.</p>
+      <p class="help">For a bug report, download the support bundle (settings, status, logs, the signal, and the logs of any restart the box made by itself) and email it to <a href="mailto:alexscotti@gmail.com">alexscotti@gmail.com</a>.</p>
       <div class="row-end">
         <a class="btn" href="/api/logs" download>Download logs</a>
         <a class="btn" href="/api/support" download>Download support bundle</a>

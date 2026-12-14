@@ -1074,6 +1074,7 @@ class Live:
     geometry = None                  # the Geometry
     store = None                     # the Store (processing / compare)
     aspect = None                    # the Aspect (the ratio found from the bars)
+    restarts = None                  # the Restarts (the box restarting by itself)
 
     def __init__(self, run_dir, version):
         self.status_path = os.path.join(run_dir, 'status.json')
@@ -1100,7 +1101,8 @@ class Live:
         out = {'api_version': API_VERSION, 'version': self.version, 'input': inp,
                'geometry': self.geometry.view() if self.geometry else None,
                'output': output_signal(), 'engine_running': bool(eng and age is not None and age < 2),
-               'aspect': self.aspect.view() if self.aspect else None}
+               'aspect': self.aspect.view() if self.aspect else None,
+               'restart': self.restarts.current() if self.restarts else None}
         if self.store:
             out.update(self.store.processing_view())
             rate = inp.get('rate') or 0
@@ -1573,9 +1575,104 @@ def box_logs(lines=3000):
     return run_text(cmd)
 
 
-def support_bundle(live, settings_path, run_dir):
+# Where users send a support bundle (the web page, the on-screen menu, the guide).
+SUPPORT_EMAIL = 'alexscotti@gmail.com'
+CRASH_DIR = '/storage/.vp-crash'
+RESTART_WHY = {'watchdog_reboot': 'it stopped responding, and the watchdog restarted it',
+               'kernel_panic': 'its system stopped with an error (a kernel panic)'}
+CRASH_ID = re.compile(r'^[0-9]{4}-[a-z_]+$')
+
+
+class Restarts:
+    """The box restarting by itself. At boot src/wdt/vplogs saves each such
+    restart in CRASH_DIR/<n>-<reason>/: the kernel's crash store (a panic's
+    log and stack traces) and a README (reason, crashed_at, the boot ids). The
+    newest one is shown (web page, on-screen menu, /api/status) until someone
+    dismisses it; `dismissed` holds the last one dismissed."""
+
+    def __init__(self, crash_dir=CRASH_DIR):
+        self.dir = crash_dir
+        self.dismissed_path = os.path.join(crash_dir, 'dismissed')
+        self.lock = threading.Lock()
+
+    def records(self):
+        """Every saved restart, oldest first: dicts with id, reason and the README's fields."""
+        try:
+            names = sorted(n for n in os.listdir(self.dir)
+                           if CRASH_ID.match(n) and os.path.isdir(os.path.join(self.dir, n)))
+        except OSError:
+            return []
+        out = []
+        for n in names:
+            r = {'id': n, 'reason': n.split('-', 1)[1]}
+            for line in (read_text(os.path.join(self.dir, n, 'README')) or '').splitlines():
+                k, sep, v = line.partition(':')
+                if sep:
+                    r[k.strip().replace(' ', '_')] = v.strip()
+            try:
+                r['panic_log'] = any(f.startswith('dmesg-') for f in os.listdir(os.path.join(self.dir, n)))
+            except OSError:
+                r['panic_log'] = False
+            out.append(r)
+        return out
+
+    def current(self):
+        """The newest restart nobody has dismissed, or None."""
+        recs = self.records()
+        if not recs:
+            return None
+        last = recs[-1]
+        if last['id'] <= (read_text(self.dismissed_path) or '').strip():
+            return None
+        t = last.get('crashed_at') or ''
+        why = RESTART_WHY.get(last['reason'], f"it restarted unexpectedly ({last['reason']})")
+        return {'id': last['id'], 'reason': last['reason'], 'time': int(t) if t.isdigit() else None,
+                'why': why, 'message': f'The box restarted itself: {why}.', 'panic_log': last['panic_log']}
+
+    def view(self):
+        return {'restart': self.current(), 'saved': len(self.records()), 'email': SUPPORT_EMAIL}
+
+    def dismiss(self, rid):
+        if not isinstance(rid, str) or not CRASH_ID.match(rid):
+            raise ValueError('id: a restart id from GET /api/restart')
+        with self.lock:
+            os.makedirs(self.dir, exist_ok=True)
+            tmp = self.dismissed_path + '.tmp'
+            with open(tmp, 'w') as f:
+                f.write(rid + '\n')
+            os.replace(tmp, self.dismissed_path)
+        return self.view()
+
+
+def crash_files(restarts, newest=5):
+    """For the support bundle: the newest saved restarts' files, and the
+    journal of the boot each one ended."""
+    files = {}
+    if not restarts:
+        return files
+    for r in restarts.records()[-newest:]:
+        d = os.path.join(restarts.dir, r['id'])
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            try:
+                with open(os.path.join(d, n), 'rb') as f:
+                    files[f"crash/{r['id']}/{n}"] = f.read()
+            except OSError:
+                pass
+        prev = r.get('previous_boot') or ''
+        if re.match(r'^[0-9a-f]{32}$', prev):
+            files[f"crash/{r['id']}/journal.txt"] = run_text(
+                ['journalctl', '-b', prev, '--no-pager', '-o', 'short-iso', '-n', '20000'], timeout=60)
+    return files
+
+
+def support_bundle(live, settings_path, run_dir, restarts=None):
     """One .tar.gz for a bug report: settings, status, logs, kernel messages,
-    versions, the signal and the kernel's state as files."""
+    versions, the signal and the kernel's state as files; the previous boot's
+    journal and the restarts the box made by itself (crash/)."""
     files = {
         'status.json': json.dumps(live.status(), indent=1),
         'logs.txt': box_logs(10000),
@@ -1588,7 +1685,13 @@ def support_bundle(live, settings_path, run_dir):
         'tonemap.txt': ''.join(f'{n}: {(read_text(os.path.join(TONEMAP_PARAMS, n)) or "").strip()}\n'
                                for n in sorted(os.listdir(TONEMAP_PARAMS))) if os.path.isdir(TONEMAP_PARAMS) else '',
         'units.txt': run_text(['systemctl', 'status', '--no-pager', *VP_UNITS]),
+        'journal_previous_boot.txt': run_text(['journalctl', '-b', '-1', '--no-pager', '-o', 'short-iso',
+                                               '-n', '20000'], timeout=60),
+        'boots.txt': run_text(['journalctl', '--list-boots', '--no-pager'])
+                     + '\nboot id, reason (vp_reboot_mode):\n'
+                     + (read_text(os.path.join(restarts.dir if restarts else CRASH_DIR, 'boots.log')) or '-\n'),
     }
+    files.update(crash_files(restarts))
     for name, path in (('settings.json', settings_path), ('engine.conf', os.path.join(run_dir, 'engine.conf')),
                        ('input_edid.bin', os.path.join(os.path.dirname(settings_path), 'edid_port0.bin'))):
         try:
@@ -2683,7 +2786,7 @@ class Handler(BaseHTTPRequestHandler):
                 fname = 'symphonyvp-logs-' + time.strftime('%Y%m%d-%H%M%S') + '.txt'
             else:
                 body, ctype = support_bundle(self.server.live, self.server.settings_path,
-                                             self.server.run_dir), 'application/gzip'
+                                             self.server.run_dir, self.server.restarts), 'application/gzip'
                 fname = 'symphonyvp-support-' + time.strftime('%Y%m%d-%H%M%S') + '.tar.gz'
             self.send_response(200)
             self.send_header('Content-Type', ctype)
@@ -2691,6 +2794,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             return self.wfile.write(body)
+        if path == '/api/restart':
+            return self.send_json(self.server.restarts.view())
         if path == '/api/record':
             return self.send_json(self.server.recorder.view())
         if path == '/api/record/file':
@@ -2795,6 +2900,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(rm.scan(bool(body.get('replace'))) if path.endswith('scan')
                                       else rm.pair(body.get('mac')))
             except (ValueError, AttributeError) as e:
+                return self.fail(400, str(e))
+        if path == '/api/restart/dismiss':
+            try:
+                return self.send_json(self.server.restarts.dismiss(self.body().get('id')))
+            except (ValueError, AttributeError, json.JSONDecodeError) as e:
                 return self.fail(400, str(e))
         if path == '/api/reboot':
             self.send_json({'rebooting': True}, 202)
@@ -3188,6 +3298,7 @@ def main():
     ap.add_argument('--version-file', default=os.path.join(here, '..', 'VERSION'))
     ap.add_argument('--builtin-edid', default=os.path.join(here, '..', 'edid_builtin.bin'))
     ap.add_argument('--no-edid', action='store_true', help='leave the input EDID alone (not on a box)')
+    ap.add_argument('--crash-dir', default=CRASH_DIR, help='where vplogs saves the restarts the box made by itself')
     a = ap.parse_args()
     version = (read_text(a.version_file) or 'unknown').strip()
     try:
@@ -3246,6 +3357,8 @@ def main():
     srv.live.geometry = srv.geometry
     srv.live.aspect = srv.aspect
     srv.live.store = srv.store
+    srv.restarts = Restarts(a.crash_dir)
+    srv.live.restarts = srv.restarts
     srv.remotes = remote.Remotes()
     srv.pattern = Pattern(a.run_dir)
     srv.osd = Osd(os.path.dirname(a.settings), a.run_dir)

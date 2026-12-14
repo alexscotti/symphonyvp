@@ -6,9 +6,12 @@
 #     RAM): written to the stick every 10 s, 64 MB at the most, so the run up
 #     to a hang or a panic is there after the restart (journalctl -b -1).
 #  2. The kernel's crash store (pstore, ramoops in RAM, which a warm restart
-#     keeps): after a restart that was not a normal one, or when a panic left
-#     a dmesg record, it is copied to /storage/.vp-crash/<n>-<reason>/ and the
-#     panic records are freed. The newest 20 are kept.
+#     keeps): after a restart the box made by itself (not normal, not
+#     cold_boot: every power-on is cold_boot), or when a panic left a dmesg
+#     record, it is copied to /storage/.vp-crash/<n>-<reason>/ and the panic
+#     records are freed. The newest 20 are kept. Its README has the reason,
+#     the boot ids and crashed_at (the crashed boot's last journal entry, Unix
+#     time). vpapi shows the newest one until it is dismissed.
 #  3. /storage/.vp-crash/boots.log: one line per boot, the boot id (as
 #     journalctl --list-boots shows it) and why the box restarted
 #     (vp_reboot_mode from the bootloader: normal, kernel_panic,
@@ -37,13 +40,15 @@ echo "$boot $mode" >> "$C/boots.log"
 tail -n 500 "$C/boots.log" > "$C/boots.log.new" && mv "$C/boots.log.new" "$C/boots.log"
 
 dmesg_recs=$(ls /sys/fs/pstore/ 2>/dev/null | grep '^dmesg-')
-if [ "$mode" != normal ] || [ -n "$dmesg_recs" ]; then
+if { [ "$mode" != normal ] && [ "$mode" != cold_boot ]; } || [ -n "$dmesg_recs" ]; then
   n=$(ls "$C" | sed -n 's/^\([0-9]*\)-.*/\1/p' | sort -n | tail -1)
   d="$C/$(printf %04d $(( ${n:-0} + 1 )))-$mode"
   mkdir -p "$d"
   cp /sys/fs/pstore/* "$d/" 2>/dev/null
   # the boot that crashed is the one before this one
-  { echo "reason: $mode"; echo "found by boot: $boot"; echo "previous boot: $(journalctl --list-boots --no-pager 2>/dev/null | awk '$1 == -1 {print $2}')"; } > "$d/README"
+  prev=$(journalctl --list-boots --no-pager 2>/dev/null | awk '$1 == -1 {print $2}')
+  at=$( [ -n "$prev" ] && journalctl -b "$prev" -n 1 -o short-unix --no-pager -q 2>/dev/null | sed -n '1s/[.].*//p')
+  { echo "reason: $mode"; echo "crashed at: ${at:-}"; echo "found by boot: $boot"; echo "previous boot: ${prev:-}"; } > "$d/README"
   for r in $dmesg_recs; do rm -f "/sys/fs/pstore/$r"; done
   set -- $(ls -d "$C"/[0-9]*-* 2>/dev/null | sort)
   while [ $# -gt 20 ]; do rm -rf "$1"; shift; done

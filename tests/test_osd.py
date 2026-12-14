@@ -456,6 +456,70 @@ class MenuPagesTest(unittest.TestCase):
         self.assertIsNone(self.m.armed, 'moving away disarms it')
 
 
+class CrashApi(FakeApi):
+    """FakeApi with a restart the box made by itself."""
+    def __init__(self):
+        super().__init__([{'mac': 'AA:BB:CC:DD:EE:FF', 'name': 'r', 'connected': True}])
+        self.restart = {'id': '0002-watchdog_reboot', 'reason': 'watchdog_reboot', 'time': 1765682502,
+                        'why': 'it stopped responding, and the watchdog restarted it'}
+
+    def call(self, method, path, body=None):
+        if path == '/api/restart':
+            self.calls.append((method, path))
+            return {'restart': self.restart, 'email': 'alexscotti@gmail.com'}
+        if path == '/api/restart/dismiss':
+            self.calls.append((method, path, body))
+            self.restart = None
+            return {'restart': None, 'email': 'alexscotti@gmail.com'}
+        return super().call(method, path, body)
+
+
+@unittest.skipIf(vposd is None, 'Pillow not installed')
+class CrashPageTest(unittest.TestCase):
+    def opened(self, api):
+        m = vposd.Menu(api)
+        m.page, m.sel, m.top, m.stack = 'main', 0, 0, []
+        m.refresh(remote=True)
+        m.read_crash()
+        m.show_crash_first()
+        m.open = True
+        return m
+
+    def test_opens_first_once_then_a_row(self):
+        api = CrashApi()
+        m = self.opened(api)
+        self.assertEqual((m.page, m.rows()), ('crash', []), 'its page first, drawn not rows')
+        lines = m.crash_lines()
+        self.assertTrue(lines[0].startswith('The box restarted itself on '))
+        self.assertIn('alexscotti@gmail.com', lines)
+        self.assertTrue(any('/#system' in t for t in lines))
+        m.back()
+        self.assertEqual((m.page, m.open), ('main', True), 'Back: the menu')
+        self.assertEqual(m.rows()[0][:3], ('Box restarted itself', 'send logs', 'crash'))
+        m.show_crash_first()
+        self.assertEqual(m.page, 'main', 'not again by itself')
+        m.sel = 0
+        m.change(True)
+        self.assertEqual(m.page, 'crash', 'the row opens it')
+        with tempfile.TemporaryDirectory() as d:
+            p = vposd.Painter(d)
+            p.draw(m, {}, True)
+            with open(os.path.join(d, 'osd'), 'rb') as f:
+                x, y, w, h = map(int, f.readline().split())
+        self.assertGreater(w * h, 0, 'drawn')
+        m.dismiss_crash()
+        self.assertIn(('POST', '/api/restart/dismiss', {'id': '0002-watchdog_reboot'}), api.calls)
+        self.assertEqual(m.page, 'main')
+        self.assertNotIn('crash', [r[2] for r in m.rows()], 'the row goes')
+
+    def test_no_restart_no_page(self):
+        api = CrashApi()
+        api.restart = None
+        m = self.opened(api)
+        self.assertEqual(m.page, 'main')
+        self.assertEqual(m.rows()[0][0], 'Profile')
+
+
 @unittest.skipIf(vposd is None, 'Pillow not installed')
 class DashboardModelTest(unittest.TestCase):
     def status(self, **kw):

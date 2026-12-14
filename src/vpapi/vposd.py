@@ -336,6 +336,9 @@ class Menu:
         self.pages_boot = None           # vpapi's boot_id, from the same file
         self.door_wait = None            # a door to a page not published yet: waiting for it
         self.closed_reason = None        # why the menu last closed, for the report (None: a key)
+        self.crash = None                # GET /api/restart's restart: the box restarted itself
+        self.crash_email = ''
+        self.crash_shown = None          # the restart whose page opened by itself (once)
 
     def refresh(self, remote=False):
         self.schema = self.schema or self.api.call('GET', '/api/schema')
@@ -406,6 +409,44 @@ class Menu:
         if (self.remote or {}).get('scanning_s'):
             return                       # a search is running: show it
         self.remote = dict(self.remote or {}, **self.api.call('POST', '/api/remote/scan', {'replace': True}))
+
+    # ---- the box restarted itself (vpapi's Restarts)
+
+    def read_crash(self):
+        try:
+            v = self.api.call('GET', '/api/restart') or {}
+        except (OSError, ValueError) as e:
+            print(f'vposd: /api/restart: {e!r}', flush=True)
+            v = {}
+        self.crash, self.crash_email = v.get('restart'), v.get('email') or ''
+
+    def show_crash_first(self):
+        """On opening the menu: a restart nobody has seen here opens its page
+        first (once); Back goes on to the menu, which keeps a row for it."""
+        c = self.crash
+        if c and c.get('id') != self.crash_shown:
+            self.crash_shown = c['id']
+            self.stack = [('main', 0, 0)]
+            self.page, self.sel, self.top = 'crash', 0, 0
+
+    def crash_lines(self):
+        c = self.crash or {}
+        when = time.strftime(' on %d %b at %H:%M', time.localtime(c['time'])) if c.get('time') else ''
+        addr = f'http://{self.address}/#system' if getattr(self, 'address', '') else 'the box\'s web page, System'
+        return [f'The box restarted itself{when}:', f"{c.get('why', '')}.", '',
+                'Please send its support bundle to', self.crash_email, '',
+                f'In a browser open {addr}', 'and press Download support bundle.', '',
+                'OK: sent, hide this.   Back: the menu.']
+
+    def dismiss_crash(self):
+        if self.crash:
+            try:
+                v = self.api.call('POST', '/api/restart/dismiss', {'id': self.crash['id']}) or {}
+                self.crash = v.get('restart')
+            except (OSError, ValueError) as e:
+                print(f'vposd: dismiss: {e!r}', flush=True)
+                self.crash = None
+        self.back()
 
     def show_pair(self):
         """Pair remote is offered on the first page when the menu was opened by infrared
@@ -594,10 +635,11 @@ class Menu:
         prof = self.profile()
         proc = self.settings['processor']
         proc_by_key = {e['key']: e for e in self.schema['processor']}
-        if self.page in ('pair', 'dashboard'):
+        if self.page in ('pair', 'dashboard', 'crash'):
             return []                    # drawn, not rows
         if self.page == 'main':
-            rows = [('Profile', prof['name'], 'active', None)]
+            rows = [('Box restarted itself', 'send logs', 'crash', None)] if self.crash else []
+            rows.append(('Profile', prof['name'], 'active', None))
             pe = proc_by_key.get('processing')
             if pe:
                 rows.append((pe['label'], label_of(pe, proc.get('processing')), 'processor', pe))
@@ -702,6 +744,8 @@ class Menu:
             self.compare()
         elif kind == 'pair':
             self.start_pairing()
+        elif kind == 'crash':
+            self.enter('crash')
         elif kind == 'page':
             self.stack.append((self.page, self.sel, self.top))
             self.page, self.sel, self.top = data, 0, 0
@@ -1042,6 +1086,7 @@ class Painter:
                                    menu.title(), menu.page_message(), menu.page_lang(),
                                    menu.profile()['name'],
                                    menu.pair_lines() if menu.page == 'pair' else None,
+                                   menu.crash_lines() if menu.page == 'crash' else None,
                                    dashboard_model(status, menu.profile()['name'])
                                    if menu.page == 'dashboard' else None)))
         if sig == getattr(self, 'sig', None):
@@ -1105,6 +1150,21 @@ class Painter:
         for i, t in enumerate(lines):
             d.text((x + pad, y + title_h + i * line_h), t, font=f, fill=(255, 255, 255, 255))
 
+    def draw_crash(self, d, menu, u, px0, py1, px1):
+        """The box restarted itself: what happened and where to send the logs."""
+        lines = menu.crash_lines()
+        f, fs = self.font(int(30 * u)), self.font(int(22 * u))
+        line_h, pad, title_h = int(42 * u), int(22 * u), int(44 * u)
+        need = max(d.textlength(t, font=f) for t in lines) + 2 * pad
+        width = int(min(max(760 * u, need), px1 - px0 - 40 * u))
+        height = title_h + len(lines) * line_h + pad
+        x = int((px0 + px1 - width) / 2)
+        y = int(py1 - 40 * u - height)
+        d.rounded_rectangle([x, y, x + width, y + height], radius=int(14 * u), fill=(16, 18, 24, 225))
+        d.text((x + pad, y + int(10 * u)), 'SymphonyVP: the box restarted itself', font=fs, fill=(240, 170, 90, 255))
+        for i, t in enumerate(lines):
+            d.text((x + pad, y + title_h + i * line_h), t, font=f, fill=(255, 255, 255, 255))
+
     def draw_dashboard(self, d, model, title, u, px0, py1, px1):
         """The Dashboard: a wider panel at the bottom of the picture."""
         f, fs, ft = self.font(int(24 * u)), self.font(int(22 * u)), self.font(int(17 * u))
@@ -1165,6 +1225,9 @@ class Painter:
     def draw_menu(self, d, menu, u, px0, py1, px1):
         if menu.page == 'pair':
             self.draw_pairing(d, menu, u, px0, py1, px1)
+            return
+        if menu.page == 'crash':
+            self.draw_crash(d, menu, u, px0, py1, px1)
             return
         if menu.page == 'dashboard':
             self.draw_dashboard(d, dashboard_model(menu.status, menu.profile()['name']), menu.title(),
@@ -1467,6 +1530,8 @@ class Runner:
                 m.by_ir = self.keys.menu_by_ir if source else False
                 m.refresh(remote=True)          # the box not answering: the menu stays closed
                 m.load_pages()
+                m.read_crash()
+                m.show_crash_first()
                 m.open = True
                 print(f'vposd: menu rows {[r[0] for r in m.rows()]}', flush=True)
         elif m.settings is None and not m.open and code not in KEY_PLAYPAUSE:
@@ -1479,6 +1544,11 @@ class Runner:
         elif m.page == 'pair':
             if code in KEY_OK and not repeat:
                 m.start_pairing()
+            elif code in KEY_BACK and not repeat:
+                m.back()
+        elif m.page == 'crash':
+            if code in KEY_OK and not repeat:
+                m.dismiss_crash()
             elif code in KEY_BACK and not repeat:
                 m.back()
         elif code == KEY_UP:

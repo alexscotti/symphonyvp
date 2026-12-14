@@ -685,6 +685,25 @@ class MaintenanceTest(unittest.TestCase):
             self.assertNotEqual(st.data['store_id'], old, 'a new store')
             self.assertEqual(st.undo, [])
 
+    def test_support_bundle_has_the_restarts(self):
+        import io as _io, tarfile as _tar
+        with tempfile.TemporaryDirectory() as d:
+            sp = os.path.join(d, 'settings.json')
+            with open(sp, 'w') as f:
+                f.write('{}')
+            crash = os.path.join(d, 'crash')
+            os.makedirs(os.path.join(crash, '0001-kernel_panic'))
+            with open(os.path.join(crash, '0001-kernel_panic', 'dmesg-ramoops-0'), 'w') as f:
+                f.write('Kernel panic - not syncing\n')
+            with open(os.path.join(crash, 'boots.log'), 'w') as f:
+                f.write('abc kernel_panic\n')
+            data = vpapi.support_bundle(vpapi.Live(d, 'test'), sp, d, vpapi.Restarts(crash))
+            t = _tar.open(fileobj=_io.BytesIO(data))
+            names = t.getnames()
+            for n in ('journal_previous_boot.txt', 'boots.txt', 'crash/0001-kernel_panic/dmesg-ramoops-0'):
+                self.assertIn('symphonyvp-support/' + n, names)
+            self.assertIn(b'abc kernel_panic', t.extractfile('symphonyvp-support/boots.txt').read())
+
     def test_support_bundle(self):
         import io as _io, tarfile as _tar
         with tempfile.TemporaryDirectory() as d:
@@ -696,6 +715,93 @@ class MaintenanceTest(unittest.TestCase):
             names = _tar.open(fileobj=_io.BytesIO(data)).getnames()
             for n in ('status.json', 'logs.txt', 'versions.txt', 'settings.json'):
                 self.assertIn('symphonyvp-support/' + n, names)
+
+
+class RestartsTest(unittest.TestCase):
+    """The box restarting by itself: vplogs' records, shown until dismissed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.r = vpapi.Restarts(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def save(self, rid, crashed_at='1765682502', panic=False):
+        d = os.path.join(self.tmp.name, rid)
+        os.makedirs(d)
+        with open(os.path.join(d, 'README'), 'w') as f:
+            f.write(f'reason: {rid.split("-", 1)[1]}\ncrashed at: {crashed_at}\n'
+                    f'found by boot: {"b" * 32}\nprevious boot: {"a" * 32}\n')
+        if panic:
+            with open(os.path.join(d, 'dmesg-ramoops-0'), 'w') as f:
+                f.write('panic\n')
+
+    def test_none_saved(self):
+        self.assertEqual(vpapi.Restarts(os.path.join(self.tmp.name, 'missing')).view(),
+                         {'restart': None, 'saved': 0, 'email': vpapi.SUPPORT_EMAIL})
+
+    def test_newest_shown_until_dismissed(self):
+        self.save('0001-kernel_panic', panic=True)
+        self.save('0002-watchdog_reboot')
+        c = self.r.current()
+        self.assertEqual((c['id'], c['reason'], c['time'], c['panic_log']),
+                         ('0002-watchdog_reboot', 'watchdog_reboot', 1765682502, False))
+        self.assertEqual(c['message'], 'The box restarted itself: it stopped responding, and the watchdog restarted it.')
+        self.assertIsNone(self.r.dismiss('0002-watchdog_reboot')['restart'])
+        self.assertIsNone(vpapi.Restarts(self.tmp.name).current(), 'dismissed stays dismissed')
+        self.save('0003-kernel_panic', crashed_at='', panic=True)
+        c = self.r.current()
+        self.assertEqual((c['id'], c['time'], c['panic_log']), ('0003-kernel_panic', None, True), 'a new one shows')
+        self.assertEqual(c['why'], 'its system stopped with an error (a kernel panic)')
+
+    def test_other_reason_and_bad_ids(self):
+        self.save('0001-unknown')
+        self.assertEqual(self.r.current()['why'], 'it restarted unexpectedly (unknown)')
+        os.makedirs(os.path.join(self.tmp.name, 'stray'))
+        self.assertEqual([x['id'] for x in self.r.records()], ['0001-unknown'])
+        for bad in (None, '../x', '1-a', 5):
+            with self.assertRaises(ValueError):
+                self.r.dismiss(bad)
+
+    def test_api(self):
+        import socket
+        import subprocess
+        self.save('0001-watchdog_reboot')
+        with socket.socket() as sk:
+            sk.bind(('127.0.0.1', 0))
+            port = sk.getsockname()[1]
+        proc = subprocess.Popen(
+            [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'vpapi', 'vpapi.py'),
+             '--port', str(port), '--settings', os.path.join(self.tmp.name, 'st', 'settings.json'),
+             '--run-dir', os.path.join(self.tmp.name, 'run'), '--no-edid', '--crash-dir', self.tmp.name],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        base = f'http://127.0.0.1:{port}'
+
+        def call(method, path, body=None):
+            req = urllib.request.Request(base + path, method=method,
+                                         data=None if body is None else json.dumps(body).encode(),
+                                         headers={'Content-Type': 'application/json'})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return json.load(r)
+        try:
+            v = None
+            for _ in range(50):
+                try:
+                    v = call('GET', '/api/restart')
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            self.assertEqual(v['restart']['id'], '0001-watchdog_reboot')
+            self.assertEqual(call('GET', '/api/status')['restart']['reason'], 'watchdog_reboot')
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                call('POST', '/api/restart/dismiss', {'id': '../etc'})
+            self.assertEqual(e.exception.code, 400)
+            self.assertIsNone(call('POST', '/api/restart/dismiss', {'id': '0001-watchdog_reboot'})['restart'])
+            self.assertIsNone(call('GET', '/api/status')['restart'])
+        finally:
+            proc.terminate()
+            proc.wait()
 
 
 if __name__ == '__main__':

@@ -118,6 +118,13 @@ stall (21 s), a task blocked in the kernel (`hung_task_timeout_secs` 60, so
 - `/storage/.vp-crash/boots.log`: each boot's id and `vp_reboot_mode`
   (`normal`, `kernel_panic`, `watchdog_reboot`, `cold_boot`).
 
+vpapi shows the newest saved restart until someone dismisses it: a notice on
+every page of the web page, a page and a row in the on-screen menu, and
+`restart` in `/api/status` (`GET /api/restart`, `POST /api/restart/dismiss`).
+Both ask for the support bundle, which carries the saved restarts and the
+journal of the boot each one ended, to be emailed to `SUPPORT_EMAIL`
+(src/vpapi/vpapi.py). A power-on (`cold_boot`) is not saved.
+
 Measured 2026-12-14: a process holding `/dev/watchdog0` without pinging reset
 the box 161 s later (`watchdog_reboot`, own slot); `echo c >
 /proc/sysrq-trigger` left `0001-kernel_panic/dmesg-ramoops-0` with the panic

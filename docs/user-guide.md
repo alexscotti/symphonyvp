@@ -329,6 +329,9 @@ typing stays on the web page: profile names, EDID upload and editing,
 software updates, settings backup, the recorder, on-screen message areas,
 logs and factory reset.
 
+After the box has restarted itself, the menu opens on a page that says so
+and where to send its logs (see [If the box restarted itself](#if-the-box-restarted-itself)).
+
 The remote works by infrared, with no setup, when pointed at the Cube: Menu,
 the direction keys, OK, Back and Play/Pause.
 Pair it once to use it over Bluetooth from anywhere in the room: while no
@@ -422,11 +425,29 @@ trial, starting from power-on always starts the previous version.
 
 ## Maintenance
 
-**System > Maintenance**: download the logs or a support bundle (attach it to
-a bug report), restart the box, or reset every setting to its default
+**System > Maintenance**: download the logs or a support bundle (email it to
+alexscotti@gmail.com with a bug report), restart the box, or reset every setting to its default
 (Factory reset: profiles, processor settings, picture position, the
 uploaded EDID and the on-screen message areas; the network settings and
 the remote's pairing are kept).
+
+## If the box restarted itself
+
+The box restarts by itself when it stops responding (a hardware watchdog
+restarts it within about two and a half minutes) or when its system stops
+with an error. It keeps the logs of what happened, and says so:
+
+- the web page shows **The box restarted itself** at the top of every page,
+  with when and why;
+- the on-screen menu opens on a page that says the same the next time you
+  press Menu, and keeps a **Box restarted itself** row until it is dealt with.
+
+Please press **Download support bundle** (on the notice, or System >
+Maintenance) and email the file to alexscotti@gmail.com, with what was
+playing and what you saw. Then press **Sent: hide this** on the web page,
+or OK on the menu's page. The bundle carries the logs of the last
+restarts the box made by itself, so it is still worth sending after the
+notice is hidden or the box has been switched off and on.
 
 ## For developers
 

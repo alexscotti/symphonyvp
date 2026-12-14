@@ -1,6 +1,12 @@
 [Unit]
 Description=SymphonyVP settings, API and web UI (vpapi, port 80)
-After=network.target
+# After the HDCP keys: vpapi loads the input EDID at start when it differs
+# from the one last loaded (an update, a changed setting), which makes the
+# receiver re-announce the input to the source. Done while tee_hdcp loads
+# the keys, tee_hdcp held a CPU in the secure firmware until the kernel
+# panicked (RCU stall): every boot of 2026-12-14 at Staten that loaded a
+# new EDID before the keys, and none of the others; reproduced on demand.
+After=network.target symphonyvp-hdcp.service
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 /storage/.vp/vpapi/vpapi.py --port 80 --settings /storage/symphonyvp/settings.json --run-dir /run/symphonyvp

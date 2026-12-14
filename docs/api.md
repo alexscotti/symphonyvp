@@ -223,7 +223,8 @@ INPUT, the input EDID, `edid_mode`:
   the same block with the low-latency interface only; `edid` adds nothing,
   so the EDID is presented exactly as it is (Dolby Vision only if it has
   its own block). An EDID whose CTA-861 extensions have no room (an AVR's,
-  often) has room made for it with what the box cannot use: audio formats
+  often) has room made for it with what is not lost or the box cannot use: a
+  detailed timing the video block already names as a VIC, then audio formats
   its audio path does not carry (One Bit Audio / DSD, DST), then pixel
   repetition SD modes at the end of the video block (never a mode another
   block refers to). Only when that is not enough does it get an extension

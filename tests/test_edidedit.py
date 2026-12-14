@@ -140,6 +140,35 @@ class EditorTest(unittest.TestCase):
         self.assertTrue(set(vid(before)) - set(vid(dbs)) <= X.VIC_PIXEL_REPEAT, 'only pixel repetition modes go')
         self.assertGreaterEqual(len(vid(dbs)), kept, "every one of the display's own modes kept")
 
+    def test_room_from_a_detailed_timing_the_video_block_names(self):
+        # an AVR's extension full with detailed timings that repeat VICs: one goes, nothing is lost
+        blk = SAMSUNG[128:256]
+        dbs, _ = E.cta_blocks(blk)
+        video = [d for d in dbs if d[0] >> 5 == 2][0]
+        dbs = [E.mk_db(2, list(video[1:]) + [v for v in (4, 5) if v not in video[1:]])] + \
+              [d for d in dbs if d[0] >> 5 != 2]
+        t720 = bytes.fromhex('011d007251d01e206e285500c48e2100001e')       # 1280x720p60
+        t1080i = bytes.fromhex('011d8018711c1620582c2500c48e2100009e')     # 1920x1080i60
+        room = 123 - sum(len(d) for d in dbs) - 36
+        while room >= 4:
+            n = min(31, room - 1)
+            dbs.append(E.mk_db(3, [0x00, 0x00, 0x00] + [0] * (n - 3)))
+            room -= n + 1
+        b = bytearray(SAMSUNG[:128]); b[126] = 1; E.fix_checksum(b)
+        ext = E.cta_build((blk[0], blk[1], (blk[3] & 0xF0) | 4), dbs, [bytearray(t720), bytearray(t1080i)])
+        raw = bytes(b) + bytes(ext)
+        self.assertEqual(len(X.parse(X.to_json(raw))['extensions'][0]['dtds']), 2, 'fixture: two DTDs')
+        got = X.add_dv(raw, 1000)
+        self.assertEqual(len(got), 256)
+        e = X.parse(X.to_json(got))['extensions'][0]
+        self.assertEqual(len(e['dtds']), 1, 'one detailed timing gone')
+        self.assertEqual([db.get('kind') for db in e['data_blocks'] if db.get('kind') == 'dolby_vision'], ['dolby_vision'])
+        before = X.parse(X.to_json(raw))['extensions'][0]['data_blocks']
+        self.assertEqual([db for db in e['data_blocks'] if db.get('kind') != 'dolby_vision'], before[:len(e['data_blocks']) - 1],
+                         'every other block as it was')
+        total = sum(1 for d in X.parse(X.to_json(got))['edid']['descriptors'] if d.get('type') == 'detailed_timing') + 1
+        self.assertLessEqual(e['flags']['native_dtd_count'], total, 'no more native DTDs than DTDs')
+
     def test_referenced_modes_are_not_dropped(self):
         # a 4:2:0 map naming the last mode: the modes stay, and the block goes in an extension of its own
         raw, _ = self.full_avr_like(map420=[0, 0, 0, 1 << 3])    # index 27, the last mode: byte 3, bit 3

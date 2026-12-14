@@ -438,6 +438,39 @@ def _svd_refs(obj):
     return top
 
 
+def _dtd_vic(d):
+    """The CTA-861 VIC a detailed timing is, by its picture and rate (None: none)."""
+    try:
+        htot, vtot = d['hactive'] + d['hblank'], d['vactive'] + d['vblank']
+        hz = d['pixel_clock_khz'] * 1000.0 / (htot * (vtot + (0.5 if d['interlaced'] else 0)))
+        h = d['vactive'] * (2 if d['interlaced'] else 1)
+    except (KeyError, TypeError, ZeroDivisionError):
+        return None
+    for vic, (w, vh, vhz, il) in edidlib._V.items():
+        if (w, vh, il) == (d['hactive'], h, bool(d['interlaced'])) \
+                and min(abs(hz - vhz), abs(hz - vhz * 1000 / 1001)) < vhz * 0.002:
+            return vic
+    return None
+
+
+def _drop_dtd_named_by_svd(obj):
+    """One detailed timing in a CTA extension that the video block already
+    names as a VIC: nothing is lost (the last such first)."""
+    svds = {v.get('vic') for ext in cta_exts(obj) for db in ext['data_blocks']
+            if db.get('block') == 'video' for v in db['svds']}
+    for ext in reversed(cta_exts(obj)):
+        dtds = ext.get('dtds') or []
+        for i in range(len(dtds) - 1, -1, -1):
+            if dtds[i].get('type') == 'detailed_timing' and _dtd_vic(dtds[i]) in svds:
+                del dtds[i]
+                total = sum(1 for d in obj['edid'].get('descriptors', []) if d.get('type') == 'detailed_timing') \
+                    + sum(1 for e in cta_exts(obj) for d in e.get('dtds') or [] if d.get('type') == 'detailed_timing')
+                for e in cta_exts(obj):         # byte 3 the same in every extension: no more natives than DTDs
+                    e['flags']['native_dtd_count'] = min(e['flags'].get('native_dtd_count', 0), total)
+                return True
+    return False
+
+
 def _drop_sads_not_carried(obj):
     for ext in cta_exts(obj):
         for db in ext['data_blocks']:
@@ -475,7 +508,8 @@ def fit_block(obj, block):
     extension of its own (a repeater that keeps 256 bytes, an HDFury for
     one, drops that). Answers the normalized object."""
     snapshot = json.loads(json.dumps(obj))
-    for make_room in (None, _drop_sads_not_carried, _drop_trailing_pixel_repeat):
+    for make_room in (None, _drop_dtd_named_by_svd, _drop_dtd_named_by_svd,
+                      _drop_sads_not_carried, _drop_trailing_pixel_repeat):
         if make_room and not make_room(obj):
             continue
         try:

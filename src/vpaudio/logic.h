@@ -96,7 +96,7 @@ struct va_route {
 /* The input's channels from the receiver's count (0: none said) and whether
  * its audio packets are high bit rate ones. High bit rate audio (TrueHD,
  * DTS-HD MA) is always carried as eight channels, and a source may leave the
- * count at 0 ("refer to the stream"): seen at Staten 2026-12-13, a TrueHD film
+ * count at 0 ("refer to the stream"): seen 2026-12-13, a TrueHD film
  * the receiver reported with 0 channels after the input was opened again, and
  * the box stayed silent until playback was restarted. */
 static inline int va_input_channels(int count, int hbr)

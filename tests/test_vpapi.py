@@ -722,7 +722,7 @@ def test_input_depth_of_422_is_the_links_12_bits(monkeypatch):
 
 def test_an_sdr_input_has_no_hdr_metadata(monkeypatch):
     """tonemap.ko keeps the last HDR film's MaxCLL and mastering figures after
-    the input goes SDR (Staten 2026-12-13: the GUI after 300 read 1000 nits):
+    the input goes SDR (seen 2026-12-13: an SDR menu after an HDR10 film read 1000 nits):
     an SDR input reports none, a PQ or HLG input what tonemap.ko has."""
     info = ('Color Space: 2-YUV444\nHactive: 3840\nVactive: 2160\nColor Depth: 10\n'
             'Frame Rate: 2397\nHDR EOTF: %s\nDolby Vision: 0\n')

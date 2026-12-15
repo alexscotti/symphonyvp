@@ -628,6 +628,7 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 
 	sat_apply(sat);
 	cg_apply();
+	lut3d_shown(shown);
 	WRITE_ONCE(pixels, total);
 	WRITE_ONCE(peak_bin, top);
 	WRITE_ONCE(source, src);

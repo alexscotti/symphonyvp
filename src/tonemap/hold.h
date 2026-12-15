@@ -56,6 +56,7 @@ struct vp_tm_lut3d;
 /* lut3d.c: the output's 3D LUT. */
 int lut3d_set(const struct vp_tm_lut3d *l);
 void lut3d_tick(bool tone_mapping);
+void lut3d_shown(u32 seq);
 void lut3d_exit(void);
 
 #endif

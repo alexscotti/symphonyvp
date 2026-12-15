@@ -204,6 +204,48 @@ class EditorTest(unittest.TestCase):
             return
         self.assertEqual(len(got), 256, 'still two blocks')
 
+    def _avr_bits(self, lat=(65, 65, 65, 65), lum=(0, 0, 0)):
+        # the Samsung EDID with what an AVR's often has besides: HDMI latencies and an HDR static block
+        obj = X.parse(X.to_json(SAMSUNG))
+        h = X._hdmi_vsdb(obj)
+        h.update(latency_present=True, i_latency_present=True, video_latency=lat[0], audio_latency=lat[1],
+                 interlaced_video_latency=lat[2], interlaced_audio_latency=lat[3])
+        obj['extensions'][0]['data_blocks'].append(
+            {'block': 'hdr_static_metadata', 'extended_tag': 6, 'name': 'hdr_static_metadata', 'eotf': 7, 'sm': 1,
+             'max_luminance': lum[0], 'max_frame_avg_luminance': lum[1], 'min_luminance': lum[2]})
+        obj['extensions'][0]['padding'] = ''
+        return obj
+
+    def test_room_from_bytes_that_say_nothing(self):
+        obj = self._avr_bits()
+        before = X.encode(obj)[128 + 2]                       # where the data blocks end
+        self.assertTrue(X._trim_hdr_static_zeros(obj))
+        self.assertTrue(X._drop_interlaced_latency_as_progressive(obj))
+        self.assertTrue(X._drop_latency_that_cancels(obj))
+        obj['extensions'][0]['padding'] = ''
+        new, back = X.normalize(obj)
+        h = X._hdmi_vsdb(back)
+        self.assertEqual((h['latency_present'], h['i_latency_present']), (False, False))
+        hdr = [db for db in back['extensions'][0]['data_blocks'] if db.get('block') == 'hdr_static_metadata'][0]
+        self.assertEqual((hdr['eotf'], hdr['sm']), (7, 1), 'the EOTFs kept')
+        self.assertNotIn('max_luminance', hdr)
+        self.assertEqual(sum(new[:128]) % 256, 0)
+        self.assertEqual(before - new[128 + 2], 7, 'seven bytes of room')
+        self.assertEqual(E.summary(new)['hdr'], E.summary(X.encode(self._avr_bits()))['hdr'])
+
+    def test_bytes_that_say_something_stay(self):
+        obj = self._avr_bits(lat=(65, 30, 80, 30), lum=(100, 0, 0))
+        self.assertFalse(X._drop_interlaced_latency_as_progressive(obj), 'interlaced latencies of their own')
+        self.assertFalse(X._drop_latency_that_cancels(obj), 'interlaced ones still there')
+        obj = self._avr_bits(lat=(65, 30, 65, 30))
+        self.assertTrue(X._drop_interlaced_latency_as_progressive(obj))
+        self.assertFalse(X._drop_latency_that_cancels(obj), 'video and audio latency differ: lip sync needs them')
+        obj = self._avr_bits(lum=(100, 0, 0))
+        self.assertTrue(X._trim_hdr_static_zeros(obj))
+        hdr = [db for db in obj['extensions'][0]['data_blocks'] if db.get('block') == 'hdr_static_metadata'][0]
+        self.assertEqual(hdr.get('max_luminance'), 100, 'a peak that is given stays')
+        self.assertNotIn('max_frame_avg_luminance', hdr)
+
     def test_errors(self):
         with self.assertRaises(X.EditError):
             X.handle({'json': '{nope', 'op': 'validate'})

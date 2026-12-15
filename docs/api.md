@@ -224,7 +224,11 @@ INPUT, the input EDID, `edid_mode`:
   so the EDID is presented exactly as it is (Dolby Vision only if it has
   its own block). An EDID whose CTA-861 extensions have no room (an AVR's,
   often) has room made for it with what is not lost or the box cannot use: a
-  detailed timing the video block already names as a VIC, then audio formats
+  detailed timing the video block already names as a VIC, zero (not
+  indicated) luminance bytes at the end of the HDR static metadata block,
+  HDMI interlaced latencies equal to the progressive ones, and HDMI
+  latencies whose video and audio values are the same (a source corrects
+  lip sync by their difference, which is none); then audio formats
   its audio path does not carry (One Bit Audio / DSD, DST), then pixel
   repetition SD modes at the end of the video block (never a mode another
   block refers to). When that is not enough the block is not added and

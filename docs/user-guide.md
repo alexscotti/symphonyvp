@@ -183,9 +183,10 @@ one are mapped with Curve, as HDR10 is. As Curve uses Curve for everything.
 Look-ahead works as for HDR10. The status shows `PQ (HDR10+)`.
 As the EDID has it leaves the EDID alone. A film with both Dolby Vision and
 HDR10+ arrives as whichever the player prefers. The EDID stays within its
-first two blocks, which is all an HDFury passes on: when your display's EDID
-has no room left after Dolby Vision (an AV receiver's often has none),
-HDR10+ is not offered, and the EDID page says so.
+first two blocks, which is all an HDFury passes on. When your display's EDID
+is full (an AV receiver's often is), SymphonyVP makes the room itself, from
+bytes that tell the player nothing and things the box cannot use; only if
+that is not enough is HDR10+ left out, and the EDID page says so.
 
 **Edit EDID** opens an editor. Load the display's EDID, the one the input
 presents, the built-in or custom one, or an EDID file; switch HDR10, HLG,

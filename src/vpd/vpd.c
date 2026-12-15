@@ -542,10 +542,15 @@ static double trim_room = 1;
  * (light_out_scale): what the picture without a trim is held to. */
 static double trim_base_scale = 1;
 
+/* ... and for the curve's own lift toward the display's black
+ * (curve_room_set()). */
+static double curve_room = 1;
+
 /* The most the settings can lift a shadow above its input (output_scale). */
 static double lift_of(const struct opts *o)
 {
-	return pow(2, fmax(0, o->brightness_ev) + o->dark_boost * DARK_BOOST_MAX_EV + o->shadow_lift) * trim_room;
+	return pow(2, fmax(0, o->brightness_ev) + o->dark_boost * DARK_BOOST_MAX_EV + o->shadow_lift) *
+	       curve_room * trim_room;
 }
 
 /* The peak never reads below this (PQ): libplacebo's histogram starts at PQ
@@ -981,6 +986,38 @@ static void curve_params(const struct opts *o, const struct pl_tone_map_function
  * it (measured from display black; the curve stays increasing: at one stop
  * its slope there is never below a third of what it was). */
 #define SHADOW_FULL 1.0
+/* A display's black above zero lifts the curve's shadows: the curve maps
+ * into the display's range from its black up, and with black at 0.005 nits
+ * bt2390 gives 1.5 times the input at 0.1 nits and 2.4 times at 0.014, for
+ * any source peak, average and display peak (with black 0: none). The gains
+ * never reached that (output_scale took the settings' own lifts alone;
+ * measured on the Cube 2026-12-15: with room the picture came out 1.5 of
+ * 255 code values brighter below code 16). The room for it: the curve
+ * without the settings' lifts over its input, at most, from ten times the
+ * display's black up (at least 0.01 nits; below, the lift grows without
+ * end and stays cut at what the gains reach), at most CURVE_ROOM_MAX. It
+ * is the settings' alone, so it changes only when they do. */
+#define CURVE_ROOM_MAX 2.0
+static double curve_sample(const struct opts *o, const struct pl_tone_map_params *p, double nits);
+static void curve_room_set(const struct opts *o)
+{
+	const struct pl_tone_map_function *fn = pl_find_tone_map_function(o->curve);
+	struct pl_tone_map_params p;
+	struct opts ob = *o;
+	double room = 1, from = fmax(10 * fmax(o->display_black, 0), 0.01);
+
+	curve_room = 1;
+	if (!fn || o->display_black <= 0)
+		return;
+	ob.brightness_ev = 0; ob.boost_ev = 0; ob.dark_boost = 0; ob.shadow_lift = 0;
+	ob.trim_s = 1; ob.trim_o = 0; ob.trim_p = 1;
+	curve_params(&ob, fn, 1000, nits_to_pq(10), &p);
+	for (int i = 1; i < VP_TM_POINTS; i++)
+		if (x_nits[i] >= from && x_nits[i] <= o->display_peak / 4)
+			room = fmax(room, curve_sample(&ob, &p, x_nits[i]) / x_nits[i]);
+	curve_room = fmin(CURVE_ROOM_MAX, room);
+}
+
 /* The trim alone, on an output of `y` nits (curve_sample). */
 static double trimmed(const struct opts *o, const double t[4], double y)
 {
@@ -1420,6 +1457,7 @@ static int replay(const char *path, const struct opts *o)
 		return 1;
 	}
 	const struct pl_tone_map_function *fn = pl_find_tone_map_function(o->curve);
+	curve_room_set(o);
 	double out_scale = output_scale(o->display_peak, lift_of(o));
 	struct engine e = { .s_peak = -1 };
 	static char line[1 << 16];
@@ -1536,6 +1574,7 @@ static double light_out_scale(const struct opts *o)
 {
 	double peak = o->display_peak * (light.on ? light.floor : 1);
 
+	curve_room_set(o);
 	trim_base_scale = output_scale(peak, lift_of(o) / trim_room);
 	return output_scale(peak, lift_of(o));
 }

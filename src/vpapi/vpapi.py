@@ -170,8 +170,9 @@ PROFILE_SCHEMA = [
              "them to the curve's output, whole for a display at the trim's own peak and less for a "
              'brighter one. The trims\' saturation gain is applied too: a little more or less colour, '
              'less of it the brighter the display. They were made for Dolby\'s own mapping, not this '
-             'one, so judge the result by eye. The trims\' chroma weight is not applied. Off: the '
-             'curve alone.'},
+             'one, so judge the result by eye. The trims\' chroma weight is applied as well: '
+             'saturated colours a little brighter or darker, greys as they are, again less of it the '
+             'brighter the display. Off: the curve alone.'},
     {'key': 'lookahead_cut', 'group': 'DYNAMICS', 'label': 'Look-ahead Scene Break', 'type': 'number',
      'min': 0.2, 'max': 1, 'step': 0.1, 'default': 1.0, 'when': {'mode': 'dynamic'},
      'help': 'With Look-ahead: how strong a change of brightness must be for the frames after it to '

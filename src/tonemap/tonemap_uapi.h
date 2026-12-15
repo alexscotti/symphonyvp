@@ -27,7 +27,11 @@
  * (y * 17 + cb) * 17 + cr, the three output codes Y' Cb Cr. It covers the
  * whole output, graphics included, so the module keeps it on only while
  * frames are being tone mapped, and off for SDR passed through. vpd fills it
- * to map BT.2020 into a smaller gamut.
+ * to map BT.2020 into a smaller gamut, and with a standard Dolby Vision
+ * picture's chroma weight, which changes from shot to shot: a table with
+ * VP_TM_LUT3D_SEQ is loaded when the captured frame `seq` is shown (a few
+ * may wait; one without is loaded at once, and drops those waiting). A load
+ * has the table off for one refresh.
  *
  * The curve format (measured on the T7, see the plan's Q-B4):
  *   point i sits at linear light x_i, 10000 nits = 2^32 (the kernel's
@@ -102,10 +106,12 @@ struct vp_tm_frame {
 #define VP_TM_LUT3D_SIDE 17
 #define VP_TM_LUT3D_POINTS (VP_TM_LUT3D_SIDE * VP_TM_LUT3D_SIDE * VP_TM_LUT3D_SIDE)
 #define VP_TM_LUT3D_ON 1
+#define VP_TM_LUT3D_SEQ 2
 
 struct vp_tm_lut3d {
 	__u32 version;          /* VP_TM_VERSION */
-	__u32 flags;            /* VP_TM_LUT3D_ON: use the table; 0: no table (data ignored) */
+	__u32 flags;            /* VP_TM_LUT3D_ON: use the table (without: no table, data ignored); VP_TM_LUT3D_SEQ */
+	__u32 seq;              /* with VP_TM_LUT3D_SEQ: the captured frame it is for */
 	__u16 data[VP_TM_LUT3D_POINTS * 3];
 };
 

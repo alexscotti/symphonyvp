@@ -312,6 +312,7 @@ struct opts {
 	double dv_trim;		/* ... 1: its trims (level 2) are applied to the curve; 0 (default): not */
 	double trim_s, trim_o, trim_p;	/* the frame's trim, set per frame (not settings): slope, offset, power; 1 0 1: none */
 	double trim_sat;	/* ... and its saturation (1: none) */
+	double trim_cw;		/* a chroma weight by hand, for --dump-lut3d (a of lut3d_cw; 0: none) */
 	double index_luma;	/* 1: the gain is indexed by luminance (tonemap.ko index_mode 1), statistics from it */
 	double peak_mix;	/* with index_luma: the curve's peak, from the luminance peak (0) to max(R,G,B)'s (1) */
 	double lldv_target;	/* the input is LLDV, mapped by the player to this peak (nits; 0: not LLDV) */
@@ -394,6 +395,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "peak_limit", &o->peak_limit, 0, 2 },
 		{ "dv_peak", &o->dv_peak, 0, 1 },
 		{ "dv_trim", &o->dv_trim, 0, 1 },
+		{ "trim_cw", &o->trim_cw, -1, 1 },	/* CW_MAX */
 		{ "trim_s", &o->trim_s, 0.25, 2 },	/* a trim by hand, for --dump-curve (the engine sets its own per frame) */
 		{ "trim_o", &o->trim_o, -0.5, 0.5 },
 		{ "trim_p", &o->trim_p, 0.25, 2 },
@@ -721,7 +723,7 @@ struct step {
 	double omax;		/* the curve's output at the frame's peak, share of white */
 	double olev;		/* the same at light_percentile (-1: not asked) */
 	int cut;
-	double trim[4];		/* the frame's trim for this display: slope, offset, power, saturation (1 0 1 1: none) */
+	double trim[5];		/* the frame's trim for this display: slope, offset, power, saturation, chroma weight (1 0 1 1 0: none) */
 };
 
 static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
@@ -751,8 +753,20 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
  * is (v - 2048) / 4096 times a weight that falls as the display gets brighter
  * and rises with the trim's target (sat_weight). tonemap.ko applies it to P
  * and T (the curve record's sat).
- * Chroma weight is carried but not applied: it changes saturation by
- * brightness and by saturation itself, which nothing in the path does yet. */
+ * Chroma weight (t[4], 0: none) is the same trim's, with the same weight. What
+ * Dolby's display management does with it was measured on a chart of 196
+ * colours played through a player's own processing for a 93-nit display
+ * (2026-12-15, mach/vp/tvled/cwchart in the Symphony repository): a colour's
+ * intensity, I of the output's I P T, is multiplied by 1 + a C, C its chroma
+ * (P and T's length); P and T stay, greys stay. a was 0.145 for a value of
+ * 2048 + 400 at a weight of 0.484, the same below 2048 with the sign turned:
+ * CW_PER_CHROMA times (v - 2048) / 4096 times the weight. It differs by hue
+ * around that (0.11 blue to 0.20 cyan), which is not followed. The module's
+ * gain cannot do it (one gain for a brightness, whatever the colour): the
+ * output's 3D LUT does (lut3d_cw). */
+#define CW_PER_CHROMA 3.07
+#define CW_STEP 256.0		/* a in steps of 1/256: a table is made when it changes */
+#define CW_MAX 1.0
 
 /* The weight of a trim's saturation gain: `a` by the display's peak (12-bit
  * PQ, from 2055 in steps of 130) times `r` by the trim's target, at most 1;
@@ -790,12 +804,12 @@ static double sat_weight(double display_pq, double target_pq, double src_max_pq)
 	return w[0] + m * (w[1] - w[0]);
 }
 
-static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double t[4])
+static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double t[5])
 {
 	double d = nits_to_pq(o->display_peak), best_lo = -1, best_hi = 2;
 	int lo = -1, hi = -1, top = -1;
 
-	t[0] = 1; t[1] = 0; t[2] = 1; t[3] = 1;
+	t[0] = 1; t[1] = 0; t[2] = 1; t[3] = 1; t[4] = 0;
 	if (o->dv_trim <= 0 || !f->dv_trims || f->dv_trims > VP_TM_TRIMS)
 		return;
 	for (unsigned i = 0; i < f->dv_trims; i++) {
@@ -835,6 +849,12 @@ static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double
 
 		t[3] = 1 + (f->dv_trim[top][5] - 2048) / 4096.0 * sat_weight(d, f->dv_trim[top][0] / 4095.0, sm);
 		t[3] = fmin(VP_TM_SAT_MAX, fmax(VP_TM_SAT_MIN, t[3] * VP_TM_SAT_ONE)) / VP_TM_SAT_ONE;
+	}
+	if (top >= 0 && f->dv_trim[top][4] <= 4095) {
+		double sm = f->dv_src_max <= 4095 ? f->dv_src_max / 4095.0 : 0;
+
+		t[4] = CW_PER_CHROMA * (f->dv_trim[top][4] - 2048) / 4096.0 * sat_weight(d, f->dv_trim[top][0] / 4095.0, sm);
+		t[4] = fmin(CW_MAX, fmax(-CW_MAX, round(t[4] * CW_STEP) / CW_STEP));
 	}
 }
 
@@ -1053,7 +1073,7 @@ static double trim_need(const struct opts *o, const double t[4])
  * frame has needed it for TRIM_ROOM_HOLD frames. 1: the room changed, the
  * output curve and the gains are to be made for the new scale. */
 #define TRIM_ROOM_HOLD 240
-static double trim_last[4] = { 1, 0, 1, 1 };
+static double trim_last[5] = { 1, 0, 1, 1, 0 };
 static int trim_room_frame(const struct opts *o, const struct vp_tm_frame *f)
 {
 	static unsigned idle;
@@ -1367,6 +1387,8 @@ static void frame_json_fields(FILE *j, uint32_t frame, double t, const struct st
 		fprintf(j, ",\"olev\":%.4f", r->olev);
 	if (r->trim[3] != 1 && r->trim[3] > 0)
 		fprintf(j, ",\"sat\":%.4f", r->trim[3]);
+	if (r->trim[4] != 0)
+		fprintf(j, ",\"cw\":%.4f", r->trim[4]);
 	if (f) {
 		fprintf(j, ",\"k\":%u,\"s\":%u,\"h\":[", f->kind, f->seq);
 		for (int i = 0; i < VP_TM_BINS; i++)
@@ -1441,6 +1463,8 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 			printf(",\"olev\":%.4f", lv);
 		if (c.sat != VP_TM_SAT_ONE)
 			printf(",\"sat\":%.4f", c.sat / (double)VP_TM_SAT_ONE);
+		if (x.st.trim[4] != 0)
+			printf(",\"cw\":%.4f", x.st.trim[4]);
 		frame_bins(stdout, &ob, fn, pk, avg, &x.f);
 		printf("}\n");
 		(*frames)++;
@@ -1943,14 +1967,109 @@ static int build_lut3d(const struct opts *o, struct vp_tm_lut3d *l)
 	return 1;
 }
 
+/* ---- a shot's chroma weight in the 3D LUT ---------------------------------------
+ *
+ * The output's colour (the signal's BT.2020 Y'CbCr) to the one the trim's
+ * chroma weight asks for (see frame_trim): to light by the display's gamma,
+ * to I P T by the matrices the module's Dolby Vision input uses the other way
+ * (the kernel patch's vp_ipt_gmut and vp_ipt_in), I times 1 + a C, and back.
+ * A point outside the R'G'B' cube continues the nearest colour of the cube,
+ * as in lut_map. */
+static const pl_matrix3x3 cw_lms2rgb = {{	/* L M S -> BT.2020 */
+	{ 6632 / 2048.0, -4762 / 2048.0, 178 / 2048.0 },
+	{ -1473 / 2048.0, 3846 / 2048.0, -325 / 2048.0 },
+	{ -6 / 2048.0, -146 / 2048.0, 2200 / 2048.0 },
+}};
+static const pl_matrix3x3 cw_ipt2lms = {{	/* I P T -> L' M' S' */
+	{ 1, 100 / 1024.0, 210 / 1024.0 },
+	{ 1, -117 / 1024.0, 136 / 1024.0 },
+	{ 1, 33 / 1024.0, -693 / 1024.0 },
+}};
+
+static void cw_map(const struct opts *o, const pl_matrix3x3 *rgb2lms, const pl_matrix3x3 *lms2ipt,
+		   double a, const double code[3], double out[3])
+{
+	double y = (code[0] - YC_Y0) / YC_YS, cb = (code[1] - YC_C0) / YC_CS, cr = (code[2] - YC_C0) / YC_CS;
+	double in[3], sig[3], over[3], lin[3], lms[3], ipt[3];
+
+	in[0] = y + 2 * (1 - KR_IN) * cr;
+	in[2] = y + 2 * (1 - KB_IN) * cb;
+	in[1] = (y - KR_IN * in[0] - KB_IN * in[2]) / (1 - KR_IN - KB_IN);
+	for (int c = 0; c < 3; c++) {
+		sig[c] = fmin(1, fmax(0, in[c]));
+		over[c] = in[c] - sig[c];
+		lin[c] = disp_light(o, sig[c]);
+	}
+	mat3(rgb2lms, lin, lms);
+	for (int c = 0; c < 3; c++)
+		lms[c] = nits_to_pq(fmax(lms[c], 0));
+	mat3(lms2ipt, lms, ipt);
+	ipt[0] *= fmax(0, 1 + a * hypot(ipt[1], ipt[2]));
+	mat3(&cw_ipt2lms, ipt, lms);
+	for (int c = 0; c < 3; c++)
+		lms[c] = pq_to_nits(fmin(1, fmax(0, lms[c])));
+	mat3(&cw_lms2rgb, lms, lin);
+	for (int c = 0; c < 3; c++)
+		sig[c] = disp_signal(o, lin[c]) + over[c];
+	double yo = KR_IN * sig[0] + (1 - KR_IN - KB_IN) * sig[1] + KB_IN * sig[2];
+	out[0] = YC_Y0 + YC_YS * yo;
+	out[1] = YC_C0 + YC_CS * (sig[2] - yo) / (2 * (1 - KB_IN));
+	out[2] = YC_C0 + YC_CS * (sig[0] - yo) / (2 * (1 - KR_IN));
+}
+
+/* `base` (the gamut's table, or none) with the chroma weight `a` before it:
+ * each point's colour is given its chroma weight and then looked up in
+ * `base`, as the 3D LUT itself would. */
+static void lut3d_cw(const struct opts *o, const struct vp_tm_lut3d *base, double a, struct vp_tm_lut3d *l)
+{
+	const int N = VP_TM_LUT3D_SIDE;
+	pl_matrix3x3 rgb2lms = cw_lms2rgb, lms2ipt = cw_ipt2lms;
+
+	if (a == 0) {
+		*l = *base;
+		return;
+	}
+	pl_matrix3x3_invert(&rgb2lms);
+	pl_matrix3x3_invert(&lms2ipt);
+	memset(l, 0, sizeof(*l));
+	l->version = VP_TM_VERSION;
+	l->flags = VP_TM_LUT3D_ON;
+	for (int iy = 0; iy < N; iy++)
+		for (int ib = 0; ib < N; ib++)
+			for (int ir = 0; ir < N; ir++) {
+				double code[3] = { fmin(4095, iy * 256.0), fmin(4095, ib * 256.0), fmin(4095, ir * 256.0) };
+				double out[3];
+				int at = (iy * N + ib) * N + ir;
+
+				cw_map(o, &rgb2lms, &lms2ipt, a, code, out);
+				if (base->flags & VP_TM_LUT3D_ON) {
+					int k[8];
+					double w[8], got[3] = { 0, 0, 0 };
+
+					for (int c = 0; c < 3; c++)
+						out[c] = fmin(4095, fmax(0, out[c]));
+					lut_cell(out, k, w);
+					for (int n = 0; n < 8; n++)
+						for (int c = 0; c < 3; c++)
+							got[c] += w[n] * base->data[k[n] * 3 + c];
+					memcpy(out, got, sizeof(got));
+				}
+				for (int c = 0; c < 3; c++)
+					l->data[at * 3 + c] = (__u16)fmin(4095, fmax(0, lround(out[c])));
+			}
+}
+
 /* The 3D LUT sent to the module. Building one takes 1.5-4 s on the box
  * (measured 2026-12-08), so a change during a film is built on a thread
  * while the frame loop keeps making curves (lut3d_request, lut3d_poll), and
  * a change of anything else does not build one at all (the key). */
 static struct {
+	struct vp_tm_lut3d base;	/* the gamut's table (or none) */
+	struct opts bo;			/* what it was built for */
+	double cw;			/* the chroma weight in the table sent */
 	struct vp_tm_lut3d sent;	/* the last table written */
 	int have;
-	char key[160];			/* its inputs */
+	char key[160];			/* the base's inputs */
 	pthread_t th;
 	int running;			/* a build in flight */
 	int done;			/* (atomic) it finished */
@@ -1967,21 +2086,51 @@ static void lut3d_key(const struct opts *o, char *k, size_t n)
 	snprintf(k, n, "%s|%s|%s|%.9g|%.9g", o->gamut, o->gamut_map, o->gamma, o->display_peak, o->display_black);
 }
 
-/* A table built for `k` to the module, unless it is the one there. */
-static void lut3d_write(int fd, const struct vp_tm_lut3d *t, const char *k)
+/* The base with the chroma weight to the module, unless it is the table
+ * there. `seq`: for that captured frame on (0: now). 1: a table went. */
+static int lut3d_emit(int fd, uint32_t seq)
 {
-	if (lut3d.have && !memcmp(t, &lut3d.sent, sizeof(*t))) {
-		snprintf(lut3d.key, sizeof(lut3d.key), "%s", k);
-		return;
-	}
-	if (write(fd, t, sizeof(*t)) != sizeof(*t)) {
+	static struct vp_tm_lut3d t;
+	int on;
+
+	lut3d_cw(&lut3d.bo, &lut3d.base, lut3d.cw, &t);
+	on = t.flags & VP_TM_LUT3D_ON;
+	if (lut3d.have && on == (int)(lut3d.sent.flags & VP_TM_LUT3D_ON) &&
+	    (!on || !memcmp(t.data, lut3d.sent.data, sizeof(t.data))))
+		return 0;
+	t.seq = seq;
+	if (seq)
+		t.flags |= VP_TM_LUT3D_SEQ;
+	if (write(fd, &t, sizeof(t)) != sizeof(t)) {
 		printf("vpd: 3D LUT: %s\n", strerror(errno));
-		return;
+		return 0;
 	}
-	lut3d.sent = *t;
+	lut3d.sent = t;
 	lut3d.have = 1;
+	return 1;
+}
+
+/* A base built for `k` (and `o`) to the module. */
+static void lut3d_write(int fd, const struct opts *o, const struct vp_tm_lut3d *t, const char *k)
+{
+	lut3d.base = *t;
+	lut3d.bo = *o;
 	snprintf(lut3d.key, sizeof(lut3d.key), "%s", k);
-	printf("vpd: colours %s\n", t->flags ? "mapped into the display's gamut (3D LUT)" : "as BT.2020 (no 3D LUT)");
+	if (lut3d_emit(fd, 0))
+		printf("vpd: colours %s\n", t->flags ? "mapped into the display's gamut (3D LUT)" : "as BT.2020 (no 3D LUT)");
+}
+
+/* A frame's chroma weight (frame_trim's a): a table when it is another than
+ * the last frame's, from the captured frame `seq` on (0: now). */
+static void lut3d_chroma(int fd, double a, uint32_t seq)
+{
+	static unsigned int made;
+
+	if (a == lut3d.cw || !lut3d.have)
+		return;
+	lut3d.cw = a;
+	if (lut3d_emit(fd, seq) && (++made <= 5 || made % 50 == 0))
+		printf("vpd: Dolby Vision chroma weight %+.3f (3D LUT; %u tables so far)\n", a, made);
 }
 
 /* Now, on this thread: at start and at exit. */
@@ -1994,7 +2143,7 @@ static void send_lut3d(int fd, const struct opts *o)
 	if (lut3d.have && !strcmp(k, lut3d.key))
 		return;
 	build_lut3d(o, &now);
-	lut3d_write(fd, &now, k);
+	lut3d_write(fd, o, &now, k);
 }
 
 static void *lut3d_worker(void *arg)
@@ -2040,7 +2189,7 @@ static void lut3d_poll(int fd)
 		lut3d_request(fd, &lut3d.next);
 		return;
 	}
-	lut3d_write(fd, &lut3d.built, lut3d.bkey);
+	lut3d_write(fd, &lut3d.o, &lut3d.built, lut3d.bkey);
 }
 
 /* Exit: no build left running. */
@@ -2057,7 +2206,11 @@ static int dump_lut3d(const struct opts *o)
 {
 	static struct vp_tm_lut3d l;
 
-	printf("{\"on\":%d,\"gamut\":\"%s\",\"data\":[", build_lut3d(o, &l), o->gamut);
+	static struct vp_tm_lut3d b;
+
+	build_lut3d(o, &b);
+	lut3d_cw(o, &b, o->trim_cw, &l);
+	printf("{\"on\":%d,\"gamut\":\"%s\",\"data\":[", (int)(l.flags & VP_TM_LUT3D_ON), o->gamut);
 	for (int i = 0; i < VP_TM_LUT3D_POINTS * 3; i++)
 		printf("%s%u", i ? "," : "", l.data[i]);
 	printf("]}\n");
@@ -2129,6 +2282,21 @@ static struct sent_curve sent[LA_MAX];
 
 /* The frames leaving the look-ahead window (more than `n` queued, or all
  * with flush) get their curves, tagged with their sequence numbers. */
+/* The frames the live window holds before one leaves with its curve:
+ * LA_EARLY fewer than the module holds. The module's queue settles at its
+ * depth plus one or, at some starts of a picture, at the depth alone
+ * (measured 2026-12-15: one play in five of a clip started over and over;
+ * that play's curves each came one frame after their frame was shown, for
+ * its whole length, curves_fallback counting every frame). A curve made
+ * two frames sooner is there before its frame either way. */
+#define LA_EARLY 2
+static unsigned int la_window(const struct opts *o)
+{
+	unsigned int n = o->lookahead > 0 ? (unsigned int)o->lookahead : 0;
+
+	return n > 2 * LA_EARLY ? n - LA_EARLY : n;
+}
+
 static void la_drain(int fd, struct la *la, const struct opts *o, const struct pl_tone_map_function *fn,
 		     double out_scale, unsigned int n, int flush, double mono, FILE *rec)
 {
@@ -2162,6 +2330,7 @@ static void la_drain(int fd, struct la *la, const struct opts *o, const struct p
 		tc.flags = VP_TM_CURVE_SEQ;
 		if (write(fd, &tc, sizeof(tc)) != sizeof(tc))
 			printf("vpd: write: %s\n", strerror(errno));
+		lut3d_chroma(fd, x.st.trim[4], x.f.seq);
 		struct sent_curve *sc = &sent[x.f.seq % LA_MAX];
 		sc->seq = x.f.seq;
 		sc->have = 1;
@@ -2365,7 +2534,7 @@ int main(int argc, char **argv)
 							     curve_out(&ob, fn, nf->st.src_peak, la.e.s_cavg,
 								       pq_to_nits(nf->st.raw_peak_pq)));
 				}
-				la_drain(fd, &la, &o, fn, out_scale, (unsigned int)o.lookahead, 0, mono, rec);
+				la_drain(fd, &la, &o, fn, out_scale, la_window(&o), 0, mono, rec);
 			}
 			if (rec) {
 				struct step cs = { 0 };
@@ -2439,6 +2608,8 @@ int main(int argc, char **argv)
 		}
 		if (!ahead && write(fd, &c, sizeof(c)) != sizeof(c))	/* look-ahead wrote its own */
 			printf("vpd: write: %s\n", strerror(errno));
+		if (!ahead)
+			lut3d_chroma(fd, st.trim[4], 0);
 
 		struct timespec t;
 		clock_gettime(CLOCK_MONOTONIC, &t);
@@ -2474,6 +2645,7 @@ int main(int argc, char **argv)
 		}
 	}
 	lut3d_finish();
+	lut3d.cw = 0;
 	snprintf(o.gamut, sizeof(o.gamut), "bt2020");		/* no 3D LUT without us */
 	send_lut3d(fd, &o);
 	close(fd);

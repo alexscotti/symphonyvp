@@ -18,14 +18,20 @@
  * table off, one frame's wait, the RAM written through its address and data
  * ports (per point: Cb and Cr in one word, then Y'), the table on.
  *
+ * A table for a frame to come (VP_TM_LUT3D_SEQ: a shot's chroma weight)
+ * waits here; the hook says which frame is shown (lut3d_shown, the vsync
+ * path) and a work loads the table when its frame is.
+ *
  *   /sys/module/tonemap/parameters/lut3d_state   what it is doing
  */
 #include <linux/delay.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 
 #include "tonemap_uapi.h"
 #include "hold.h"
@@ -45,6 +51,21 @@ static bool want;		/* the daemon wants it on */
 static bool loaded;		/* the RAM holds `table` */
 static bool ours_on;		/* we turned the table on */
 static unsigned long n_loads;
+
+/* Tables for frames to come, oldest first (lut_lock). */
+#define WAITING 4
+#define WAIT_MAX_MS 2000	/* a frame that is never shown (a seek): loaded then */
+static struct {
+	u16 *t;			/* NULL: no table from that frame on */
+	u32 seq;
+	unsigned long at;
+} waiting[WAITING];
+static int n_waiting;
+static u32 next_seq;		/* waiting[0].seq, for the hook */
+static bool have_next;
+static u32 shown_now;
+static unsigned long lut3d_timed;	/* tables loaded at their frame */
+module_param(lut3d_timed, ulong, 0444);
 static char lut3d_state[64] = "none";
 module_param_string(lut3d_state, lut3d_state, sizeof(lut3d_state), 0444);
 
@@ -83,6 +104,68 @@ static void hw_load_and_on(void)
 	ours_on = true;
 }
 
+/* lut_lock held. */
+static void waiting_drop(int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		kfree(waiting[i].t);
+	for (i = n; i < n_waiting; i++)
+		waiting[i - n] = waiting[i];
+	n_waiting -= n;
+	WRITE_ONCE(have_next, n_waiting > 0);
+	if (n_waiting)
+		WRITE_ONCE(next_seq, waiting[0].seq);
+}
+
+/* The tables whose frames are shown (or never were): the last of them is the
+ * table now. `load`: frames are being tone mapped, load it now (else the
+ * tick does, when they are). */
+static void waiting_take(bool load)
+{
+	u32 shown = READ_ONCE(shown_now);
+	int n = 0;
+
+	mutex_lock(&lut_lock);
+	while (n < n_waiting &&
+	       ((shown && (s32)(shown - waiting[n].seq) >= 0) ||
+		time_after(jiffies, waiting[n].at + msecs_to_jiffies(WAIT_MAX_MS))))
+		n++;
+	if (n) {
+		kfree(table);
+		table = waiting[n - 1].t;
+		waiting[n - 1].t = NULL;
+		waiting_drop(n);
+		want = table != NULL;
+		loaded = false;
+		lut3d_timed++;
+		if (!want) {
+			if (ours_on)
+				hw_off();
+			state("none");
+		} else if (load) {
+			hw_load_and_on();
+			state("on");
+		}
+	}
+	mutex_unlock(&lut_lock);
+}
+
+static void load_fn(struct work_struct *w)
+{
+	waiting_take(true);
+}
+static DECLARE_WORK(load_work, load_fn);
+
+/* tonemap_main.c, the hook (the vsync path): the captured frame shown now. */
+void lut3d_shown(u32 seq)
+{
+	WRITE_ONCE(shown_now, seq);
+	if (seq && READ_ONCE(have_next) && (s32)(seq - READ_ONCE(next_seq)) >= 0)
+		schedule_work(&load_work);
+}
+
 /* tonemap_main.c, the device's write: a table from the daemon. */
 int lut3d_set(const struct vp_tm_lut3d *l)
 {
@@ -94,6 +177,21 @@ int lut3d_set(const struct vp_tm_lut3d *l)
 			return -ENOMEM;
 	}
 	mutex_lock(&lut_lock);
+	if (l->flags & VP_TM_LUT3D_SEQ) {
+		if (n_waiting == WAITING) {	/* the newest waiting gives way */
+			kfree(waiting[WAITING - 1].t);
+			n_waiting--;
+		}
+		waiting[n_waiting].t = t;
+		waiting[n_waiting].seq = l->seq;
+		waiting[n_waiting].at = jiffies;
+		n_waiting++;
+		WRITE_ONCE(next_seq, waiting[0].seq);
+		WRITE_ONCE(have_next, true);
+		mutex_unlock(&lut_lock);
+		return 0;
+	}
+	waiting_drop(n_waiting);
 	kfree(table);
 	table = t;
 	want = t != NULL;
@@ -109,6 +207,8 @@ int lut3d_set(const struct vp_tm_lut3d *l)
  * tone mapped now? */
 void lut3d_tick(bool tone_mapping)
 {
+	if (READ_ONCE(have_next))	/* one whose frame was never shown */
+		waiting_take(false);
 	mutex_lock(&lut_lock);
 	if (want && tone_mapping) {
 		if (!loaded || !ours_on || !(aml_read_vcbus(VPP_LUT3D_CTRL) & 1)) {
@@ -124,7 +224,10 @@ void lut3d_tick(bool tone_mapping)
 
 void lut3d_exit(void)
 {
+	WRITE_ONCE(have_next, false);
+	cancel_work_sync(&load_work);
 	mutex_lock(&lut_lock);
+	waiting_drop(n_waiting);
 	if (ours_on)
 		hw_off();
 	kfree(table);

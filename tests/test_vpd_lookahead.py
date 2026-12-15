@@ -257,6 +257,39 @@ class LookaheadTest(unittest.TestCase):
         self.assertLess(dim, 1 - 1000 / 4096 * 0.559)
         self.assertGreaterEqual(dim, 1 - 1000 / 4096 - 0.001)
 
+    def test_dolby_vision_chroma_weight(self):
+        """The trims' chroma weight, with the Dolby Vision Trims setting: the figure the 3D table is
+        made with (intensity times 1 + a x chroma). 3.07 x (v - 2048) / 4096 x the weight of the
+        saturation gain, of the trim with the highest target alone; 0.145 for +400 at a weight of 0.484
+        is what a chart through a player's own processing gave for a 93-nit display, 2026-12-15."""
+        m1, m2, c1, c2, c3 = 2610 / 16384, 2523 / 4096 * 128, 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+        def nits(code):
+            x = (code / 4095) ** (1 / m2)
+            return 10000 * (max(x - c1, 0) / (c2 - c3 * x)) ** (1 / m1)
+        def frames(trims, src=3079):
+            return [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b90=3000), 'dvmax': 3079,
+                     'dvsm': src, 'dvtr': trims} for i in range(30)]
+        def cw(la, fr, display_code, **kw):
+            return self.replay(la, fr, display_peak=round(nits(display_code), 3), display_black=0.005,
+                               **kw)[20].get('cw', 0.0)
+        def trim(target, v):
+            return [target, 2048, 2048, 2048, 2048 + v, 2048]
+        for la in (0, 6):
+            self.assertAlmostEqual(cw(la, frames(trim(2081, 400)), 2055, dv_trim=1), 0.145, delta=0.004)
+            self.assertAlmostEqual(cw(la, frames(trim(2081, -400)), 2055, dv_trim=1), -0.145, delta=0.004)
+        # by the display and the trim's target as the saturation gain (source 4000 nits: 0.374, 0.685)
+        self.assertAlmostEqual(cw(0, frames(trim(2081, 1000), 3696), 2315, dv_trim=1), 3.07 * 1000 / 4096 * 0.374, delta=0.006)
+        self.assertAlmostEqual(cw(0, frames(trim(3079, 1000), 3696), 2315, dv_trim=1), 3.07 * 1000 / 4096 * 0.685, delta=0.006)
+        self.assertEqual(cw(0, frames(trim(2081, 1000), 3696), 3095, dv_trim=1), 0.0)
+        # two trims: the one with the highest target alone
+        two = trim(2081, -1000) + trim(2851, 400)
+        self.assertAlmostEqual(cw(0, frames(two, 3696), 2315, dv_trim=1), 3.07 * 400 / 4096 * 0.604, delta=0.006)
+        self.assertEqual(cw(0, frames(trim(2081, -1000) + trim(2851, 0), 3696), 2315, dv_trim=1), 0.0)
+        # the setting off, or no trim: none
+        self.assertEqual(cw(0, frames(trim(2081, 400)), 2055), 0.0)
+        bare = [{k: v for k, v in x.items() if k not in ('dvtr', 'dvsm')} for x in frames(trim(2081, 400))]
+        self.assertEqual(cw(0, bare, 2055, dv_trim=1), 0.0)
+
     def test_lldv_target_is_a_ceiling(self):
         # the player mapped the picture to 1037 nits; a few pixels read above it (bin 100: about 1300)
         frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b100=3000)} for i in range(30)]

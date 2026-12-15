@@ -182,7 +182,10 @@ adapted to your display's peak, whatever **Curve** is set to; scenes without
 one are mapped with Curve, as HDR10 is. As Curve uses Curve for everything.
 Look-ahead works as for HDR10. The status shows `PQ (HDR10+)`.
 As the EDID has it leaves the EDID alone. A film with both Dolby Vision and
-HDR10+ arrives as whichever the player prefers.
+HDR10+ arrives as whichever the player prefers. The EDID stays within its
+first two blocks, which is all an HDFury passes on: when your display's EDID
+has no room left after Dolby Vision (an AV receiver's often has none),
+HDR10+ is not offered, and the EDID page says so.
 
 **Edit EDID** opens an editor. Load the display's EDID, the one the input
 presents, the built-in or custom one, or an EDID file; switch HDR10, HLG,

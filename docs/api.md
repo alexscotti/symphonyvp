@@ -227,9 +227,11 @@ INPUT, the input EDID, `edid_mode`:
   detailed timing the video block already names as a VIC, then audio formats
   its audio path does not carry (One Bit Audio / DSD, DST), then pixel
   repetition SD modes at the end of the video block (never a mode another
-  block refers to). Only when that is not enough does it get an extension
-  block of its own (at most 4 blocks in all), which a repeater that keeps
-  256 bytes (an HDFury) drops. The block has BT.2020 primaries (so the player leaves
+  block refers to). When that is not enough the block is not added and
+  `GET /api/edid`'s `note` says so: it never goes in a third block, since a
+  repeater that keeps 256 bytes (an HDFury in EDID copy mode) serves the
+  first two with block 0 still counting the third, and every source behind
+  it then reads an EDID that is not valid. The block has BT.2020 primaries (so the player leaves
   the colours to the processor) and the low-latency target `lldv_mode` gives: `shared` (the default:
   the player's Dolby mapping to `lldv_shared`, 300, 500, 700, 1000 (default)
   or 1500 nits, held in the block as 320, 499, 669, 1037, 1604, and the
@@ -264,7 +266,8 @@ INPUT, the input EDID, `edid_mode`:
   unless the profile's `hdr10plus_curve` is `curve` (`film` is the
   default); the live `engine.film_curve` is 1 while it is. `edid` adds
   nothing (HDR10+ only if the EDID has its own block). Room is made for the
-  block as for `edid_dv`'s. `GET /api/status` reports `input.hdr10plus`.
+  block as for `edid_dv`'s, after it: when the Dolby Vision block took the
+  last room, HDR10+ is not offered (`note` says so). `GET /api/status` reports `input.hdr10plus`.
 
 LIGHT, Light Modulation (experimental): `light_mode` (`off`, the default, or
 `on`), `light_max_area` (% of the picture that may be brighter than the

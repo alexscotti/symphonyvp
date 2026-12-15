@@ -164,7 +164,7 @@ PROFILE_SCHEMA = [
              'pixel) or the peak of the display it was mastered on, as the source sends them. Off '
              'trusts the measurement alone: the figures are missing or wrong on many discs.'},
     {'key': 'dv_trims', 'group': 'DYNAMICS', 'label': 'Dolby Vision Trims', 'type': 'choice',
-     'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off',
+     'choices': [['off', 'Off'], ['on', 'On']], 'default': 'on',
      'help': "A Dolby Vision film sent display-led (not low latency) can carry the colourist's trims: "
              'a slope, an offset and a power for a display of a given peak, shot by shot. On applies '
              "them to the curve's output, whole for a display at the trim's own peak and less for a "

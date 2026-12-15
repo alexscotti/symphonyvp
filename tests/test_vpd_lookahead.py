@@ -174,8 +174,9 @@ class LookaheadTest(unittest.TestCase):
 
     def test_dolby_vision_trims(self):
         """A standard Dolby Vision picture's trims, off by default: slope, offset and power on
-        the curve's output as a share of the display's range in PQ; whole at the trim's own
-        target, mixed toward none for a brighter display, none at the source's peak."""
+        the PQ value of the curve's output (0 to 1, as Dolby's own curve applies them), kept
+        within the display's range; whole at the trim's own target, mixed toward none for a
+        brighter display, none at the source's peak."""
         m1, m2, c1, c2, c3 = 2610 / 16384, 2523 / 4096 * 128, 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
         def pq(n):
             y = (max(n, 0) / 10000) ** m1
@@ -189,11 +190,9 @@ class LookaheadTest(unittest.TestCase):
         frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b90=3000), 'dvmax': code(1000),
                    'dvsm': code(4000), 'dvtr': trim} for i in range(30)]
         def expect(omax_off, peak, black, w):
-            lo, hi = pq(black), pq(peak)
-            x = (pq(omax_off * peak) - lo) / (hi - lo)
             sl, of, pw = 1 + w * (s_ - 1), w * o_, 1 + w * (p_ - 1)
-            x = min(1, max(0, x * sl + of)) ** pw
-            return nits(lo + x * (hi - lo)) / peak
+            x = min(1, max(0, pq(omax_off * peak) * sl + of)) ** pw
+            return min(peak, max(black, nits(x))) / peak
         for la in (0, 6):
             for peak, w in ((100, 1.0), (60, 1.0), (1000, (pq(4000) - pq(1000)) / (pq(4000) - pq(100))), (4000, 0.0)):
                 off = self.replay(la, frames, display_peak=peak, display_black=0.005)[20]['omax']

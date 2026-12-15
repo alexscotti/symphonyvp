@@ -721,12 +721,15 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
  * frame record carries them: target peak, slope, offset, power, chroma weight,
  * saturation gain; 2048 is none). With dv_trim set, the trim for THIS display
  * into `t` (slope, offset, power, saturation; 1 0 1 1: none):
- *   the numbers as the format's public descriptions give them (not measured
- *   here): slope = v / 4096 + 0.5, offset = v / 4096 - 0.5, power = v / 4096 + 0.5;
+ *   slope = v / 4096 + 0.5, offset = v / 4096 - 0.5, power = v / 4096 + 0.5;
  *   a display between two targets gets the two trims mixed by where its peak
  *   lies between them in PQ; one dimmer than every target the dimmest trim
  *   whole; one brighter than every target the brightest trim faded to none at
  *   the source's own peak (dv_src_max), where the picture needs no mapping.
+ *   All of that is as Dolby's own mapping does (CM v2.9), as is what they
+ *   are applied to: the output's PQ
+ *   value itself (curve_sample). The curve they were made for is Dolby's, not
+ *   this one.
  * Saturation gain (t[3], 1: none) is not mixed that way. As Dolby's own
  * display management applies it (CM v2.9): only the
  * trim with the highest target counts, whatever the display, and its effect
@@ -985,14 +988,13 @@ static double curve_sample(const struct opts *o, const struct pl_tone_map_params
 
 	if (o->trim_s != 1 || o->trim_o != 0 || o->trim_p != 1) {
 		/* The picture's trim (dv_trim): slope, offset and power on the
-		 * output as a share of the display's range in PQ (0 its black, 1
-		 * its peak): (x * slope + offset) ^ power. */
-		double lo = nits_to_pq(fmax(o->display_black, 0)), hi = nits_to_pq(o->display_peak);
-		double x = hi > lo ? (nits_to_pq(fmax(y, 0)) - lo) / (hi - lo) : 0;
+		 * output's PQ value itself (0 to 1, as Dolby's own curve applies
+		 * them under CM v2.9): (x * slope + offset) ^ power, kept within the
+		 * display's range. */
+		double x = nits_to_pq(fmax(y, 0)) * o->trim_s + o->trim_o;
 
-		x = fmin(1, fmax(0, x * o->trim_s + o->trim_o));
-		x = pow(x, o->trim_p);
-		y = pq_to_nits(lo + x * (hi - lo));
+		x = x > 0 ? pow(fmin(x, 1), o->trim_p) : 0;
+		y = fmin(o->display_peak, fmax(fmax(o->display_black, 0), pq_to_nits(x)));
 	}
 	return y;
 }

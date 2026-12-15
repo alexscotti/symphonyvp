@@ -760,11 +760,17 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
  * intensity, I of the output's I P T, is multiplied by 1 + a C, C its chroma
  * (P and T's length); P and T stay, greys stay. a was 0.145 for a value of
  * 2048 + 400 at a weight of 0.484, the same below 2048 with the sign turned:
- * CW_PER_CHROMA times (v - 2048) / 4096 times the weight. It differs by hue
- * around that (0.11 blue to 0.20 cyan), which is not followed. The module's
- * gain cannot do it (one gain for a brightness, whatever the colour): the
- * output's 3D LUT does (lut3d_cw). */
-#define CW_PER_CHROMA 3.07
+ * cw_per_chroma times (v - 2048) / 4096 times the weight. The same chart
+ * for displays of 93 to 430 nits (the same day): the weight's fall with the
+ * display's peak holds, and a over (v - 2048) / 4096 x weight, the mean of
+ * +-400 and +-1000, was 3.04 at 93 nits, 3.33 at 128, 3.68 at 150, 3.62 at
+ * 203 and 3.60 at 320 (cw_per_chroma: 3.6 from 150 nits). It differs by hue
+ * around that (0.11 blue to 0.20 cyan at 93 nits), which is not followed.
+ * The module's gain cannot do it (one gain for a brightness, whatever the
+ * colour): the output's 3D LUT does (lut3d_cw). */
+#define CW_PQ_93 2051.0		/* 12-bit PQ of 93, 128 and 150 nits */
+#define CW_PQ_128 2183.0
+#define CW_PQ_150 2249.0
 #define CW_STEP 256.0		/* a in steps of 1/256: a table is made when it changes */
 #define CW_MAX 1.0
 
@@ -802,6 +808,14 @@ static double sat_weight(double display_pq, double target_pq, double src_max_pq)
 	for (int k = 0; k < 2; k++)
 		w[k] = fmin(1, fmax(0, sat_lerp(sk, a[k], 10, d)) * sat_lerp(tg, r[k], 7, t));
 	return w[0] + m * (w[1] - w[0]);
+}
+
+static double cw_per_chroma(double display_pq)
+{
+	static const double at[3] = { CW_PQ_93, CW_PQ_128, CW_PQ_150 }, k[3] = { 3.04, 3.33, 3.6 };
+	double d = fmin(at[2], fmax(at[0], display_pq * 4095));
+
+	return sat_lerp(at, k, 3, d);
 }
 
 static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double t[5])
@@ -853,7 +867,7 @@ static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double
 	if (top >= 0 && f->dv_trim[top][4] <= 4095) {
 		double sm = f->dv_src_max <= 4095 ? f->dv_src_max / 4095.0 : 0;
 
-		t[4] = CW_PER_CHROMA * (f->dv_trim[top][4] - 2048) / 4096.0 * sat_weight(d, f->dv_trim[top][0] / 4095.0, sm);
+		t[4] = cw_per_chroma(d) * (f->dv_trim[top][4] - 2048) / 4096.0 * sat_weight(d, f->dv_trim[top][0] / 4095.0, sm);
 		t[4] = fmin(CW_MAX, fmax(-CW_MAX, round(t[4] * CW_STEP) / CW_STEP));
 	}
 }

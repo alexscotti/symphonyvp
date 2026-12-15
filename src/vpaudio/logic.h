@@ -94,14 +94,16 @@ struct va_route {
 };
 
 /* The input's channels from the receiver's count (0: none said) and whether
- * its audio packets are high bit rate ones. High bit rate audio (TrueHD,
- * DTS-HD MA) is always carried as eight channels, and a source may leave the
- * count at 0 ("refer to the stream"): seen 2026-12-13, a TrueHD film
- * the receiver reported with 0 channels after the input was opened again, and
- * the box stayed silent until playback was restarted. */
+ * its audio packets are high bit rate ones. A source may leave the count at
+ * 0 ("refer to the stream"), and the frame still tells: high bit rate audio
+ * (TrueHD, DTS-HD MA) is always carried as eight channels, any other packet
+ * as two (2-channel PCM, or AC-3, DTS or DD+ as IEC 61937). Seen
+ * 2026-12-13, a TrueHD film the receiver reported with 0 channels after the
+ * input was opened again; 2026-12-15, an Oppo UDP-203 sending AC-3 with 0
+ * channels: the box stayed silent until it read them so. */
 static inline int va_input_channels(int count, int hbr)
 {
-	return count > 0 ? count : hbr ? 8 : 0;
+	return count > 0 ? count : hbr ? 8 : 2;
 }
 
 /* channels and hbr (the input's audio packets are high bit rate ones) as the

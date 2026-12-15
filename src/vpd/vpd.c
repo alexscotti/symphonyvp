@@ -58,10 +58,10 @@
  * changed at once with it; 0: the measured peak, as for every other input.
  * --hp-peak 1 (the default): an HDR10+ input's own figure for its scene (the
  * frame record's hp.peak) is the peak in the same way; 0: the measured peak.
- * --hp-curve 1 (the default): with the ST 2094-40 curve, an HDR10+ scene that
- * sends its own curve (a knee and Bezier anchors for a display of a named
- * peak) is mapped with it, adapted to this display; 0, any other curve, or a
- * scene without one: the curve as for HDR10.
+ * --hp-curve 1 (the default): an HDR10+ scene that sends its own curve (a knee
+ * and Bezier anchors for a display of a named peak) is mapped with it, through
+ * libplacebo's ST 2094-40, adapted to this display, whatever --curve names;
+ * 0, or a scene without one: the settings' curve, as for HDR10.
  * --dv-trim 1: such a picture's trims (its metadata's level 2) are applied:
  * slope, offset and power to the curve's output, saturation gain to the
  * picture's saturation (frame_trim); 0 (the default): not.
@@ -318,7 +318,7 @@ struct opts {
 	double dv_peak;		/* a standard Dolby Vision picture: 1 its own shot peak is the peak, 0 the measured one */
 	double dv_trim;		/* ... 1: its trims (level 2) are applied to the curve; 0 (default): not */
 	double hp_peak;		/* an HDR10+ input: 1 its scene's own peak is the peak, 0 the measured one */
-	double hp_curve;	/* ... 1: with the ST 2094-40 curve, the film's own curve for the scene when it sends one */
+	double hp_curve;	/* ... 1: the film's own curve for the scene when it sends one, in place of `curve` */
 	double hpc[HPC_N];	/* the frame's own curve, set per frame (not a setting; frame_hpc): anchors (0: none),
 				 * the display peak it is for (nits), knee x, knee y (0-1), the anchors (0-1) */
 	double trim_s, trim_o, trim_p;	/* the frame's trim, set per frame (not settings): slope, offset, power; 1 0 1: none */
@@ -693,7 +693,7 @@ static int film_curve_of(const struct opts *o, const struct vp_tm_frame *f)
 	double c[HPC_N];
 
 	frame_hpc(o, f, c);
-	return c[0] >= 1 && !strcmp(o->curve, "st2094-40");
+	return c[0] >= 1;
 }
 
 static void write_status(const char *path, const struct opts *o, const struct vp_tm_frame *f,
@@ -1074,6 +1074,16 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	return 1;
 }
 
+/* The function a film's own curve is mapped with. */
+static const struct pl_tone_map_function *film_fn(void)
+{
+	static const struct pl_tone_map_function *fn;
+
+	if (!fn)
+		fn = pl_find_tone_map_function("st2094-40");
+	return fn;
+}
+
 /* The curve for a source peak (nits) and average (PQ). Brightness is exposure
  * before the curve: the callers sample it at nits x 2^EV, and the peak and
  * average it is made for are scaled the same, so the curve still ends at the
@@ -1104,11 +1114,13 @@ static void curve_params(const struct opts *o, const struct pl_tone_map_function
 		.output_min = o->display_black,
 		.output_max = o->display_peak,
 	};
-	if (o->hpc[0] >= 1 && o->hpc[1] > 0 && !strcmp(fn->name, "st2094-40")) {
-		/* The film's own curve for the scene (frame_hpc): libplacebo's
-		 * ST 2094-40 takes it in place of the one it makes itself, and
-		 * adapts it to a display dimmer or brighter than the one it was
-		 * made for. Its input runs to the scene's peak. */
+	if (o->hpc[0] >= 1 && o->hpc[1] > 0 && film_fn()) {
+		/* The film's own curve for the scene (frame_hpc), whatever curve
+		 * the settings name: libplacebo's ST 2094-40 takes it in place of
+		 * the one it makes itself, and adapts it to a display dimmer or
+		 * brighter than the one it was made for. Its input runs to the
+		 * scene's peak. */
+		p.function = film_fn();
 		p.hdr.ootf.target_luma = (float)o->hpc[1];
 		p.hdr.ootf.knee_x = (float)o->hpc[2];
 		p.hdr.ootf.knee_y = (float)o->hpc[3];
@@ -1151,6 +1163,9 @@ static void curve_room_set(const struct opts *o)
 	ob.brightness_ev = 0; ob.boost_ev = 0; ob.dark_boost = 0; ob.shadow_lift = 0;
 	ob.trim_s = 1; ob.trim_o = 0; ob.trim_p = 1;
 	memset(ob.hpc, 0, sizeof(ob.hpc));	/* a frame's own curve is not a setting */
+	/* (a scene's own curve gets no room of its own: where it asks for more
+	 * lift in the shadows than the settings' curve, it is held to what the
+	 * gains reach) */
 	curve_params(&ob, fn, 1000, nits_to_pq(10), &p);
 	for (int i = 1; i < VP_TM_POINTS; i++)
 		if (x_nits[i] >= from && x_nits[i] <= o->display_peak / 4)

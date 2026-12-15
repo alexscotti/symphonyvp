@@ -259,9 +259,10 @@ INPUT, the input EDID, `edid_mode`:
   under) in place of the peak measured frame by frame, steady through the
   scene, and a change of the figures taken as a scene cut. A scene that
   sends its own curve (a knee point and up to 9 Bezier anchors, for a
-  display of a named peak) is mapped with it when the profile's `curve` is
-  `st2094-40`, adapted to the display's peak by libplacebo's ST 2094-40;
-  the live `engine.film_curve` is 1 while it is. `edid` adds
+  display of a named peak) is mapped with it, adapted to the display's
+  peak by libplacebo's ST 2094-40 and in place of the profile's `curve`,
+  unless the profile's `hdr10plus_curve` is `curve` (`film` is the
+  default); the live `engine.film_curve` is 1 while it is. `edid` adds
   nothing (HDR10+ only if the EDID has its own block). Room is made for the
   block as for `edid_dv`'s. `GET /api/status` reports `input.hdr10plus`.
 

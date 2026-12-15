@@ -394,6 +394,9 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "peak_limit", &o->peak_limit, 0, 2 },
 		{ "dv_peak", &o->dv_peak, 0, 1 },
 		{ "dv_trim", &o->dv_trim, 0, 1 },
+		{ "trim_s", &o->trim_s, 0.25, 2 },	/* a trim by hand, for --dump-curve (the engine sets its own per frame) */
+		{ "trim_o", &o->trim_o, -0.5, 0.5 },
+		{ "trim_p", &o->trim_p, 0.25, 2 },
 		{ "index_luma", &o->index_luma, 0, 1 },
 		{ "peak_mix", &o->peak_mix, 0, 1 },
 		{ "light_min", &o->light_min, 0, 1 },
@@ -532,10 +535,17 @@ static double dark_boost_ev(const struct opts *o, double raw_nits)
 	return o->dark_boost * fmin(DARK_BOOST_MAX_EV, log2(ref / fmax(raw_nits, 0.1)));
 }
 
+/* The room the output scale keeps for a Dolby Vision picture's trims (1:
+ * none), see trim_room_frame(). */
+static double trim_room = 1;
+/* ... and the output scale there would be without that room
+ * (light_out_scale): what the picture without a trim is held to. */
+static double trim_base_scale = 1;
+
 /* The most the settings can lift a shadow above its input (output_scale). */
 static double lift_of(const struct opts *o)
 {
-	return pow(2, fmax(0, o->brightness_ev) + o->dark_boost * DARK_BOOST_MAX_EV + o->shadow_lift);
+	return pow(2, fmax(0, o->brightness_ev) + o->dark_boost * DARK_BOOST_MAX_EV + o->shadow_lift) * trim_room;
 }
 
 /* The peak never reads below this (PQ): libplacebo's histogram starts at PQ
@@ -971,6 +981,64 @@ static void curve_params(const struct opts *o, const struct pl_tone_map_function
  * it (measured from display black; the curve stays increasing: at one stop
  * its slope there is never below a third of what it was). */
 #define SHADOW_FULL 1.0
+/* The trim alone, on an output of `y` nits (curve_sample). */
+static double trimmed(const struct opts *o, const double t[4], double y)
+{
+	double x = nits_to_pq(fmax(y, 0)) * t[0] + t[1];
+
+	x = x > 0 ? pow(fmin(x, 1), t[2]) : 0;
+	return fmin(o->display_peak, fmax(fmax(o->display_black, 0), pq_to_nits(x)));
+}
+
+/* A trim can ask for more light in the shadows than the gain LUT reaches
+ * (output_scale: 64x, already used up by a display below 157 nits; measured
+ * on the Cube 2026-12-15, the picture below 2 nits was left as it was). How
+ * many times the output this trim lifts it at most, from 1/10000 of the
+ * display's peak up (the lift keeps growing toward black), at most
+ * TRIM_ROOM_MAX: the output scale keeps that much room (lift_of). Each time
+ * the room halves the precision of the gains at the top of the input range,
+ * so it is kept only for the trim in hand. */
+#define TRIM_ROOM_MAX 4.0
+static double trim_need(const struct opts *o, const double t[4])
+{
+	double need = 1;
+
+	if (t[0] == 1 && t[1] == 0 && t[2] == 1)
+		return 1;
+	for (double y = o->display_peak / 10000; y < o->display_peak; y *= 1.25)
+		need = fmax(need, trimmed(o, t, y) / y);
+	/* in steps, so trims that differ a little share one output curve */
+	return fmin(TRIM_ROOM_MAX, pow(2, ceil(log2(need) * 4 - 1e-9) / 4));
+}
+
+/* The room for this frame's trim: it grows at once (the look-ahead sees the
+ * frame before it is shown) and is given up when the settings change or no
+ * frame has needed it for TRIM_ROOM_HOLD frames. 1: the room changed, the
+ * output curve and the gains are to be made for the new scale. */
+#define TRIM_ROOM_HOLD 240
+static double trim_last[4] = { 1, 0, 1, 1 };
+static int trim_room_frame(const struct opts *o, const struct vp_tm_frame *f)
+{
+	static unsigned idle;
+	double need;
+
+	frame_trim(o, f, trim_last);
+	need = trim_need(o, trim_last);
+	if (need > trim_room) {
+		trim_room = need;
+		idle = 0;
+		return 1;
+	}
+	if (need >= trim_room)
+		idle = 0;
+	else if (++idle >= TRIM_ROOM_HOLD) {
+		trim_room = need;
+		idle = 0;
+		return 1;
+	}
+	return 0;
+}
+
 #define SHADOW_TOP 5.0
 static double lifted(const struct opts *o, double nits, double y)
 {
@@ -991,10 +1059,9 @@ static double curve_sample(const struct opts *o, const struct pl_tone_map_params
 		 * output's PQ value itself (0 to 1, as Dolby's own curve applies
 		 * them under CM v2.9): (x * slope + offset) ^ power, kept within the
 		 * display's range. */
-		double x = nits_to_pq(fmax(y, 0)) * o->trim_s + o->trim_o;
+		double t[4] = { o->trim_s, o->trim_o, o->trim_p, 1 };
 
-		x = x > 0 ? pow(fmin(x, 1), o->trim_p) : 0;
-		y = fmin(o->display_peak, fmax(fmax(o->display_black, 0), pq_to_nits(x)));
+		y = trimmed(o, t, y);
 	}
 	return y;
 }
@@ -1098,6 +1165,23 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
 	c->sat = (uint32_t)lround(fmin(VP_TM_SAT_MAX, fmax(VP_TM_SAT_MIN, o->trim_sat * VP_TM_SAT_ONE)));
 	for (int i = 1; i < VP_TM_POINTS; i++) {
 		double y = curve_sample(o, &p, x_nits[i]);
+
+		if (trim_room > 1) {
+			/* Room kept for a trim (trim_room_frame) is the trim's alone:
+			 * the curve under it is held to what the gains reach without
+			 * that room, so the picture with the trim is the picture
+			 * without it, trimmed, and nothing else changes in the
+			 * shadows (where the curve asks for more than the gains reach
+			 * on any display: bt2390 at 0.01 nits, 2.8 times its input). */
+			struct opts on = *o;
+			double t[4] = { o->trim_s, o->trim_o, o->trim_p, 1 };
+
+			on.trim_s = 1; on.trim_o = 0; on.trim_p = 1;
+			y = fmin(curve_sample(&on, &p, x_nits[i]),
+				 x_nits[i] * VP_TM_GAIN_MAX / VP_TM_GAIN_ONE * trim_base_scale * o->display_peak / 10000);
+			if (t[0] != 1 || t[1] != 0 || t[2] != 1)
+				y = trimmed(o, t, y);
+		}
 		double g = y / o->display_peak / out_scale * 10000 / x_nits[i] * VP_TM_GAIN_ONE;
 		/* a whole number: at white, the next one up (the output curve stops at
 		 * white), so every point at white is exactly white */
@@ -1450,7 +1534,10 @@ static double light_floor(const struct opts *o)
 /* The output curve's scale: for the lowest level while light modulation is on. */
 static double light_out_scale(const struct opts *o)
 {
-	return output_scale(o->display_peak * (light.on ? light.floor : 1), lift_of(o));
+	double peak = o->display_peak * (light.on ? light.floor : 1);
+
+	trim_base_scale = output_scale(peak, lift_of(o) / trim_room);
+	return output_scale(peak, lift_of(o));
 }
 
 static double now_real(void)
@@ -1953,6 +2040,11 @@ static int dump_curve(const char *arg, const struct opts *o)
 	const struct pl_tone_map_function *fn = pl_find_tone_map_function(o->curve);
 	light.on = o->light > 0;		/* as light_configure(), without its log line */
 	light.floor = light.on ? light_floor(o) : 1;
+	{
+		double t[4] = { o->trim_s, o->trim_o, o->trim_p, 1 };
+
+		trim_room = trim_need(o, t);	/* as the engine, for a trim given by hand */
+	}
 	double out_scale = light_out_scale(o);
 	struct vp_tm_curve c;
 	int oe[OE_POINTS];
@@ -1973,8 +2065,11 @@ static int dump_curve(const char *arg, const struct opts *o)
 		double x0 = x_nits[k] / 10000, x1 = x_nits[k + 1] / 10000;
 		double v = (oe[k] + (oe[k + 1] - oe[k]) * fmin(1, fmax(0, (ax - x0) / (x1 - x0)))) / 4095;
 		double l = disp_light(o, v);
-		printf("{\"x\":%.6g,\"gain\":%u,\"ax\":%.6f,\"v\":%.5f,\"nits\":%.5f}\n",
-		       x_nits[i], c.gain[i], ax, v, l);
+		struct pl_tone_map_params tp;
+		curve_params(&ob, fn, fmax(peak, pq_to_nits(peak_floor(o))), nits_to_pq(avg), &tp);
+		/* want: the curve itself, before the gain's whole number and ceiling */
+		printf("{\"x\":%.6g,\"gain\":%u,\"ax\":%.6f,\"v\":%.5f,\"nits\":%.5f,\"want\":%.5f}\n",
+		       x_nits[i], c.gain[i], ax, v, l, curve_sample(&ob, &tp, x_nits[i]));
 	}
 	return 0;
 }
@@ -2193,6 +2288,7 @@ int main(int argc, char **argv)
 				 * next frame, none at all drains now */
 				fn = pl_find_tone_map_function(o.curve);
 				light_configure(&o);
+				trim_room = trim_need(&o, trim_last);
 				out_scale = light_out_scale(&o);
 				if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
 					printf("vpd: cannot set the output curve: %s\n", strerror(errno));
@@ -2203,6 +2299,14 @@ int main(int argc, char **argv)
 				}
 				lut3d_request(fd, &o);
 			}
+		}
+		if (trim_room_frame(&o, &f)) {
+			/* a trim that needs more (or no more) room in the shadows: the
+			 * output curve and every gain from here for the new scale */
+			out_scale = light_out_scale(&o);
+			if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
+				printf("vpd: cannot set the output curve: %s\n", strerror(errno));
+			printf("vpd: Dolby Vision trim: room for %.2fx in the shadows, output scale %.3f\n", trim_room, out_scale);
 		}
 		if (f.kind == VP_TM_CAPTURED) {
 			/* Look-ahead: measured when captured; the frames leaving the

@@ -132,6 +132,40 @@ class CurveTest(unittest.TestCase):
         for nits in (0.5, 2, 5):
             self.assertGreater(self.at(up, nits), 1.5 * self.at(flat, nits), f'at {nits} nits')
 
+    def test_trim_room_in_the_shadows(self):
+        # A Dolby Vision trim that lifts the shadows: the gains reach it (measured on the Cube
+        # 2026-12-15 without the room: the picture below 2 nits was left as it was). The trim is
+        # the one read from a disc, as it comes out for a 140-nit display.
+        m1, m2, c1, c2, c3 = 2610 / 16384, 2523 / 4096 * 128, 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+        def pq(n):
+            y = (max(n, 0) / 10000) ** m1
+            return ((c1 + c2 * y) / (1 + c3 * y)) ** m2
+        def nits(e):
+            x = e ** (1 / m2)
+            return 10000 * (max(x - c1, 0) / (c2 - c3 * x)) ** (1 / m1)
+        sl, of, pw = 0.8514, 0.0047, 0.9025
+        base = dict(display_peak=140, display_black=0.005, shadow_lift=0.25)
+        h0, off = self.dump(1200, 5, **base)
+        h1, on = self.dump(1200, 5, trim_s=sl, trim_o=of, trim_p=pw, **base)
+        self.assertGreater(h1['out_scale'], 1.9 * h0['out_scale'])
+        self.assertLessEqual(h1['out_scale'], 4 * h0['out_scale'] + 1e-6)
+        for a, b in zip(off, on):
+            if not 0.02 <= a['x'] <= 1200:
+                continue
+            want = min(140, nits(min(1, max(0, pq(a['nits']) * sl + of)) ** pw))
+            self.assertAlmostEqual(b['nits'], want, delta=0.04 * want + 0.002, msg=f"at {a['x']} nits of input")
+        self.assertGreater(self.at(on, 0.15), 1.4 * self.at(off, 0.15))
+        # the room is the trim's alone: a trim that asks for next to nothing (but gets room) leaves
+        # the picture as it is without one, also where the gains are at their ceiling
+        h3, same = self.dump(1200, 5, trim_p=0.9999, **base)
+        self.assertGreater(h3['out_scale'], h0['out_scale'])
+        for a, b in zip(off, same):
+            if 0.02 <= a['x'] <= 1200:
+                self.assertAlmostEqual(b['nits'], a['nits'], delta=0.02 * a['nits'] + 0.001, msg=f"at {a['x']} nits of input")
+        # a trim that only darkens needs no room: the output curve is the one without it
+        h2, _ = self.dump(1200, 5, trim_s=0.9, trim_o=0, trim_p=1.1, **base)
+        self.assertEqual(h2['out_scale'], h0['out_scale'])
+
     def test_peak_floor_on_a_dim_display(self):
         # a scene that fits a 50-nit display is shown as it is (the 92-nit floor compressed it)
         _, pts = self.dump(45, 5, display_peak=50, display_black=0)

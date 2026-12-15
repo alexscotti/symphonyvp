@@ -259,9 +259,10 @@ class LookaheadTest(unittest.TestCase):
 
     def test_dolby_vision_chroma_weight(self):
         """The trims' chroma weight, with the Dolby Vision Trims setting: the figure the 3D table is
-        made with (intensity times 1 + a x chroma). 3.07 x (v - 2048) / 4096 x the weight of the
-        saturation gain, of the trim with the highest target alone; 0.145 for +400 at a weight of 0.484
-        is what a chart through a player's own processing gave for a 93-nit display, 2026-12-15."""
+        made with (intensity times 1 + a x chroma). k x (v - 2048) / 4096 x the weight of the
+        saturation gain, of the trim with the highest target alone. As a chart through a player's own
+        processing gave it, 2026-12-15: 0.145 for +400 on a 93-nit display (weight 0.484, k 3.04);
+        k 3.33 at 128 nits and 3.6 from 150 nits up."""
         m1, m2, c1, c2, c3 = 2610 / 16384, 2523 / 4096 * 128, 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
         def nits(code):
             x = (code / 4095) ** (1 / m2)
@@ -277,13 +278,18 @@ class LookaheadTest(unittest.TestCase):
         for la in (0, 6):
             self.assertAlmostEqual(cw(la, frames(trim(2081, 400)), 2055, dv_trim=1), 0.145, delta=0.004)
             self.assertAlmostEqual(cw(la, frames(trim(2081, -400)), 2055, dv_trim=1), -0.145, delta=0.004)
+        # 128 nits as measured (0.117 and 0.127 for +400 and -400), and 140 between the measured displays
+        self.assertAlmostEqual(self.replay(0, frames(trim(2081, 400)), display_peak=128, display_black=0.005, dv_trim=1)[20]['cw'],
+                               0.121, delta=0.006)
+        self.assertAlmostEqual(self.replay(0, frames(trim(2081, 400)), display_peak=140, display_black=0.005, dv_trim=1)[20]['cw'],
+                               0.116, delta=0.006)
         # by the display and the trim's target as the saturation gain (source 4000 nits: 0.374, 0.685)
-        self.assertAlmostEqual(cw(0, frames(trim(2081, 1000), 3696), 2315, dv_trim=1), 3.07 * 1000 / 4096 * 0.374, delta=0.006)
-        self.assertAlmostEqual(cw(0, frames(trim(3079, 1000), 3696), 2315, dv_trim=1), 3.07 * 1000 / 4096 * 0.685, delta=0.006)
+        self.assertAlmostEqual(cw(0, frames(trim(2081, 1000), 3696), 2315, dv_trim=1), 3.6 * 1000 / 4096 * 0.374, delta=0.006)
+        self.assertAlmostEqual(cw(0, frames(trim(3079, 1000), 3696), 2315, dv_trim=1), 3.6 * 1000 / 4096 * 0.685, delta=0.006)
         self.assertEqual(cw(0, frames(trim(2081, 1000), 3696), 3095, dv_trim=1), 0.0)
         # two trims: the one with the highest target alone
         two = trim(2081, -1000) + trim(2851, 400)
-        self.assertAlmostEqual(cw(0, frames(two, 3696), 2315, dv_trim=1), 3.07 * 400 / 4096 * 0.604, delta=0.006)
+        self.assertAlmostEqual(cw(0, frames(two, 3696), 2315, dv_trim=1), 3.6 * 400 / 4096 * 0.604, delta=0.006)
         self.assertEqual(cw(0, frames(trim(2081, -1000) + trim(2851, 0), 3696), 2315, dv_trim=1), 0.0)
         # the setting off, or no trim: none
         self.assertEqual(cw(0, frames(trim(2081, 400)), 2055), 0.0)

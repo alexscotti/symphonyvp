@@ -61,7 +61,7 @@ picture at once.
 | Colour Format | Automatic (the default) sends full colour resolution (4:4:4), and 4:2:2 only where 4:4:4 at the Colour Depth does not fit the link (2160p at 50 or 60 Hz above 8 bits). 4:2:2 always sends YCbCr 4:2:2, which HDMI carries at 12 bits whatever Colour Depth says, for a display that handles it better. 3D is not affected. Changing it sets the output mode again, so the picture blinks. |
 | Gamut Mapping | With DCI-P3 or BT.709: how colours outside the target are brought into it. Perceptual (the default) moves all colours a little so the saturated ones keep their differences; Soft clip and Relative leave colours inside alone and bring the ones outside to the edge with their hue; Saturation stretches to the edge; Desaturate and Darken go toward white or black; Clip cuts each channel off. These work through a table of 17 points an axis on the output signal: with DCI-P3 colours that fit are within 2 % of their value; with BT.709, where the table also re-encodes the signal, ordinary colours are within about 3 % and the most saturated ones further off. Matrix (BT.709 only) uses the chip's own conversion instead: exact for every colour inside BT.709, cut off outside. |
 | Measure | Which part of the frame the brightness is measured in: the picture without black bars (found automatically; subtitles in the bars are never measured), the same without the subtitle band at the bottom of the picture, or the whole frame. |
-| Curve | The tone mapping function, from libplacebo: Spline (default), BT.2390, BT.2446a, ST 2094-40, Reinhard, Hable, Clip. |
+| Curve | The tone mapping function, from libplacebo: Spline (default), BT.2390, BT.2446a, ST 2094-40, Reinhard, Hable, Clip. With ST 2094-40, an HDR10+ film that sends its own curve for each scene is mapped with that curve, adapted to this display. |
 | Brightness | Exposure before the curve, in quarter stops (EV, as on a camera). 0 shows the film as mastered; +1 doubles the light going into the curve (brighter midtones and shadows, highlights compressed harder); -1 halves it. For taste or the room, such as a dark film on a dim screen; Display Peak should stay at your display's measured value. |
 | Scene Adaptation | How far the curve's knee follows the scene's average brightness. |
 | Contrast | Spline and Reinhard: higher keeps midtone contrast, lower keeps highlight detail. |
@@ -174,7 +174,11 @@ HDR10+ film as HDR10 with each scene's own figures beside the picture.
 SymphonyVP tone maps the picture as it does HDR10 and takes the peak from
 those figures: the scene's own, known from its first frame and steady
 through it, where a measured peak moves from frame to frame; new figures are
-a scene cut. Look-ahead works as for HDR10. The status shows `PQ (HDR10+)`.
+a scene cut. Some films also send a tone curve of their own for each scene,
+made for a display of a named peak: choose **Curve** ST 2094-40 (Settings)
+and those scenes are mapped with the film's curve, adapted to your display's
+peak; scenes without one, and every other Curve, are mapped as HDR10 is.
+Look-ahead works as for HDR10. The status shows `PQ (HDR10+)`.
 As the EDID has it leaves the EDID alone. A film with both Dolby Vision and
 HDR10+ arrives as whichever the player prefers.
 
@@ -413,8 +417,8 @@ the same frames.
 
 - HDR10 input is tone mapped, and so is Dolby Vision, standard (TV-led) or
   low latency (both offered by default, Dolby Vision under Input EDID).
-  HDR10+ input is tone mapped as HDR10 with each scene's own peak; a tone
-  curve sent with it is not used. HLG input is not handled by
+  HDR10+ input is tone mapped as HDR10 with each scene's own peak, and with
+  the film's own curve when it sends one and Curve is ST 2094-40. HLG input is not handled by
   SymphonyVP's curve yet; SDR input passes through.
 - The output follows the input's frame rate (23.976, 24, 25, 29.97, 30, 50,
   59.94 or 60) at the input's resolution, or the largest the display offers at

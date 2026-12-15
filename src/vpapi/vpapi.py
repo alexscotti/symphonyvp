@@ -88,7 +88,9 @@ PROFILE_SCHEMA = [
              'a display calibrated for a dark room, often a projector. BT.1886: 2.4 adjusted '
              'for the display\'s black level (uses Display Peak and Display Black).'},
     {'key': 'curve', 'group': 'PICTURE', 'label': 'Curve', 'type': 'choice',
-     'choices': [list(c) for c in CURVES], 'default': 'spline'},
+     'choices': [list(c) for c in CURVES], 'default': 'spline',
+     'help': 'The tone mapping function. With ST 2094-40, an HDR10+ film that sends its own curve '
+             'for each scene is mapped with that curve, adapted to this display.'},
     {'key': 'brightness', 'group': 'PICTURE', 'label': 'Brightness', 'type': 'number',
      'unit': 'EV', 'min': -2, 'max': 2, 'step': 0.25, 'default': 0,
      'help': 'Exposure before the curve, in stops.'},

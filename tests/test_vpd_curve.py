@@ -106,13 +106,13 @@ class CurveTest(unittest.TestCase):
     def test_gain_floor(self):
         # light modulation on: the output curve is scaled for the 20-nit floor (out_scale 8),
         # so white sits at 1250 nits of its input: the highlights above it need gains below 64
-        head, pts = self.dump(4000, 50, display_peak=100, light=1)
+        head, pts = self.dump(4000, 50, display_peak=100, light=1, display_black=0)
         self.assertAlmostEqual(head['out_scale'], 8, delta=0.01)   # 156.25 / 20, on a point of the curve
         self.assertLess(self.at(pts, 1500), self.at(pts, 2500) - 1)
         self.assertLess(self.at(pts, 2500), self.at(pts, 4000) - 1)
         self.assertAlmostEqual(self.at(pts, 4000), 100, delta=3)   # a gain near 20: steps of 2.5 %
         # gain_min 64 (the engine before): white from 1274 nits up
-        _, old = self.dump(4000, 50, display_peak=100, light=1, gain_min=64)
+        _, old = self.dump(4000, 50, display_peak=100, light=1, gain_min=64, display_black=0)
         self.assertEqual(self.at(old, 1500), self.at(old, 2500))
         # a display above 157 nits without light modulation never needed them: the same curve
         _, a = self.dump(4000, 50, display_peak=200)
@@ -165,6 +165,25 @@ class CurveTest(unittest.TestCase):
         # a trim that only darkens needs no room: the output curve is the one without it
         h2, _ = self.dump(1200, 5, trim_s=0.9, trim_o=0, trim_p=1.1, **base)
         self.assertEqual(h2['out_scale'], h0['out_scale'])
+
+    def test_room_for_the_lift_toward_black(self):
+        # a display's black above zero lifts the curve's shadows; the gains reach it from ten
+        # times the black up (they did not: the output scale took the settings' lifts alone)
+        for peak in (48, 140, 200):
+            for black, lift in ((0.005, 0), (0.005, 0.25), (0.02, 0)):
+                head, pts = self.dump(1000, 5, display_peak=peak, display_black=black, shadow_lift=lift)
+                for p in pts:
+                    if 10 * black <= p['x'] <= 100:
+                        self.assertAlmostEqual(p['nits'], p['want'], delta=0.03 * p['want'] + 0.002,
+                                               msg=f"display {peak}, black {black}, lift {lift}: at {p['x']} nits of input")
+        # no black, no lift: no room taken (the output curve as before)
+        h0, _ = self.dump(1000, 5, display_peak=140, display_black=0)
+        self.assertAlmostEqual(h0['out_scale'], 156.25 / 140, delta=0.03)
+        # the room is at most 2: a very high black is reached only so far
+        h1, _ = self.dump(1000, 5, display_peak=140, display_black=0.005)
+        h2, _ = self.dump(1000, 5, display_peak=140, display_black=0.5)
+        self.assertGreater(h1['out_scale'], 1.1 * h0['out_scale'])
+        self.assertLessEqual(h2['out_scale'], 2.4 * h0['out_scale'])
 
     def test_peak_floor_on_a_dim_display(self):
         # a scene that fits a 50-nit display is shown as it is (the 92-nit floor compressed it)

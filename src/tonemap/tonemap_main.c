@@ -523,6 +523,17 @@ module_param(curves_exact, uint, 0444);
 MODULE_PARM_DESC(curves_exact, "frames shown with their own tagged curve");
 module_param(curves_fallback, uint, 0444);
 MODULE_PARM_DESC(curves_fallback, "frames shown with the newest curve, theirs not there yet");
+/* The last such frame, to tell the kinds of miss apart (seen 2026-12-15:
+ * every frame for minutes, the cause not found): the newest tagged curve
+ * behind the frame shown means the curves come late by that many frames;
+ * at or past it, this one frame's curve was never made. */
+static uint miss_shown, miss_slot, miss_newest, tagged_newest;
+module_param(miss_shown, uint, 0444);
+MODULE_PARM_DESC(miss_shown, "the last frame shown without its own curve (captured frame number)");
+module_param(miss_slot, uint, 0444);
+MODULE_PARM_DESC(miss_slot, "... the frame whose curve was in its place");
+module_param(miss_newest, uint, 0444);
+MODULE_PARM_DESC(miss_newest, "... the newest frame a tagged curve had come for");
 
 static u32 clamp_gain(long v)
 {
@@ -566,8 +577,12 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 		own = tagged[shown % TAGGED].seq == shown;
 		if (own)
 			curves_exact++;
-		else
+		else {
 			curves_fallback++;
+			miss_shown = shown;
+			miss_slot = tagged[shown % TAGGED].seq;
+			miss_newest = tagged_newest;
+		}
 	}
 	for (i = 0; i < VP_TM_POINTS; i++)
 		gain[i] = own ? tagged[shown % TAGGED].gain[i] :
@@ -719,6 +734,7 @@ static ssize_t tm_write(struct file *file, const char __user *buf, size_t len, l
 	client_valid = true;
 	if ((c->flags & VP_TM_CURVE_SEQ) && c->seq) {	/* for one captured frame */
 		tagged[c->seq % TAGGED].seq = c->seq;
+		tagged_newest = c->seq;
 		tagged[c->seq % TAGGED].sat = client_sat;
 		memcpy(tagged[c->seq % TAGGED].gain, client_gain, sizeof(client_gain));
 		tagged_at = jiffies;

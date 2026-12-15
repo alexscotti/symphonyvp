@@ -333,15 +333,27 @@ static void sat_apply(u32 want)
 	WRITE_ONCE(sat_now, want);
 }
 
-/* The HDR block's chroma gain table, for measuring what it does on this chip
- * (not used for the picture yet): 65 numbers, 0x400 as one in the kernel's
- * own tables, indexed by luminance or by max(R,G,B) (set_hdr2_v0.c,
- * set_c_gain: VD1_HDR2_CTRL bit 0 enables it, bit 12 picks the index). The
- * kernel loads its table and leaves it off on this path, and switches it off
- * again whenever it sets the HDR mode up, so the hook looks every frame.
+/* The HDR block's chroma gain table, loadable by hand (not used for the
+ * picture). The kernel loads its own table and leaves it off on this path
+ * (set_hdr2_v0.c, set_c_gain: VD1_HDR2_CTRL bit 0 enables it, bit 12 picks the
+ * index), and switches it off again whenever it sets the HDR mode up, so the
+ * hook looks every frame.
  *   cg_lut   the 65 numbers
  *   cg_mode  0 the kernel's state (left alone; a table the module switched on
  *            is switched off), 1 on, indexed by luminance, 2 on, by max(R,G,B)
+ * Measured on the Cube 2026-12-14 (a paused UHD Blu-ray frame, standard Dolby
+ * Vision in, the output pictured with wb_capture):
+ *   - a number is the pixel's colour around its luminance times n / 0x400:
+ *     0x3ff everywhere is the picture bit for bit as with the table off,
+ *     0x200 0.503 of the chroma, 0x600 1.40 (some of it clipped), 0 grey;
+ *     luminance within 1 %, grey pixels untouched;
+ *   - by luminance, entry k is for the SOURCE's luminance, before the gain,
+ *     at PQ k / 64 (a table of 1.0 below entry k and 0 from it, the gain flat:
+ *     the picture turns grey from PQ 0.196 0.264 0.326 0.384 0.443 0.501
+ *     0.563 0.620 for k / 64 = 0.188 to 0.625 in steps of 0.0625; with the
+ *     gain doubled the step stays at the same source light);
+ *   - by max(R,G,B) the axis is another, far more compressed (k = 32 all
+ *     grey, k = 48 grey from about half of white): not measured further.
  */
 #define VD1_HDR2_CTRL 0x3800
 #define VD1_CGAIN_LUT_ADDR_PORT 0x3822
@@ -368,8 +380,8 @@ static void cg_apply(void)
 	if (!mode && !cg_ours)
 		return;
 	ctrl = VSYNC_RD_MPEG_REG(VD1_HDR2_CTRL);
-	if (!mode || cg_n != CG_POINTS) {
-		VSYNC_WR_MPEG_REG(VD1_HDR2_CTRL, ctrl & ~1u);
+	if (!mode || cg_n != CG_POINTS) {		/* as the kernel leaves it: off, by luminance */
+		VSYNC_WR_MPEG_REG(VD1_HDR2_CTRL, ctrl & ~(1u | 1u << 12));
 		cg_ours = false;
 		return;
 	}
@@ -798,7 +810,7 @@ static void __exit tonemap_exit(void)
 	index_apply(false);			/* and the kernel's index */
 	sat_restore();				/* and its matrix */
 	if (cg_ours)				/* and its chroma gain table off */
-		aml_write_vcbus(VD1_HDR2_CTRL, aml_read_vcbus(VD1_HDR2_CTRL) & ~1u);
+		aml_write_vcbus(VD1_HDR2_CTRL, aml_read_vcbus(VD1_HDR2_CTRL) & ~(1u | 1u << 12));
 	/* Let a vsync already inside the hook finish before the code goes away. */
 	msleep(200);
 	misc_deregister(&tm_dev);

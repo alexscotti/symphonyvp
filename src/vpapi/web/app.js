@@ -295,7 +295,7 @@ function renderLive() {
     ['Signal', `${i.width}x${i.height} ${i.rate ?? '?'} Hz`],
     ['Format', `${i.colour_format ?? '?'}, ${i.depth ?? '?'}-bit`],
     ['Transfer', i.lldv ? `PQ (Dolby Vision low latency${i.lldv_target_nits ? `, mapped to ${i.lldv_target_nits} nits by the source` : ''})`
-                        : i.eotf + (i.dolby_vision ? ' (Dolby Vision)' : '')],
+                        : i.eotf + (i.dolby_vision ? ' (Dolby Vision)' : i.hdr10plus ? ' (HDR10+)' : '')],
     ['Measured', measuredText(s.measured)],
   ] : [['Signal', 'none']]);
   const o = s.output;

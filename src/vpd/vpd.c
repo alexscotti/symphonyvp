@@ -56,6 +56,8 @@
  * --dv-peak 1 (the default): a standard Dolby Vision picture's own figure for
  * its shot (the frame record's dv_max) is the peak, steady through the shot and
  * changed at once with it; 0: the measured peak, as for every other input.
+ * --hp-peak 1 (the default): an HDR10+ input's own figure for its scene (the
+ * frame record's hp.peak) is the peak in the same way; 0: the measured peak.
  * --dv-trim 1: such a picture's trims (its metadata's level 2) are applied:
  * slope, offset and power to the curve's output, saturation gain to the
  * picture's saturation (frame_trim); 0 (the default): not.
@@ -310,6 +312,7 @@ struct opts {
 	double peak_limit;	/* the measured peak is at most: 0 itself, 1 MaxCLL, 2 the mastering peak */
 	double dv_peak;		/* a standard Dolby Vision picture: 1 its own shot peak is the peak, 0 the measured one */
 	double dv_trim;		/* ... 1: its trims (level 2) are applied to the curve; 0 (default): not */
+	double hp_peak;		/* an HDR10+ input: 1 its scene's own peak is the peak, 0 the measured one */
 	double trim_s, trim_o, trim_p;	/* the frame's trim, set per frame (not settings): slope, offset, power; 1 0 1: none */
 	double trim_sat;	/* ... and its saturation (1: none) */
 	double trim_cw;		/* a chroma weight by hand, for --dump-lut3d (a of lut3d_cw; 0: none) */
@@ -395,6 +398,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "peak_limit", &o->peak_limit, 0, 2 },
 		{ "dv_peak", &o->dv_peak, 0, 1 },
 		{ "dv_trim", &o->dv_trim, 0, 1 },
+		{ "hp_peak", &o->hp_peak, 0, 1 },
 		{ "trim_cw", &o->trim_cw, -1, 1 },	/* CW_MAX */
 		{ "trim_s", &o->trim_s, 0.25, 2 },	/* a trim by hand, for --dump-curve (the engine sets its own per frame) */
 		{ "trim_o", &o->trim_o, -0.5, 0.5 },
@@ -515,6 +519,8 @@ static double fixed_of(const struct opts *o)
 		return 0;
 	return o->fixed_peak;
 }
+#define HP_FIGURES 25		/* struct vp_tm_hp's figures (all but its pad), as recorded */
+_Static_assert(sizeof(struct vp_tm_hp) == (HP_FIGURES + 1) * sizeof(uint16_t), "struct vp_tm_hp");
 #define META_MIN_NITS 50	/* a MaxCLL or mastering peak below this is not believed */
 
 /* Exposure before the curve: Brightness and this frame's Dark Scene Boost. */
@@ -712,6 +718,7 @@ struct engine {
 	uint64_t last_ns;		/* the last measured frame's time (a gap: start afresh) */
 	int lldv_quiet;			/* another engine counts these pictures for the LLDV target */
 	uint32_t dv_max;		/* the shot peak the last frame carried (0: none) */
+	uint32_t hp_scene;		/* an HDR10+ input: the last frame's scene (hp_scene_of; 0: none) */
 };
 
 struct step {
@@ -880,6 +887,23 @@ static void opts_trim(struct opts *ob, const struct step *st)
 	ob->trim_sat = st->trim[3];
 }
 
+#define HP_PEAK_STEP 16		/* nits: an HDR10+ figure's step */
+#define HP_PEAK_TOP (255 * HP_PEAK_STEP)
+
+/* An HDR10+ frame's scene, as a number that changes when its figures do
+ * (never 0): the scene's figures are the same on every frame of it (seen on
+ * the Cube 2026-12-15: 3595 frames of a film, 32 sets of figures, each from a
+ * cut to the next). */
+static uint32_t hp_scene_of(const struct vp_tm_hp *h)
+{
+	uint32_t x = 2166136261u;
+	const uint16_t *v = &h->flags;
+
+	for (unsigned i = 1; i < HP_FIGURES; i++)	/* not the flags: the source's graphics come and go */
+		x = (x ^ v[i]) * 16777619u;
+	return x ? x : 1;
+}
+
 /* One frame through the engine: measure, smooth, the curve in `c`. 0 when the
  * frame is empty (nothing to measure). The live loop and --replay share it. */
 static int engine_frame(struct engine *e, const struct opts *o,
@@ -934,12 +958,31 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	} else {
 		e->dv_max = 0;
 	}
+	/* An HDR10+ input says the same of its scene: the value 99.98 % of the
+	 * scene's pixels stay under (16 nits a step, rounded to the nearest: the
+	 * half step is added). Its figures changing is a new scene. A figure at
+	 * the top of its range says "this much or more": the measured peak then. */
+	int hp_cut = 0;
+	if (o->hp_peak > 0 && (f->hp.flags & VP_TM_HP_VALID)) {
+		uint32_t scene = hp_scene_of(&f->hp);
+
+		if (f->hp.peak > 0 && f->hp.peak < HP_PEAK_TOP) {
+			double top = nits_to_pq(f->hp.peak + HP_PEAK_STEP / 2.0);
+
+			r->peak_pq = fmax(top, peak_floor(o));
+			r->raw_peak_pq = top;
+		}
+		hp_cut = e->hp_scene && e->hp_scene != scene;
+		e->hp_scene = scene;
+	} else {
+		e->hp_scene = 0;
+	}
 	frame_trim(o, f, r->trim);
 	/* A gap in the frames (an HDMI re-sync, another stream; a pause still
 	 * delivers frames): nothing is carried over from before it. */
 	int gap = e->last_ns && f->time_ns > e->last_ns && f->time_ns - e->last_ns > GAP_NS;
 	e->last_ns = f->time_ns;
-	if (dv_cut)
+	if (dv_cut || hp_cut)
 		gap = 1;
 	if (gap && e->s_peak >= 0) {
 		e->s_peak = -1;
@@ -1426,6 +1469,14 @@ static void frame_json_fields(FILE *j, uint32_t frame, double t, const struct st
 					f->dv_trim[i][2], f->dv_trim[i][3], f->dv_trim[i][4], f->dv_trim[i][5]);
 			fprintf(j, "]");
 		}
+		if (f->hp.flags & VP_TM_HP_VALID) {	/* the struct's figures, in its order */
+			const uint16_t *v = &f->hp.flags;
+
+			fprintf(j, ",\"hp\":[");
+			for (unsigned i = 0; i < HP_FIGURES; i++)
+				fprintf(j, "%s%u", i ? "," : "", v[i]);
+			fprintf(j, "]");
+		}
 	}
 }
 
@@ -1558,6 +1609,20 @@ static int replay(const char *path, const struct opts *o)
 				f.dv_trim[k / 6][k % 6] = (uint16_t)v;
 				if (k % 6 == 5)
 					f.dv_trims = k / 6 + 1;
+				q = end;
+				while (*q == ',' || *q == ' ')
+					q++;
+			}
+		}
+		if ((m = json_val(line, "hp")) && *m == '[') {
+			uint16_t *v = &f.hp.flags;
+			char *end;
+			q = m + 1;
+			for (unsigned k = 0; k < HP_FIGURES; k++) {
+				unsigned long x = strtoul(q, &end, 10);
+				if (end == q)
+					break;
+				v[k] = (uint16_t)x;
 				q = end;
 				while (*q == ',' || *q == ' ')
 					q++;
@@ -2366,7 +2431,7 @@ int main(int argc, char **argv)
 		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
 		.gain_min = VP_TM_GAIN_MIN,
 		.knee_default = 0.4, .knee_min = 0.1, .knee_max = 0.8, .slope_tuning = 1.5,
-		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
+		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1, .hp_peak = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL, *dump_lut = NULL;
 	for (int a = 1; a < argc; a++) {

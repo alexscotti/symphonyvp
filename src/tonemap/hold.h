@@ -42,6 +42,11 @@ bool dvmeta_active(void);	/* such an input is being read */
 struct dvm_info;
 void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
 		const s32 *a, const s32 *g, const struct dvm_info *d);
+/* hp.c: an HDR10+ input's figures, read from each captured frame (interrupt
+ * context) and put into the records by the frame's capture count. */
+void hp_frame(struct vframe_s *vf, u32 seq);
+void hp_fill(u32 seq, struct vp_tm_frame *r);
+void hp_reset(void);
 int dvmeta_init(void);
 void dvmeta_exit(void);
 /* tonemap_main.c: a VP_TM_CAPTURED record for the daemon; the bars the

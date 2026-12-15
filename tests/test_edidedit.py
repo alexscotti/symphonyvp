@@ -220,7 +220,7 @@ class ApiTest(unittest.TestCase):
         self.srv = vpapi.Server(('127.0.0.1', 0), vpapi.Handler)
         self.srv.store = vpapi.Store(os.path.join(d, 'settings.json'), os.path.join(d, 'run'),
                                      kernel_params=os.path.join(d, 'params'))
-        self.srv.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies
+        self.srv.store.change(lambda d: d['processor'].update(edid_dv='edid', edid_hdr10plus='edid'))   # exact copies
         self.loads = []
         self.srv.edid = vpapi.InputEdid(self.srv.store, d, os.path.join(d, 'builtin.bin'),
                                         read_display=lambda: SAMSUNG, loader=self.loads.append)

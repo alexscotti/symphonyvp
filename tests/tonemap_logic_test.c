@@ -8,6 +8,7 @@
 #include <string.h>
 #include "capture_math.h"
 #include "dvmeta_math.h"
+#include "hp_math.h"
 #include "sat_math.h"
 
 static int fails;
@@ -248,6 +249,33 @@ int main(void)
 		      "%x %x", sat_coef(4000, 6144), sat_coef((u32)(-4000 & 0x1fff), 6144));
 		CHECK("sat_clamp", sat_clamp(0) == VP_TM_SAT_MIN && sat_clamp(4000) == 4000 && sat_clamp(1u << 20) == VP_TM_SAT_MAX, "clamp");
 		CHECK("sat_other_bits_kept", sat_lo(0xe0000000u | 1024u << 16 | 100, 2048) == (0xe0000000u | 1024u << 16 | 50), "bits lost");
+	}
+	{	/* an HDR10+ packet as the Cube's receiver handed it on (a film, 2026-12-15) */
+		static const u8 raw[HP_RAW] = {
+			0x81, 0x01, 0x1b, 0x00, 0x77, 0x8b, 0x84, 0x90, 0x40, 0x01, 0x00, 0x36, 0x5d, 0x00, 0x00, 0x01,
+			0x04, 0x07, 0x2d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40 };
+		u8 b[HP_RAW];
+		struct vp_tm_hp h;
+		bool ok = hp_parse(raw, &h);
+
+		CHECK("hp_parse", ok && h.flags == (VP_TM_HP_VALID | VP_TM_HP_NO_DELAY) && h.peak == 864 && h.avg == 16 &&
+		      h.target == 0 && h.dist[0] == 0 && h.dist[1] == 864 && h.dist[2] == 93 && h.dist[5] == 16 &&
+		      h.dist[8] == 720 && h.anchors == 0 && h.knee_x == 0 && h.knee_y == 0 && h.pad == 0,
+		      "%d flags %u peak %u avg %u dist %u %u %u", ok, h.flags, h.peak, h.avg, h.dist[1], h.dist[2], h.dist[8]);
+		memcpy(b, raw, HP_RAW);		/* a curve: knee (513, 258), 3 anchors, for a 416-nit display, graphics on */
+		b[8] = 0x40 | 13 << 1; b[19] = 3 << 4 | 513 >> 6; b[20] = (513 & 63) << 2 | 258 >> 8; b[21] = 258 & 255;
+		b[22] = 10; b[23] = 20; b[24] = 30; b[25] = 99; b[31] = 0x80;
+		ok = hp_parse(b, &h);
+		CHECK("hp_parse_curve", ok && h.flags == (VP_TM_HP_VALID | VP_TM_HP_OVERLAY) && h.target == 416 && h.knee_x == 513 &&
+		      h.knee_y == 258 && h.anchors == 3 && h.anchor[0] == 10 && h.anchor[2] == 30 && h.anchor[3] == 0,
+		      "%d flags %u target %u knee %u %u anchors %u: %u %u %u %u", ok, h.flags, h.target, h.knee_x, h.knee_y,
+		      h.anchors, h.anchor[0], h.anchor[1], h.anchor[2], h.anchor[3]);
+		memset(b, 0, HP_RAW);
+		CHECK("hp_parse_none", !hp_parse(b, &h) && h.flags == 0 && h.peak == 0, "figures from no packet");
+		memcpy(b, raw, HP_RAW); b[6] = 0x85;		/* another vendor's packet */
+		CHECK("hp_parse_other_oui", !hp_parse(b, &h) && h.flags == 0, "another vendor's packet taken");
+		memcpy(b, raw, HP_RAW); b[8] = 0x00;		/* application version 0 */
+		CHECK("hp_parse_version", !hp_parse(b, &h), "application version 0 taken");
 	}
 	return fails != 0;
 }

@@ -274,7 +274,7 @@ PROCESSOR_SCHEMA = [
      'help': "What the HDMI input tells the source it can show. Follow Display: a copy "
              "of the display's EDID (HDMI OUT), following a change of display. Built-in: "
              'everything the input takes (up to 4K60, HDR10, HLG). Custom: an uploaded EDID. '
-             'Dolby Vision below decides the Dolby Vision each one offers.'},
+             'Dolby Vision and HDR10+ below decide what each one offers of those.'},
     {'key': 'screen_mode', 'group': 'SCREEN', 'label': 'Screen', 'type': 'choice',
      'choices': [['off', 'Off'], ['shift', 'Image Shift'], ['anamorphic', 'Anamorphic Lens'],
                  ['stretch', 'Stretch'], ['panorama', 'Panorama']], 'default': 'off',
@@ -389,6 +389,12 @@ PROCESSOR_SCHEMA = [
      'unit': 'nits', 'choices': [[n, f'{n:,}'] for n in edidedit.LLDV_ALL], 'default': 3857,
      'when': {'edid_dv': ['standard', 'lldv'], 'lldv_mode': 'custom'},
      'help': 'The peak the player maps the picture to: every value the Dolby Vision block can hold.'},
+    {'key': 'edid_hdr10plus', 'group': 'INPUT', 'label': 'HDR10+', 'type': 'choice',
+     'choices': [['on', 'Offered'], ['edid', 'As the EDID has it']], 'default': 'on',
+     'help': 'Offered: the EDID above also offers HDR10+ (when it offers HDR10), so a player may '
+             'send a film\'s HDR10+ figures with the picture: each scene\'s own peak, which the '
+             'processor takes in place of the one it measures frame by frame. As the EDID has it: '
+             'nothing added (HDR10+ only if the EDID has its own block).'},
 ]
 KNEE = {'low': 0.2, 'medium': 0.4, 'high': 0.7}
 KNEE_RANGE = {'narrow': (0.2, 0.7), 'normal': (0.1, 0.8), 'wide': (0.05, 0.9)}
@@ -1011,6 +1017,17 @@ def input_lldv():
     return False
 
 
+def input_hdr10plus():
+    """Is the source sending HDR10+ (its packet beside the HDR10 picture)? From
+    the same attribute, read the same way (see input_lldv)."""
+    for attempt in range(3):
+        if 'hdr10plus' in (read_text(RX_HDR_STATUS) or '').lower():
+            return True
+        if attempt < 2:
+            time.sleep(LLDV_REREAD_S)
+    return False
+
+
 DV_PICTURE = '/run/symphonyvp/dv_picture'
 
 
@@ -1054,6 +1071,8 @@ def input_signal():
             # SDR: an SDR input has none
             **(hdr_metadata() if kind != 'SDR' else {}),
             'lldv': lldv,
+            # HDR10+: an HDR10 picture with each scene's own figures beside it
+            'hdr10plus': kind == 'PQ' and not dolby_vision and input_hdr10plus(),
             # a standard (TV-led) Dolby Vision input: does its picture arrive whole?
             # (vpin: 'ok', or 'damaged' when the source still sends it converted
             # after the input was re-announced; absent while not known or not such an input)
@@ -1223,7 +1242,8 @@ class InputEdid:
     def target(self):
         """(edid bytes, source, note) for the settings and the display now:
         the base EDID (the mode), with our Dolby Vision block unless the
-        setting leaves the EDID as it is."""
+        setting leaves the EDID as it is, and an HDR10+ block when that
+        setting asks for one."""
         raw, source, note = self.base()
         dv = self.store.data['processor'].get('edid_dv', 'standard')
         if raw and dv != 'edid':
@@ -1232,6 +1252,11 @@ class InputEdid:
                                       'low_latency' if dv == 'lldv' else 'standard+low_latency')
             except edidedit.EditError as e:
                 note = ' '.join(x for x in (note, f'Dolby Vision not added: {e}.') if x)
+        if raw and self.store.data['processor'].get('edid_hdr10plus', 'on') == 'on':
+            try:
+                raw = edidedit.add_hdr10plus(raw)
+            except edidedit.EditError as e:
+                note = ' '.join(x for x in (note, f'HDR10+ not added: {e}.') if x)
         # A frame packed 3D input arriving as 4:2:2 comes out of the receiver
         # with its chroma unsplit (every colour on one green-magenta axis,
         # measured 2026-12-08; 4:4:4 and 2D 4:2:2 are right). While vpin

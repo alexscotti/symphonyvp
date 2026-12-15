@@ -845,7 +845,8 @@ def dashboard_model(status, profile_name):
     i = s.get('input') or {}
     if i.get('present'):
         transfer = ('PQ (Dolby Vision low latency)' if i.get('lldv')
-                    else (i.get('eotf') or '?') + (' (Dolby Vision)' if i.get('dolby_vision') else ''))
+                    else (i.get('eotf') or '?') + (' (Dolby Vision)' if i.get('dolby_vision')
+                                                   else ' (HDR10+)' if i.get('hdr10plus') else ''))
         rate = i.get('rate')
         inp = [('Signal', f"{i.get('width')}x{i.get('height')} {('%g' % rate) if rate else '?'} Hz"),
                ('Format', f"{i.get('colour_format') or '?'}, {i.get('depth') or '?'}-bit"),

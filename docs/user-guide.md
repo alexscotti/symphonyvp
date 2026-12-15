@@ -100,9 +100,9 @@ HDMI input shows it. **Setup > Input EDID** chooses that EDID:
 
 | Choice | What the source sees |
 |---|---|
-| Follow Display (default) | A copy of your display's EDID, with **Dolby Vision** below. Change the display and the source is told at once. |
+| Follow Display (default) | A copy of your display's EDID, with **Dolby Vision** and **HDR10+** below. Change the display and the source is told at once. |
 | Built-in | Everything the box takes in: up to 4K60, HDR10 and HLG. |
-| Custom | An EDID file you upload (choose Custom, then **Upload EDID file**), with **Dolby Vision** below. |
+| Custom | An EDID file you upload (choose Custom, then **Upload EDID file**), with **Dolby Vision** and **HDR10+** below. |
 
 Follow Display passes on everything else the display says, including what the box
 cannot take in (above 4K60, HDMI 2.1 features), and an SDR
@@ -167,6 +167,16 @@ the box makes the player start its output again, three times at most, and
 the status then says the picture is damaged (`dolby_vision_picture` in the
 [API](api.md)). A CoreELEC player needs its own Dolby Vision setting on
 TV-led for this.
+
+**HDR10+.** With **Setup > HDR10+** on Offered (the default), the EDID also
+offers HDR10+ whenever it offers HDR10, and a player that has it sends an
+HDR10+ film as HDR10 with each scene's own figures beside the picture.
+SymphonyVP tone maps the picture as it does HDR10 and takes the peak from
+those figures: the scene's own, known from its first frame and steady
+through it, where a measured peak moves from frame to frame; new figures are
+a scene cut. Look-ahead works as for HDR10. The status shows `PQ (HDR10+)`.
+As the EDID has it leaves the EDID alone. A film with both Dolby Vision and
+HDR10+ arrives as whichever the player prefers.
 
 **Edit EDID** opens an editor. Load the display's EDID, the one the input
 presents, the built-in or custom one, or an EDID file; switch HDR10, HLG,
@@ -402,7 +412,9 @@ the same frames.
 ## What it does today, and does not
 
 - HDR10 input is tone mapped, and so is Dolby Vision, standard (TV-led) or
-  low latency (both offered by default, Dolby Vision under Input EDID). HLG input is not handled by
+  low latency (both offered by default, Dolby Vision under Input EDID).
+  HDR10+ input is tone mapped as HDR10 with each scene's own peak; a tone
+  curve sent with it is not used. HLG input is not handled by
   SymphonyVP's curve yet; SDR input passes through.
 - The output follows the input's frame rate (23.976, 24, 25, 29.97, 30, 50,
   59.94 or 60) at the input's resolution, or the largest the display offers at

@@ -1,0 +1,70 @@
+SymphonyVP: an HDR10+ input's packet goes on with every frame
+
+A source sending HDR10+ sends an HDR10 picture and, with it, a vendor
+specific InfoFrame (OUI 90-84-8B) carrying each scene's own figures. The
+receiver reads the packet (its state says "hdr10plus = 1") but hands it to
+vdin only when the kernel's own HDR10+ handling is on, and that test is
+compiled out: hdmi_rx_drv.c asks `#ifdef AMLOGIC_MEDIA_ENHANCEMENT_VECM`,
+a macro nothing defines (the config symbol has CONFIG_ in front), so
+hdr10p_en is always false (seen on the Cube 2026-12-15: "hdr10P_en = 0"
+with enable_hdr10plus 1, and every frame's hdr10p_data all zero while an
+HDR10+ film played).
+
+That is how the tone mapper wants the picture: labelled HDR10, on the HDR10
+path its curve is in. What it lacks is the packet. With this the receiver
+copies the packet into the signal properties whenever one is being sent
+(zeroes when none is), and vdin puts it on every frame; the frame's signal
+type is left alone. tonemap.ko reads it there (hp.c).
+
+--- a/common_drivers/drivers/media/vin/tvin/hdmirx/hdmi_rx_drv.c
++++ b/common_drivers/drivers/media/vin/tvin/hdmirx/hdmi_rx_drv.c
+@@ -1244,6 +1244,11 @@
+ 	else
+ 		rx[port].vs_info_details.vsi_state = E_VSI_4K3D;
+ 
++	/* SymphonyVP: no HDR10+ packet now, none handed on */
++	if (rx[port].vs_info_details.vsi_state != E_VSI_HDR10PLUS)
++		memset(&prop->hdr10p_info.hdr10p_data, 0,
++		       sizeof(struct tvin_hdr10p_data_s));
++
+ 	switch (rx[port].vs_info_details.vsi_state) {
+ 	case E_VSI_DV10:
+ 	case E_VSI_DV15:
+@@ -1257,12 +1262,16 @@
+ 		}
+ 		break;
+ 	case E_VSI_HDR10PLUS:
+-		if (rx_info.hdr10p_en) {
++		if (rx_info.hdr10p_en)
+ 			prop->hdr10p_info.hdr10p_on = rx[port].vs_info_details.hdr10plus;
+-			memcpy(&prop->hdr10p_info.hdr10p_data,
+-				&rx_pkt[port].multi_vs_info[HDR10PLUS],
+-				sizeof(struct tvin_hdr10p_data_s));
+-		}
++		/* SymphonyVP: the packet goes on with the frames whether or not
++		 * the kernel's own HDR10+ handling is on (it is not: the test
++		 * above is for a macro nothing defines, and the picture then
++		 * runs as HDR10, as the tone mapper wants it).
++		 */
++		memcpy(&prop->hdr10p_info.hdr10p_data,
++			&rx_pkt[port].multi_vs_info[HDR10PLUS],
++			sizeof(struct tvin_hdr10p_data_s));
+ 		break;
+ 	case E_VSI_CUVAHDR:
+ 		prop->cuva_info.cuva_on = true;
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
+@@ -6476,6 +6476,13 @@
+ 		memcpy(&vf->prop.hdr10p_data,
+ 		       &devp->prop.hdr10p_info.hdr10p_data,
+ 		       sizeof(struct tvin_hdr10p_data_s));
++	} else {
++		/* SymphonyVP: the source's HDR10+ packet with every frame
++		 * (all zero: none), the frame itself left as HDR10.
++		 */
++		memcpy(&vf->prop.hdr10p_data,
++		       &devp->prop.hdr10p_info.hdr10p_data,
++		       sizeof(struct tvin_hdr10p_data_s));
+ 	}
+ }
+ 

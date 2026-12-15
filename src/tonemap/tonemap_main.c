@@ -83,6 +83,7 @@
 
 #include "tonemap_uapi.h"
 #include "hold.h"
+#include "sat_math.h"
 #include <linux/amlogic/media/vfm/vframe.h>
 
 /* L2 groundwork: describe the first captured frame after a reset (what vdin
@@ -284,6 +285,69 @@ static void index_apply(bool luma)
 	WRITE_ONCE(index_now, is_luma ? 1 : 0);	/* what the hardware is set to, not what was asked */
 }
 
+/* A standard Dolby Vision picture's saturation (the curve record's sat): P and
+ * T in the HDR block's input matrix times sat (sat_math.h). Written with the
+ * vsync's other registers, so it takes effect with the frame's gain. The
+ * kernel writes its own matrix whenever it sets the HDR mode up again, so the
+ * hook looks every frame while a saturation is in force: registers that are
+ * not what the module wrote are the kernel's own, the ones to scale. Any
+ * other input: the kernel's matrix, as it is. */
+u32 VSYNC_RD_MPEG_REG(u32 adr);
+int VSYNC_WR_MPEG_REG(u32 adr, u32 val);
+#define VD1_HDR2_MATRIXI_COEF00_01 0x3802	/* ... to COEF22, 0x3806 */
+static uint sat_force;
+module_param(sat_force, uint, 0644);
+MODULE_PARM_DESC(sat_force, "a standard Dolby Vision picture's saturation, 4096 as it is, whatever the curve says (0: the curve's)");
+static uint sat_now = VP_TM_SAT_ONE;
+module_param(sat_now, uint, 0444);
+MODULE_PARM_DESC(sat_now, "the saturation the input matrix is set to (4096: the kernel's matrix)");
+static uint sat_writes;
+module_param(sat_writes, uint, 0444);
+MODULE_PARM_DESC(sat_writes, "frames at which the input matrix was written");
+static u32 sat_base[SAT_REGS], sat_wrote[SAT_REGS];
+static bool sat_ours;				/* the matrix in the registers is a scaled one */
+
+static void sat_apply(u32 want)
+{
+	u32 now[SAT_REGS], out[SAT_REGS], force = READ_ONCE(sat_force);
+	bool wrote = false;
+	int i;
+
+	want = dvmeta_active() ? sat_clamp(force ? force : want) : VP_TM_SAT_ONE;
+	if (want == VP_TM_SAT_ONE && !sat_ours)
+		return;
+	for (i = 0; i < SAT_REGS; i++)
+		now[i] = VSYNC_RD_MPEG_REG(VD1_HDR2_MATRIXI_COEF00_01 + i);
+	if (!sat_ours || memcmp(now, sat_wrote, sizeof(now)))
+		memcpy(sat_base, now, sizeof(now));	/* the kernel's own (again) */
+	sat_matrix(sat_base, want, out);
+	for (i = 0; i < SAT_REGS; i++)
+		if (out[i] != now[i]) {
+			VSYNC_WR_MPEG_REG(VD1_HDR2_MATRIXI_COEF00_01 + i, out[i]);
+			wrote = true;
+		}
+	memcpy(sat_wrote, out, sizeof(out));
+	sat_ours = want != VP_TM_SAT_ONE;
+	if (wrote)
+		WRITE_ONCE(sat_writes, sat_writes + 1);
+	WRITE_ONCE(sat_now, want);
+}
+
+/* At unload: the kernel's matrix back, if the one there is still the module's. */
+static void sat_restore(void)
+{
+	int i;
+
+	if (!sat_ours)
+		return;
+	for (i = 0; i < SAT_REGS; i++)
+		if ((u32)aml_read_vcbus(VD1_HDR2_MATRIXI_COEF00_01 + i) != sat_wrote[i])
+			return;
+	for (i = 0; i < SAT_REGS; i++)
+		aml_write_vcbus(VD1_HDR2_MATRIXI_COEF00_01 + i, sat_base[i]);
+	sat_ours = false;
+}
+
 /* Starts as the kernel's static HDR->SDR curve (oo_y_lut_hdr_sdr_def). */
 static int lut[VP_TM_POINTS] = {
 	1600, 1600, 1600, 1600, 1600, 1600, 1600, 1600, 1600, 1600,
@@ -373,6 +437,7 @@ static struct aml_tmo_reg_sw *tmo;
 static DEFINE_SPINLOCK(state_lock);
 static DECLARE_WAIT_QUEUE_HEAD(frame_wait);
 static u32 client_gain[VP_TM_POINTS];		/* the newest curve */
+static u32 client_sat = VP_TM_SAT_ONE;		/* ... and its saturation */
 static unsigned long client_at;                /* jiffies of the last write */
 static bool client_valid;
 
@@ -385,7 +450,7 @@ MODULE_PARM_DESC(dropped, "records a slow reader lost");
 
 /* Tagged curves (look-ahead): kept by the captured frame they are for. */
 #define TAGGED 64
-static struct { u32 seq; u32 gain[VP_TM_POINTS]; } tagged[TAGGED];
+static struct { u32 seq; u32 sat; u32 gain[VP_TM_POINTS]; } tagged[TAGGED];
 static unsigned long tagged_at;			/* jiffies of the last tagged write */
 static uint curves_exact, curves_fallback;
 module_param(curves_exact, uint, 0444);
@@ -421,6 +486,7 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 {
 	unsigned long flags;
 	unsigned int total = 0, top = 0, src;
+	u32 sat;
 	bool use_client, publish, own = false;
 	u32 shown = hold_shown_seq();
 	int i;
@@ -440,6 +506,7 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 	for (i = 0; i < VP_TM_POINTS; i++)
 		gain[i] = own ? tagged[shown % TAGGED].gain[i] :
 			  use_client ? client_gain[i] : clamp_gain(READ_ONCE(lut[i]));
+	sat = own ? tagged[shown % TAGGED].sat : use_client ? client_sat : VP_TM_SAT_ONE;
 	src = own ? 2 : use_client;
 
 	for (i = 0; i < VP_TM_BINS; i++) {
@@ -478,6 +545,7 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 	}
 	spin_unlock_irqrestore(&state_lock, flags);
 
+	sat_apply(sat);
 	WRITE_ONCE(pixels, total);
 	WRITE_ONCE(peak_bin, top);
 	WRITE_ONCE(source, src);
@@ -579,10 +647,12 @@ static ssize_t tm_write(struct file *file, const char __user *buf, size_t len, l
 	spin_lock_irqsave(&state_lock, flags);
 	for (i = 0; i < VP_TM_POINTS; i++)
 		client_gain[i] = clamp_gain(c->gain[i]);
+	client_sat = sat_clamp(c->sat);
 	client_at = jiffies;
 	client_valid = true;
 	if ((c->flags & VP_TM_CURVE_SEQ) && c->seq) {	/* for one captured frame */
 		tagged[c->seq % TAGGED].seq = c->seq;
+		tagged[c->seq % TAGGED].sat = client_sat;
 		memcpy(tagged[c->seq % TAGGED].gain, client_gain, sizeof(client_gain));
 		tagged_at = jiffies;
 	}
@@ -671,6 +741,7 @@ static void __exit tonemap_exit(void)
 	WRITE_ONCE(tmo->pre_hdr10_tmo_alg, NULL);
 	vp_hdr_hist_window_set(0, 0, 0, 0, 0);	/* the whole frame again */
 	index_apply(false);			/* and the kernel's index */
+	sat_restore();				/* and its matrix */
 	/* Let a vsync already inside the hook finish before the code goes away. */
 	msleep(200);
 	misc_deregister(&tm_dev);

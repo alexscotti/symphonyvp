@@ -216,6 +216,48 @@ class LookaheadTest(unittest.TestCase):
         w = (pq(600) - pq(250)) / (pq(600) - pq(100))
         self.assertAlmostEqual(on, expect(off, 250, 0.005, w), delta=0.004)
 
+    def test_dolby_vision_saturation_gain(self):
+        """The trims' saturation gain, with the Dolby Vision Trims setting: the trim with the
+        highest target alone, (v - 2048) / 4096 times a weight by the display's peak, the trim's
+        target and the source's peak. The weights here are the reference (CM v2.9)."""
+        m1, m2, c1, c2, c3 = 2610 / 16384, 2523 / 4096 * 128, 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+        def nits(code):
+            x = (code / 4095) ** (1 / m2)
+            return 10000 * (max(x - c1, 0) / (c2 - c3 * x)) ** (1 / m1)
+        def frames(trims, src=3696):
+            return [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b90=3000), 'dvmax': 3079,
+                     'dvsm': src, 'dvtr': trims} for i in range(30)]
+        def sat(la, fr, display_code, **kw):
+            return self.replay(la, fr, display_peak=round(nits(display_code), 3), display_black=0.005,
+                               **kw)[20].get('sat', 1.0)
+        one = [2081, 2048, 2048, 2048, 2048, 2048 - 1000]
+        # (display, target, source peak) -> weight, as measured
+        for display, target, src, w in ((2055, 2081, 3696, 0.559), (2315, 2081, 3696, 0.374), (2575, 2081, 3696, 0.218),
+                                        (2315, 2575, 3696, 0.511), (2315, 3079, 3696, 0.685), (3095, 2081, 3696, 0.0),
+                                        (2315, 2081, 3079, 0.267), (2575, 2851, 3079, 0.152), (2315, 2081, 4095, 0.384)):
+            for la in (0, 6):
+                got = sat(la, frames([target] + one[1:], src), display, dv_trim=1)
+                self.assertAlmostEqual(got, 1 - 1000 / 4096 * w, delta=0.004,
+                                       msg=f'lookahead {la}, display {display}, target {target}, source {src}')
+        # the figure read from a disc (1935): a little less saturation on a 100-nit display
+        disc = sat(0, frames([2081, 1382, 2069, 1611, 2048, 1935]), 2081, dv_trim=1)
+        self.assertAlmostEqual(disc, 1 - 113 / 4096 * 0.54, delta=0.002)
+        # raised as well as lowered, by the same amount
+        up = sat(0, frames([2081, 2048, 2048, 2048, 2048, 2048 + 1000]), 2315, dv_trim=1)
+        self.assertAlmostEqual(up, 1 + 1000 / 4096 * 0.374, delta=0.004)
+        # two trims: the one with the highest target alone, in either order
+        for two in (one + [2851, 2048, 2048, 2048, 2048, 2048 + 400], [2851, 2048, 2048, 2048, 2048, 2048 + 400] + one):
+            self.assertAlmostEqual(sat(0, frames(two), 2315, dv_trim=1), 1 + 400 / 4096 * 0.604, delta=0.004)
+        # the setting off, no trim, or a trim that says "none": the picture's own saturation
+        self.assertEqual(sat(0, frames(one), 2315), 1.0)
+        self.assertEqual(sat(0, frames([2081, 1382, 2069, 1611, 2048, 2048]), 2315, dv_trim=1), 1.0)
+        bare = [{k: v for k, v in x.items() if k not in ('dvtr', 'dvsm')} for x in frames(one)]
+        self.assertEqual(sat(0, bare, 2315, dv_trim=1), 1.0)
+        # a display dimmer than any measured: more of it, never more than the whole figure
+        dim = sat(0, frames(one), 1800, dv_trim=1)
+        self.assertLess(dim, 1 - 1000 / 4096 * 0.559)
+        self.assertGreaterEqual(dim, 1 - 1000 / 4096 - 0.001)
+
     def test_lldv_target_is_a_ceiling(self):
         # the player mapped the picture to 1037 nits; a few pixels read above it (bin 100: about 1300)
         frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b100=3000)} for i in range(30)]

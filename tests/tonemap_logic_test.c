@@ -8,6 +8,7 @@
 #include <string.h>
 #include "capture_math.h"
 #include "dvmeta_math.h"
+#include "sat_math.h"
 
 static int fails;
 #define CHECK(name, cond, ...) do { if (cond) printf("ok %s\n", name); \
@@ -224,6 +225,29 @@ int main(void)
 		memset(top, 0, sizeof(top));		/* a black picture that is not Dolby Vision */
 		n = dvm_extract(top, 11520, 3840, 4, DVM_M_RGB, pk, DVM_MAX_PKTS);
 		CHECK("dvm_black", dvm_assemble(pk, n, pay, sizeof(pay)) < 0, "metadata found in black");
+	}
+	{	/* a standard Dolby Vision picture's saturation in the input matrix */
+		/* I P T -> L' M' S' measured from a disc: 1024 100 210 / 1024 -117 136 / 1024 33 -693 */
+		const u32 base[SAT_REGS] = { 1024u << 16 | 100, 210u << 16 | 1024, (u32)(-117 & 0x1fff) << 16 | 136,
+					     1024u << 16 | 33, (u32)(-693 & 0x1fff) };
+		u32 out[SAT_REGS], half[SAT_REGS], up[SAT_REGS];
+
+		sat_matrix(base, VP_TM_SAT_ONE, out);
+		CHECK("sat_one_is_the_matrix", !memcmp(out, base, sizeof(out)), "changed at 1.0");
+		sat_matrix(base, 2048, half);
+		CHECK("sat_half", half[0] == (1024u << 16 | 50) && half[1] == (105u << 16 | 1024) &&
+		      half[2] == ((u32)(-59 & 0x1fff) << 16 | 68) && half[3] == (1024u << 16 | 17) &&
+		      half[4] == (u32)(-347 & 0x1fff), "%x %x %x %x %x", half[0], half[1], half[2], half[3], half[4]);
+		sat_matrix(base, 4055, out);	/* 0.99 */
+		CHECK("sat_099", out[0] == (1024u << 16 | 99) && out[1] == (208u << 16 | 1024) &&
+		      out[2] == ((u32)(-116 & 0x1fff) << 16 | 135) && out[3] == (1024u << 16 | 33) &&
+		      out[4] == (u32)(-686 & 0x1fff), "%x %x %x %x %x", out[0], out[1], out[2], out[3], out[4]);
+		sat_matrix(base, 6144, up);
+		CHECK("sat_up", up[1] == (315u << 16 | 1024) && up[4] == (u32)(-1040 & 0x1fff), "%x %x", up[1], up[4]);
+		CHECK("sat_coef_limits", sat_coef(4000, 6144) == 4095 && sat_coef((u32)(-4000 & 0x1fff), 6144) == (u32)(-4096 & 0x1fff),
+		      "%x %x", sat_coef(4000, 6144), sat_coef((u32)(-4000 & 0x1fff), 6144));
+		CHECK("sat_clamp", sat_clamp(0) == VP_TM_SAT_MIN && sat_clamp(4000) == 4000 && sat_clamp(1u << 20) == VP_TM_SAT_MAX, "clamp");
+		CHECK("sat_other_bits_kept", sat_lo(0xe0000000u | 1024u << 16 | 100, 2048) == (0xe0000000u | 1024u << 16 | 50), "bits lost");
 	}
 	return fails != 0;
 }

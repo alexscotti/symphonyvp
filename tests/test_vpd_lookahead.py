@@ -204,9 +204,9 @@ class LookaheadTest(unittest.TestCase):
         self.assertEqual(top[40]['cut'], 1)
 
     def test_hdr10plus_film_curve(self):
-        """An HDR10+ scene that sends its own curve is mapped with it by the ST 2094-40 curve,
-        frame by frame, with the look-ahead too; a scene without one, another curve, or
-        hp_curve off: the curve as for HDR10."""
+        """An HDR10+ scene that sends its own curve is mapped with it, frame by frame,
+        with the look-ahead too, whatever curve the settings name; a scene without one, or
+        hp_curve off: the settings' curve, as for HDR10."""
         def hp(peak, curve):         # struct vp_tm_hp's figures: flags peak avg target dist[9] knee x y anchors anchor[9]
             tail = [40, 60, 9, 35, 70, 106, 141, 173, 197, 208, 221, 233] if curve else [0] * 12
             return [5, peak, 32, 416 if curve else 0, 0, peak, 93, 0, 0, 16, 64, 112, peak - 96] + tail
@@ -220,9 +220,12 @@ class LookaheadTest(unittest.TestCase):
             for i in (20, 21, 30, 39):
                 self.assertGreater(abs(got[i]['olev'] - off[i]['olev']), 0.01, f'lookahead {la}, frame {i}: the film\'s curve')
             self.assertEqual(len({round(got[i]['olev'], 4) for i in range(20, 40)}), 1, 'the same through the scene')
+        # the same under any curve: the film's in its scene, the settings' curve around it
         other = dict(s, curve='bt2390')
-        self.assertEqual([round(v['olev'], 4) for v in self.replay(0, frames, **other).values()],
-                         [round(v['olev'], 4) for v in self.replay(0, frames, hp_curve=0, **other).values()])
+        got, off, film = self.replay(0, frames, **other), self.replay(0, frames, hp_curve=0, **other), self.replay(0, frames, **s)
+        self.assertAlmostEqual(got[30]['olev'], film[30]['olev'], delta=1e-4)
+        self.assertGreater(abs(got[30]['olev'] - off[30]['olev']), 0.01)
+        self.assertAlmostEqual(got[5]['olev'], off[5]['olev'], delta=1e-4)
 
     def test_dolby_vision_trims(self):
         """A standard Dolby Vision picture's trims, off by default: slope, offset and power on

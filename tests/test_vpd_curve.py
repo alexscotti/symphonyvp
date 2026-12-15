@@ -54,7 +54,8 @@ class CurveTest(unittest.TestCase):
 
     def test_hdr10plus_film_curve(self):
         """An HDR10+ scene's own curve (a knee and Bezier anchors for a display of a named peak)
-        is what ST 2094-40 maps with, adapted to this display; no other curve takes it."""
+        is what the picture is mapped with (libplacebo's ST 2094-40, adapted to this display),
+        whatever curve the settings name."""
         base = dict(display_peak=140, display_black=0.005, gamma='2.2')
         def film(target, kx, ky, anchors):
             d = dict(hpc_n=len(anchors), hpc_target=target, hpc_kx=kx / 1023, hpc_ky=ky / 1023)
@@ -74,10 +75,10 @@ class CurveTest(unittest.TestCase):
         # (a display with no black of its own: its black lifts the shadows of any curve)
         _, at = self.dump(624, 3, curve='st2094-40', **dict(base, display_peak=416, display_black=0), **real)
         self.assertAlmostEqual(self.point(at, 12)['want'] / self.point(at, 12)['x'], 60 / 1023 * 416 / (40 / 1023 * 624), delta=0.03)
-        # any other curve leaves it alone
-        _, plain = self.dump(624, 3, curve='bt2390', **base)
+        # whatever curve the settings name, the film's is the one used
         _, other = self.dump(624, 3, curve='bt2390', **base, **real)
-        self.assertEqual([p['gain'] for p in plain], [p['gain'] for p in other])
+        for x in (3, 30, 100, 300):
+            self.assertAlmostEqual(self.point(other, x)['want'], self.point(got, x)['want'], delta=0.01)
         # a film's "as it is" curve (no knee, anchors in a straight line) for a scene below its target
         line = film(416, 0, 0, [26, 51, 77, 103, 128, 154, 179, 205, 231])
         _, lin = self.dump(176, 3, curve='st2094-40', **base, **line)

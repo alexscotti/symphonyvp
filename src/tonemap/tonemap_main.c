@@ -333,6 +333,60 @@ static void sat_apply(u32 want)
 	WRITE_ONCE(sat_now, want);
 }
 
+/* The HDR block's chroma gain table, for measuring what it does on this chip
+ * (not used for the picture yet): 65 numbers, 0x400 as one in the kernel's
+ * own tables, indexed by luminance or by max(R,G,B) (set_hdr2_v0.c,
+ * set_c_gain: VD1_HDR2_CTRL bit 0 enables it, bit 12 picks the index). The
+ * kernel loads its table and leaves it off on this path, and switches it off
+ * again whenever it sets the HDR mode up, so the hook looks every frame.
+ *   cg_lut   the 65 numbers
+ *   cg_mode  0 the kernel's state (left alone; a table the module switched on
+ *            is switched off), 1 on, indexed by luminance, 2 on, by max(R,G,B)
+ */
+#define VD1_HDR2_CTRL 0x3800
+#define VD1_CGAIN_LUT_ADDR_PORT 0x3822
+#define VD1_CGAIN_LUT_DATA_PORT 0x3823
+#define CG_POINTS 65
+static int cg_lut[CG_POINTS] = { [0 ... CG_POINTS - 1] = 0x3ff };
+static int cg_n = CG_POINTS;
+module_param_array(cg_lut, int, &cg_n, 0644);
+MODULE_PARM_DESC(cg_lut, "measuring: the chroma gain table (65 numbers)");
+static uint cg_mode;
+module_param(cg_mode, uint, 0644);
+MODULE_PARM_DESC(cg_mode, "measuring: the chroma gain table 0 as the kernel leaves it, 1 on by luminance, 2 on by max(R,G,B)");
+static uint cg_loads;
+module_param(cg_loads, uint, 0444);
+MODULE_PARM_DESC(cg_loads, "times the chroma gain table was loaded");
+static int cg_loaded[CG_POINTS];
+static bool cg_ours;
+
+static void cg_apply(void)
+{
+	u32 mode = READ_ONCE(cg_mode), ctrl, want;
+	int i;
+
+	if (!mode && !cg_ours)
+		return;
+	ctrl = VSYNC_RD_MPEG_REG(VD1_HDR2_CTRL);
+	if (!mode || cg_n != CG_POINTS) {
+		VSYNC_WR_MPEG_REG(VD1_HDR2_CTRL, ctrl & ~1u);
+		cg_ours = false;
+		return;
+	}
+	want = (ctrl & ~(1u << 12)) | (mode == 2 ? 1u << 12 : 0) | 1;
+	if (!cg_ours || want != ctrl || memcmp(cg_loaded, cg_lut, sizeof(cg_loaded))) {
+		memcpy(cg_loaded, cg_lut, sizeof(cg_loaded));
+		VSYNC_WR_MPEG_REG(VD1_CGAIN_LUT_ADDR_PORT, 0);
+		for (i = 0; i < CG_POINTS / 2; i++)
+			VSYNC_WR_MPEG_REG(VD1_CGAIN_LUT_DATA_PORT,
+					  ((u32)cg_loaded[i * 2 + 1] << 16) + (u32)cg_loaded[i * 2]);
+		VSYNC_WR_MPEG_REG(VD1_CGAIN_LUT_DATA_PORT, (u32)cg_loaded[CG_POINTS - 1]);
+		VSYNC_WR_MPEG_REG(VD1_HDR2_CTRL, want);
+		WRITE_ONCE(cg_loads, cg_loads + 1);
+		cg_ours = true;
+	}
+}
+
 /* At unload: the kernel's matrix back, if the one there is still the module's. */
 static void sat_restore(void)
 {
@@ -546,6 +600,7 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 	spin_unlock_irqrestore(&state_lock, flags);
 
 	sat_apply(sat);
+	cg_apply();
 	WRITE_ONCE(pixels, total);
 	WRITE_ONCE(peak_bin, top);
 	WRITE_ONCE(source, src);
@@ -742,6 +797,8 @@ static void __exit tonemap_exit(void)
 	vp_hdr_hist_window_set(0, 0, 0, 0, 0);	/* the whole frame again */
 	index_apply(false);			/* and the kernel's index */
 	sat_restore();				/* and its matrix */
+	if (cg_ours)				/* and its chroma gain table off */
+		aml_write_vcbus(VD1_HDR2_CTRL, aml_read_vcbus(VD1_HDR2_CTRL) & ~1u);
 	/* Let a vsync already inside the hook finish before the code goes away. */
 	msleep(200);
 	misc_deregister(&tm_dev);

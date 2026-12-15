@@ -52,6 +52,39 @@ class CurveTest(unittest.TestCase):
         """The display's light at the LUT point nearest `nits` of input."""
         return cls.point(points, nits)['nits']
 
+    def test_hdr10plus_film_curve(self):
+        """An HDR10+ scene's own curve (a knee and Bezier anchors for a display of a named peak)
+        is what ST 2094-40 maps with, adapted to this display; no other curve takes it."""
+        base = dict(display_peak=140, display_black=0.005, gamma='2.2')
+        def film(target, kx, ky, anchors):
+            d = dict(hpc_n=len(anchors), hpc_target=target, hpc_kx=kx / 1023, hpc_ky=ky / 1023)
+            d.update({f'hpc_a{i + 1}': a / 255 for i, a in enumerate(anchors)})
+            return d
+        # a scene of 624 nits as a film sent it (seen 2026-12-15), for a 416-nit display
+        real = film(416, 40, 60, [35, 70, 106, 141, 173, 197, 208, 221, 233])
+        _, own = self.dump(624, 3, curve='st2094-40', **base)
+        _, got = self.dump(624, 3, curve='st2094-40', **base, **real)
+        self.assertAlmostEqual(self.at(got, 100), 66.2, delta=1.0)
+        self.assertAlmostEqual(self.at(own, 100), 60.0, delta=1.0)
+        self.assertAlmostEqual(self.at(got, 624), 140, delta=0.5)
+        light = [p['nits'] for p in got if 0.5 <= p['x'] <= 624]
+        self.assertTrue(all(b >= a - 0.02 * a for a, b in zip(light, light[1:])), 'the curve rises')
+        # the same curve for a display at its own target: the film's curve as it is, the knee
+        # (40, 60 of 1023: 24.4 nits of the scene to 24.4 of the display) scaled in a straight line
+        # (a display with no black of its own: its black lifts the shadows of any curve)
+        _, at = self.dump(624, 3, curve='st2094-40', **dict(base, display_peak=416, display_black=0), **real)
+        self.assertAlmostEqual(self.point(at, 12)['want'] / self.point(at, 12)['x'], 60 / 1023 * 416 / (40 / 1023 * 624), delta=0.03)
+        # any other curve leaves it alone
+        _, plain = self.dump(624, 3, curve='bt2390', **base)
+        _, other = self.dump(624, 3, curve='bt2390', **base, **real)
+        self.assertEqual([p['gain'] for p in plain], [p['gain'] for p in other])
+        # a film's "as it is" curve (no knee, anchors in a straight line) for a scene below its target
+        line = film(416, 0, 0, [26, 51, 77, 103, 128, 154, 179, 205, 231])
+        _, lin = self.dump(176, 3, curve='st2094-40', **base, **line)
+        self.assertAlmostEqual(self.at(lin, 176), 140, delta=0.5)
+        self.assertGreater(self.at(lin, 30), 30)
+        self.assertLess(self.at(lin, 30), 40)
+
     def test_rounding_stays_within_a_gain_step(self):
         # The gain is a whole number rounded to nearest, so on dim displays and with a large lift the
         # light may step DOWN between neighbouring points (each point can be half a gain step off, in

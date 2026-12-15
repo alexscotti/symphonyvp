@@ -203,6 +203,27 @@ class LookaheadTest(unittest.TestCase):
         self.assertEqual([round(top[i]['sp'], 1) for i in range(40)], [round(off[i]['sp'], 1) for i in range(40)])
         self.assertEqual(top[40]['cut'], 1)
 
+    def test_hdr10plus_film_curve(self):
+        """An HDR10+ scene that sends its own curve is mapped with it by the ST 2094-40 curve,
+        frame by frame, with the look-ahead too; a scene without one, another curve, or
+        hp_curve off: the curve as for HDR10."""
+        def hp(peak, curve):         # struct vp_tm_hp's figures: flags peak avg target dist[9] knee x y anchors anchor[9]
+            tail = [40, 60, 9, 35, 70, 106, 141, 173, 197, 208, 221, 233] if curve else [0] * 12
+            return [5, peak, 32, 416 if curve else 0, 0, peak, 93, 0, 0, 16, 64, 112, peak - 96] + tail
+        h = self.hist(b40=1000000, b70=30000, b100=3000)
+        frames = [{'f': i, 't': i / 24, 'h': h, 'hp': hp(624, 20 <= i < 40)} for i in range(60)]
+        s = dict(curve='st2094-40', display_peak=140, light_percentile=99)
+        for la in (0, 6):
+            got, off = self.replay(la, frames, **s), self.replay(la, frames, hp_curve=0, **s)
+            for i in (5, 19, 40, 55):
+                self.assertAlmostEqual(got[i]['olev'], off[i]['olev'], delta=1e-4, msg=f'lookahead {la}, frame {i}: no curve sent')
+            for i in (20, 21, 30, 39):
+                self.assertGreater(abs(got[i]['olev'] - off[i]['olev']), 0.01, f'lookahead {la}, frame {i}: the film\'s curve')
+            self.assertEqual(len({round(got[i]['olev'], 4) for i in range(20, 40)}), 1, 'the same through the scene')
+        other = dict(s, curve='bt2390')
+        self.assertEqual([round(v['olev'], 4) for v in self.replay(0, frames, **other).values()],
+                         [round(v['olev'], 4) for v in self.replay(0, frames, hp_curve=0, **other).values()])
+
     def test_dolby_vision_trims(self):
         """A standard Dolby Vision picture's trims, off by default: slope, offset and power on
         the PQ value of the curve's output (0 to 1, as Dolby's own curve applies them), kept

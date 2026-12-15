@@ -58,6 +58,10 @@
  * changed at once with it; 0: the measured peak, as for every other input.
  * --hp-peak 1 (the default): an HDR10+ input's own figure for its scene (the
  * frame record's hp.peak) is the peak in the same way; 0: the measured peak.
+ * --hp-curve 1 (the default): with the ST 2094-40 curve, an HDR10+ scene that
+ * sends its own curve (a knee and Bezier anchors for a display of a named
+ * peak) is mapped with it, adapted to this display; 0, any other curve, or a
+ * scene without one: the curve as for HDR10.
  * --dv-trim 1: such a picture's trims (its metadata's level 2) are applied:
  * slope, offset and power to the curve's output, saturation gain to the
  * picture's saturation (frame_trim); 0 (the default): not.
@@ -289,6 +293,7 @@ static void make_x_axis(void)
 
 #define LA_MAX 64		/* frames the look-ahead window can hold */
 
+#define HPC_N 13		/* opts.hpc: a film's own curve */
 struct opts {
 	double display_peak, display_black, percentile, smoothing, scene_low, scene_high;
 	double fixed_peak, log_s, brightness_ev, contrast, knee;
@@ -313,6 +318,9 @@ struct opts {
 	double dv_peak;		/* a standard Dolby Vision picture: 1 its own shot peak is the peak, 0 the measured one */
 	double dv_trim;		/* ... 1: its trims (level 2) are applied to the curve; 0 (default): not */
 	double hp_peak;		/* an HDR10+ input: 1 its scene's own peak is the peak, 0 the measured one */
+	double hp_curve;	/* ... 1: with the ST 2094-40 curve, the film's own curve for the scene when it sends one */
+	double hpc[HPC_N];	/* the frame's own curve, set per frame (not a setting; frame_hpc): anchors (0: none),
+				 * the display peak it is for (nits), knee x, knee y (0-1), the anchors (0-1) */
 	double trim_s, trim_o, trim_p;	/* the frame's trim, set per frame (not settings): slope, offset, power; 1 0 1: none */
 	double trim_sat;	/* ... and its saturation (1: none) */
 	double trim_cw;		/* a chroma weight by hand, for --dump-lut3d (a of lut3d_cw; 0: none) */
@@ -399,6 +407,13 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "dv_peak", &o->dv_peak, 0, 1 },
 		{ "dv_trim", &o->dv_trim, 0, 1 },
 		{ "hp_peak", &o->hp_peak, 0, 1 },
+		{ "hp_curve", &o->hp_curve, 0, 1 },
+		/* a film's curve by hand, for --dump-curve (the engine sets its own per frame) */
+		{ "hpc_n", &o->hpc[0], 0, 9 }, { "hpc_target", &o->hpc[1], 0, 10000 },
+		{ "hpc_kx", &o->hpc[2], 0, 1 }, { "hpc_ky", &o->hpc[3], 0, 1 },
+		{ "hpc_a1", &o->hpc[4], 0, 1 }, { "hpc_a2", &o->hpc[5], 0, 1 }, { "hpc_a3", &o->hpc[6], 0, 1 },
+		{ "hpc_a4", &o->hpc[7], 0, 1 }, { "hpc_a5", &o->hpc[8], 0, 1 }, { "hpc_a6", &o->hpc[9], 0, 1 },
+		{ "hpc_a7", &o->hpc[10], 0, 1 }, { "hpc_a8", &o->hpc[11], 0, 1 }, { "hpc_a9", &o->hpc[12], 0, 1 },
 		{ "trim_cw", &o->trim_cw, -1, 1 },	/* CW_MAX */
 		{ "trim_s", &o->trim_s, 0.25, 2 },	/* a trim by hand, for --dump-curve (the engine sets its own per frame) */
 		{ "trim_o", &o->trim_o, -0.5, 0.5 },
@@ -670,6 +685,17 @@ static uint32_t module_dropped(void)
 }
 
 /* Live state for the API: JSON, written to a temporary file then renamed. */
+static void frame_hpc(const struct opts *o, const struct vp_tm_frame *f, double c[HPC_N]);
+
+/* Is frame `f` mapped with the film's own curve (frame_hpc, curve_params)? */
+static int film_curve_of(const struct opts *o, const struct vp_tm_frame *f)
+{
+	double c[HPC_N];
+
+	frame_hpc(o, f, c);
+	return c[0] >= 1 && !strcmp(o->curve, "st2094-40");
+}
+
 static void write_status(const char *path, const struct opts *o, const struct vp_tm_frame *f,
 			 const struct vp_tm_curve *c, double out_scale, double fps, double peak_pq,
 			 double avg_pq, double s_peak, double src_peak, double active,
@@ -688,12 +714,12 @@ static void write_status(const char *path, const struct opts *o, const struct vp
 		"\"smoothed_peak_nits\":%.1f,\"source_peak_nits\":%.1f,\"picture_share\":%.3f,"
 		"\"curve\":\"%s\",\"display_peak\":%.1f,\"display_black\":%.4f,"
 		"\"output_curve\":\"%s\",\"output_scale\":%.3f,\"display_gamma\":\"%s\","
-		"\"lookahead\":%g,\"lookahead_active\":%d,\"curve_source\":\"%s\",\"dark_boost_ev\":%.3f,\"gamut\":\"%s\",\"gamut_map\":\"%s\",\"lldv_target\":%g,\"lldv_trusted\":%d,"
+		"\"lookahead\":%g,\"lookahead_active\":%d,\"curve_source\":\"%s\",\"film_curve\":%d,\"dark_boost_ev\":%.3f,\"gamut\":\"%s\",\"gamut_map\":\"%s\",\"lldv_target\":%g,\"lldv_trusted\":%d,"
 		"\"light\":{\"on\":%d,\"wanted\":%.4f,\"applied\":%.4f,\"floor\":%.4f},\"hist\":[",
 		now.tv_sec + now.tv_nsec / 1e9, f->frame, fps, lost, cuts, applied,
 		pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak), src_peak, active,
 		o->curve, o->display_peak, o->display_black, out_scale > 1 ? "scaled" : "normal",
-		out_scale, o->gamma, o->lookahead, la_active, curve_source, boost_ev, o->gamut, o->gamut_map, o->lldv_target,
+		out_scale, o->gamma, o->lookahead, la_active, curve_source, film_curve_of(o, f), boost_ev, o->gamut, o->gamut_map, o->lldv_target,
 		o->lldv_target > 0 && !lldv.dropped, light.on, light.wanted, light.applied, light.floor);
 	for (int i = 0; i < VP_TM_BINS; i++)
 		fprintf(j, "%s%u", i ? "," : "", f->hist[i]);
@@ -731,6 +757,7 @@ struct step {
 	double olev;		/* the same at light_percentile (-1: not asked) */
 	int cut;
 	double trim[5];		/* the frame's trim for this display: slope, offset, power, saturation, chroma weight (1 0 1 1 0: none) */
+	double hpc[HPC_N];	/* the frame's own curve (frame_hpc; all 0: none) */
 };
 
 static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
@@ -879,8 +906,30 @@ static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double
 	}
 }
 
+/* An HDR10+ frame's own curve (opts.hpc), when the scene sends one: a knee
+ * point, below which the picture is scaled in a straight line, and up to nine
+ * anchors of a Bezier curve from the knee to the top, made for a display of
+ * the peak it names (ST 2094-40; in the packet the knee is in 1023ths, the
+ * anchors in 255ths, the peak in steps of 32 nits: a film's 400 arrives as
+ * 416, seen 2026-12-15). All zero: none, or hp_curve off. */
+static void frame_hpc(const struct opts *o, const struct vp_tm_frame *f, double c[HPC_N])
+{
+	const struct vp_tm_hp *h = &f->hp;
+
+	memset(c, 0, HPC_N * sizeof(*c));
+	if (o->hp_curve <= 0 || !(h->flags & VP_TM_HP_VALID) || !h->anchors || h->anchors > 9 || !h->target)
+		return;
+	c[0] = h->anchors;
+	c[1] = h->target;
+	c[2] = fmin(h->knee_x / 1023.0, 1);
+	c[3] = fmin(h->knee_y / 1023.0, 1);
+	for (unsigned i = 0; i < h->anchors; i++)
+		c[4 + i] = fmin(h->anchor[i] / 255.0, 1);
+}
+
 static void opts_trim(struct opts *ob, const struct step *st)
 {
+	memcpy(ob->hpc, st->hpc, sizeof(ob->hpc));
 	ob->trim_s = st->trim[0];
 	ob->trim_o = st->trim[1];
 	ob->trim_p = st->trim[2];
@@ -978,6 +1027,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 		e->hp_scene = 0;
 	}
 	frame_trim(o, f, r->trim);
+	frame_hpc(o, f, r->hpc);
 	/* A gap in the frames (an HDMI re-sync, another stream; a pause still
 	 * delivers frames): nothing is carried over from before it. */
 	int gap = e->last_ns && f->time_ns > e->last_ns && f->time_ns - e->last_ns > GAP_NS;
@@ -1054,6 +1104,18 @@ static void curve_params(const struct opts *o, const struct pl_tone_map_function
 		.output_min = o->display_black,
 		.output_max = o->display_peak,
 	};
+	if (o->hpc[0] >= 1 && o->hpc[1] > 0 && !strcmp(fn->name, "st2094-40")) {
+		/* The film's own curve for the scene (frame_hpc): libplacebo's
+		 * ST 2094-40 takes it in place of the one it makes itself, and
+		 * adapts it to a display dimmer or brighter than the one it was
+		 * made for. Its input runs to the scene's peak. */
+		p.hdr.ootf.target_luma = (float)o->hpc[1];
+		p.hdr.ootf.knee_x = (float)o->hpc[2];
+		p.hdr.ootf.knee_y = (float)o->hpc[3];
+		p.hdr.ootf.num_anchors = (uint8_t)o->hpc[0];
+		for (int i = 0; i < (int)o->hpc[0] && i < 9; i++)
+			p.hdr.ootf.anchors[i] = (float)o->hpc[4 + i];
+	}
 	pl_tone_map_params_infer(&p);
 	*out = p;
 }
@@ -1088,6 +1150,7 @@ static void curve_room_set(const struct opts *o)
 		return;
 	ob.brightness_ev = 0; ob.boost_ev = 0; ob.dark_boost = 0; ob.shadow_lift = 0;
 	ob.trim_s = 1; ob.trim_o = 0; ob.trim_p = 1;
+	memset(ob.hpc, 0, sizeof(ob.hpc));	/* a frame's own curve is not a setting */
 	curve_params(&ob, fn, 1000, nits_to_pq(10), &p);
 	for (int i = 1; i < VP_TM_POINTS; i++)
 		if (x_nits[i] >= from && x_nits[i] <= o->display_peak / 4)
@@ -2431,7 +2494,7 @@ int main(int argc, char **argv)
 		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
 		.gain_min = VP_TM_GAIN_MIN,
 		.knee_default = 0.4, .knee_min = 0.1, .knee_max = 0.8, .slope_tuning = 1.5,
-		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1, .hp_peak = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
+		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1, .hp_peak = 1, .hp_curve = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL, *dump_lut = NULL;
 	for (int a = 1; a < argc; a++) {

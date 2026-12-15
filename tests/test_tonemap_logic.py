@@ -74,6 +74,12 @@ class TonemapLogicTest(unittest.TestCase):
             with self.subTest(n):
                 self.check(n)
 
+    def test_saturation_matrix(self):
+        for n in ('sat_one_is_the_matrix', 'sat_half', 'sat_099', 'sat_up', 'sat_coef_limits', 'sat_clamp',
+                  'sat_other_bits_kept'):
+            with self.subTest(n):
+                self.check(n)
+
     def test_window(self):
         for n in ('frame_grows', 'bars_found', 'probe_then_shrink', 'flip_bars', 'mode0_no_bars',
                   'mode1_bars_again', 'mode3_no_bars', 'mode4_bars_found', 'mode4_whole_frame_measured',

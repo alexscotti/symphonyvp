@@ -53,6 +53,12 @@
  * dv_trim: its trims (level 2, at most VP_TM_TRIMS), each the target display's
  * peak (12-bit PQ), slope, offset, power, chroma weight and saturation gain as
  * the picture carries them (2048 is none).
+ *
+ * A curve's sat: the saturation the frame is shown with, VP_TM_SAT_ONE (4096)
+ * as it is, VP_TM_SAT_MIN to VP_TM_SAT_MAX. Used for a standard Dolby Vision
+ * picture only (its samples are I, P and T: the module scales P and T in the
+ * HDR block's input matrix, with the frame's gain); nothing for any other
+ * input.
  */
 #ifndef SYMPHONYVP_TONEMAP_UAPI_H
 #define SYMPHONYVP_TONEMAP_UAPI_H
@@ -60,7 +66,7 @@
 #include <linux/types.h>
 
 #define VP_TM_DEVICE "/dev/symphonyvp_tm"
-#define VP_TM_VERSION 5
+#define VP_TM_VERSION 6
 #define VP_TM_QUEUE 128
 #define VP_TM_SHOWN 0
 #define VP_TM_CAPTURED 1
@@ -72,6 +78,9 @@
 #define VP_TM_GAIN_MAX 4095
 #define VP_TM_CLIENT_TIMEOUT_MS 2000
 #define VP_TM_TRIMS 3
+#define VP_TM_SAT_ONE 4096
+#define VP_TM_SAT_MIN 2048
+#define VP_TM_SAT_MAX 6144
 
 struct vp_tm_frame {
 	__u32 version;          /* VP_TM_VERSION */
@@ -106,6 +115,7 @@ struct vp_tm_curve {
 	__u32 seq;              /* with VP_TM_CURVE_SEQ: the captured frame it is for */
 	__u32 flags;            /* VP_TM_CURVE_SEQ */
 	__u32 gain[VP_TM_POINTS];
+	__u32 sat;              /* the picture's saturation, VP_TM_SAT_ONE as it is (see above) */
 };
 
 #endif

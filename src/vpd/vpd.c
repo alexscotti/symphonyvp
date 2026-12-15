@@ -56,8 +56,9 @@
  * --dv-peak 1 (the default): a standard Dolby Vision picture's own figure for
  * its shot (the frame record's dv_max) is the peak, steady through the shot and
  * changed at once with it; 0: the measured peak, as for every other input.
- * --dv-trim 1: such a picture's trims (its metadata's level 2) are applied to
- * the curve's output (frame_trim); 0 (the default): not.
+ * --dv-trim 1: such a picture's trims (its metadata's level 2) are applied:
+ * slope, offset and power to the curve's output, saturation gain to the
+ * picture's saturation (frame_trim); 0 (the default): not.
  * --la-cut: the look-ahead starts a new scene from this much of a
  * scene-change blend (1: full cuts only).
  * --lldv-target: the input is Dolby Vision low latency, mapped by the player
@@ -310,6 +311,7 @@ struct opts {
 	double dv_peak;		/* a standard Dolby Vision picture: 1 its own shot peak is the peak, 0 the measured one */
 	double dv_trim;		/* ... 1: its trims (level 2) are applied to the curve; 0 (default): not */
 	double trim_s, trim_o, trim_p;	/* the frame's trim, set per frame (not settings): slope, offset, power; 1 0 1: none */
+	double trim_sat;	/* ... and its saturation (1: none) */
 	double index_luma;	/* 1: the gain is indexed by luminance (tonemap.ko index_mode 1), statistics from it */
 	double peak_mix;	/* with index_luma: the curve's peak, from the luminance peak (0) to max(R,G,B)'s (1) */
 	double lldv_target;	/* the input is LLDV, mapped by the player to this peak (nits; 0: not LLDV) */
@@ -704,7 +706,7 @@ struct step {
 	double omax;		/* the curve's output at the frame's peak, share of white */
 	double olev;		/* the same at light_percentile (-1: not asked) */
 	int cut;
-	double trim[3];		/* the frame's trim for this display: slope, offset, power (1 0 1: none) */
+	double trim[4];		/* the frame's trim for this display: slope, offset, power, saturation (1 0 1 1: none) */
 };
 
 static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
@@ -718,27 +720,72 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
  * colourist's slope, offset and power for a display of a given peak, as the
  * frame record carries them: target peak, slope, offset, power, chroma weight,
  * saturation gain; 2048 is none). With dv_trim set, the trim for THIS display
- * into `t` (slope, offset, power; 1 0 1: none):
+ * into `t` (slope, offset, power, saturation; 1 0 1 1: none):
  *   the numbers as the format's public descriptions give them (not measured
  *   here): slope = v / 4096 + 0.5, offset = v / 4096 - 0.5, power = v / 4096 + 0.5;
  *   a display between two targets gets the two trims mixed by where its peak
  *   lies between them in PQ; one dimmer than every target the dimmest trim
  *   whole; one brighter than every target the brightest trim faded to none at
  *   the source's own peak (dv_src_max), where the picture needs no mapping.
- * Chroma weight and saturation gain are carried but not applied: nothing in
- * the path after the curve changes saturation yet. */
-static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double t[3])
+ * Saturation gain (t[3], 1: none) is not mixed that way. As Dolby's own
+ * display management applies it (CM v2.9): only the
+ * trim with the highest target counts, whatever the display, and its effect
+ * is (v - 2048) / 4096 times a weight that falls as the display gets brighter
+ * and rises with the trim's target (sat_weight). tonemap.ko applies it to P
+ * and T (the curve record's sat).
+ * Chroma weight is carried but not applied: it changes saturation by
+ * brightness and by saturation itself, which nothing in the path does yet. */
+
+/* The weight of a trim's saturation gain: `a` by the display's peak (12-bit
+ * PQ, from 2055 in steps of 130) times `r` by the trim's target, at most 1;
+ * measured for sources mastered at 1000 and at 4000 nits (10000 reads as
+ * 4000 within 0.02) and mixed by the source's peak between them. A display
+ * dimmer than 2055 (94 nits, the dimmest that could be measured) continues
+ * the first step's line. */
+static double sat_lerp(const double *xs, const double *ys, int n, double x)
+{
+	int i = 0;
+
+	while (i < n - 2 && x > xs[i + 1])
+		i++;
+	return ys[i] + (ys[i + 1] - ys[i]) * (x - xs[i]) / (xs[i + 1] - xs[i]);
+}
+
+static double sat_weight(double display_pq, double target_pq, double src_max_pq)
+{
+	static const double sk[10] = { 2055, 2185, 2315, 2445, 2575, 2705, 2835, 2965, 3095, 3225 };
+	static const double tg[7] = { 2081, 2315, 2575, 2851, 3079, 3400, 3696 };
+	static const double a[2][10] = {
+		{ 1.0375, 0.7956, 0.5724, 0.3687, 0.1799, 0.0130, 0, 0, 0, 0 },			/* 1000 nits */
+		{ 1.0232, 0.8461, 0.6851, 0.5347, 0.3990, 0.2743, 0.1646, 0.0658, 0, 0 },	/* 4000 */
+	};
+	static const double r[2][7] = {
+		{ 0.4666, 0.5607, 0.6831, 0.8445, 1.0000, 1.2282, 1.3892 },
+		{ 0.5462, 0.6314, 0.7443, 0.8795, 1.0000, 1.1554, 1.2585 },
+	};
+	double d = fmin(display_pq * 4095, sk[9]), t = fmin(fmax(target_pq * 4095, tg[0]), tg[6]);
+	double m = src_max_pq > 0 ? fmin(1, fmax(0, (src_max_pq * 4095 - 3079) / (3696 - 3079))) : 1;
+	double w[2];
+
+	for (int k = 0; k < 2; k++)
+		w[k] = fmin(1, fmax(0, sat_lerp(sk, a[k], 10, d)) * sat_lerp(tg, r[k], 7, t));
+	return w[0] + m * (w[1] - w[0]);
+}
+
+static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double t[4])
 {
 	double d = nits_to_pq(o->display_peak), best_lo = -1, best_hi = 2;
-	int lo = -1, hi = -1;
+	int lo = -1, hi = -1, top = -1;
 
-	t[0] = 1; t[1] = 0; t[2] = 1;
+	t[0] = 1; t[1] = 0; t[2] = 1; t[3] = 1;
 	if (o->dv_trim <= 0 || !f->dv_trims || f->dv_trims > VP_TM_TRIMS)
 		return;
 	for (unsigned i = 0; i < f->dv_trims; i++) {
 		double tg = f->dv_trim[i][0] / 4095.0;
 		if (f->dv_trim[i][0] == 0 || f->dv_trim[i][0] > 4095)
 			continue;
+		if (top < 0 || f->dv_trim[i][0] > f->dv_trim[top][0])
+			top = (int)i;
 		if (tg <= d && tg > best_lo) { best_lo = tg; lo = (int)i; }
 		if (tg >= d && tg < best_hi) { best_hi = tg; hi = (int)i; }
 	}
@@ -765,6 +812,12 @@ static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double
 	t[0] = fmin(2, fmax(0.25, t[0]));
 	t[1] = fmin(0.5, fmax(-0.5, t[1]));
 	t[2] = fmin(2, fmax(0.25, t[2]));
+	if (top >= 0 && f->dv_trim[top][5] <= 4095) {
+		double sm = f->dv_src_max <= 4095 ? f->dv_src_max / 4095.0 : 0;
+
+		t[3] = 1 + (f->dv_trim[top][5] - 2048) / 4096.0 * sat_weight(d, f->dv_trim[top][0] / 4095.0, sm);
+		t[3] = fmin(VP_TM_SAT_MAX, fmax(VP_TM_SAT_MIN, t[3] * VP_TM_SAT_ONE)) / VP_TM_SAT_ONE;
+	}
 }
 
 static void opts_trim(struct opts *ob, const struct step *st)
@@ -772,6 +825,7 @@ static void opts_trim(struct opts *ob, const struct step *st)
 	ob->trim_s = st->trim[0];
 	ob->trim_o = st->trim[1];
 	ob->trim_p = st->trim[2];
+	ob->trim_sat = st->trim[3];
 }
 
 /* One frame through the engine: measure, smooth, the curve in `c`. 0 when the
@@ -1039,6 +1093,7 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
 	c->frame = frame;
 	c->seq = 0;
 	c->flags = 0;
+	c->sat = (uint32_t)lround(fmin(VP_TM_SAT_MAX, fmax(VP_TM_SAT_MIN, o->trim_sat * VP_TM_SAT_ONE)));
 	for (int i = 1; i < VP_TM_POINTS; i++) {
 		double y = curve_sample(o, &p, x_nits[i]);
 		double g = y / o->display_peak / out_scale * 10000 / x_nits[i] * VP_TM_GAIN_ONE;
@@ -1187,6 +1242,8 @@ static void frame_json_fields(FILE *j, uint32_t frame, double t, const struct st
 		pq_to_nits(r->avg_pq), pq_to_nits(e->s_peak), r->src_peak, r->active, r->cut, r->boost_ev, r->omax);
 	if (r->olev >= 0)
 		fprintf(j, ",\"olev\":%.4f", r->olev);
+	if (r->trim[3] != 1 && r->trim[3] > 0)
+		fprintf(j, ",\"sat\":%.4f", r->trim[3]);
 	if (f) {
 		fprintf(j, ",\"k\":%u,\"s\":%u,\"h\":[", f->kind, f->seq);
 		for (int i = 0; i < VP_TM_BINS; i++)
@@ -1259,6 +1316,8 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 		double lv = frame_level(&ob, fn, pk, avg, &x.f);
 		if (lv >= 0)
 			printf(",\"olev\":%.4f", lv);
+		if (c.sat != VP_TM_SAT_ONE)
+			printf(",\"sat\":%.4f", c.sat / (double)VP_TM_SAT_ONE);
 		frame_bins(stdout, &ob, fn, pk, avg, &x.f);
 		printf("}\n");
 		(*frames)++;
@@ -1988,7 +2047,7 @@ int main(int argc, char **argv)
 		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
 		.gain_min = VP_TM_GAIN_MIN,
 		.knee_default = 0.4, .knee_min = 0.1, .knee_max = 0.8, .slope_tuning = 1.5,
-		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1,
+		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL, *dump_lut = NULL;
 	for (int a = 1; a < argc; a++) {

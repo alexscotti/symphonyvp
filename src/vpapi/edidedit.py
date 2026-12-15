@@ -488,6 +488,64 @@ def _drop_dtd_named_by_svd(obj):
     return False
 
 
+def _trim_hdr_static_zeros(obj):
+    """The HDR static metadata block's trailing luminance bytes that are 0:
+    CTA-861 makes them optional and 0 means not indicated, as absent does.
+    Nothing is lost."""
+    for ext in cta_exts(obj):
+        for db in ext['data_blocks']:
+            if db.get('block') == 'hdr_static_metadata':
+                cut = False
+                for key in ('min_luminance', 'max_frame_avg_luminance', 'max_luminance'):
+                    if key not in db:
+                        continue
+                    if db[key] != 0:
+                        break
+                    del db[key]
+                    cut = True
+                return cut
+    return False
+
+
+def _hdmi_vsdb(obj):
+    for ext in cta_exts(obj):
+        for db in ext['data_blocks']:
+            if db.get('kind') == 'hdmi':
+                return db
+    return None
+
+
+def _drop_interlaced_latency_as_progressive(obj):
+    """The HDMI block's interlaced latencies when they equal the progressive
+    ones: without them HDMI applies the progressive ones to both. Nothing is
+    lost."""
+    h = _hdmi_vsdb(obj)
+    if not h or not h.get('latency_present') or not h.get('i_latency_present'):
+        return False
+    if (h.get('interlaced_video_latency'), h.get('interlaced_audio_latency')) != \
+            (h.get('video_latency'), h.get('audio_latency')):
+        return False
+    h['i_latency_present'] = False
+    h.pop('interlaced_video_latency', None)
+    h.pop('interlaced_audio_latency', None)
+    return True
+
+
+def _drop_latency_that_cancels(obj):
+    """The HDMI block's latencies when video and audio latency are the same
+    (and no interlaced ones differ): a source sending its sound over HDMI
+    corrects by their difference, which is none, so lip sync is as it was."""
+    h = _hdmi_vsdb(obj)
+    if not h or not h.get('latency_present') or h.get('i_latency_present'):
+        return False
+    if h.get('video_latency') != h.get('audio_latency'):
+        return False
+    h['latency_present'] = False
+    h.pop('video_latency', None)
+    h.pop('audio_latency', None)
+    return True
+
+
 def _drop_sads_not_carried(obj):
     for ext in cta_exts(obj):
         for db in ext['data_blocks']:
@@ -520,8 +578,10 @@ def _drop_trailing_pixel_repeat(obj):
 
 def fit_block(obj, block):
     """`block` in the first two blocks: in a CTA extension with room; else
-    room made with what the box cannot use anyway (a detailed timing the
-    video block names, audio formats it cannot carry, then trailing pixel
+    room made, first with bytes that say nothing (a detailed timing the
+    video block names, zero luminance bytes at the end of the HDR static
+    block, HDMI latencies that repeat or cancel), then with what the box
+    cannot use anyway (audio formats it cannot carry, then trailing pixel
     repetition SD modes). Never in a block past the second: a repeater that
     keeps 256 bytes (an HDFury in EDID copy mode) serves the first two with
     block 0 still counting the third, and every source behind it then reads
@@ -530,6 +590,8 @@ def fit_block(obj, block):
     nothing dropped. Answers the normalized object."""
     snapshot = json.loads(json.dumps(obj))
     for make_room in (None, _drop_dtd_named_by_svd, _drop_dtd_named_by_svd,
+                      _trim_hdr_static_zeros, _drop_interlaced_latency_as_progressive,
+                      _drop_latency_that_cancels,
                       _drop_sads_not_carried, _drop_trailing_pixel_repeat):
         if make_room and not make_room(obj):
             continue

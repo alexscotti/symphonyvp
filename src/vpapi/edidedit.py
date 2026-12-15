@@ -519,11 +519,15 @@ def _drop_trailing_pixel_repeat(obj):
 
 
 def fit_block(obj, block):
-    """`block` in the first two blocks when it can be: in a CTA extension with
-    room; else room made with what the box cannot use anyway (audio formats
-    it cannot carry, then trailing pixel repetition SD modes); only then an
-    extension of its own (a repeater that keeps 256 bytes, an HDFury for
-    one, drops that). Answers the normalized object."""
+    """`block` in the first two blocks: in a CTA extension with room; else
+    room made with what the box cannot use anyway (a detailed timing the
+    video block names, audio formats it cannot carry, then trailing pixel
+    repetition SD modes). Never in a block past the second: a repeater that
+    keeps 256 bytes (an HDFury in EDID copy mode) serves the first two with
+    block 0 still counting the third, and every source behind it then reads
+    an EDID that is not valid (seen 2026-12-15: one player fell back to
+    1080p60 SDR, another to DVI). EditError when it does not fit, with
+    nothing dropped. Answers the normalized object."""
     snapshot = json.loads(json.dumps(obj))
     for make_room in (None, _drop_dtd_named_by_svd, _drop_dtd_named_by_svd,
                       _drop_sads_not_carried, _drop_trailing_pixel_repeat):
@@ -534,21 +538,5 @@ def fit_block(obj, block):
         except EditError:
             pass
     obj.clear()
-    obj.update(snapshot)                        # nothing dropped for a block that goes elsewhere
-    return add_cta_ext(obj, block)
-
-
-def add_cta_ext(obj, block):
-    """`block` in a CTA-861 extension of its own, after the others, for an
-    EDID whose extensions are full (an AVR's, often). Byte 3 is the first
-    extension's (CTA-861 wants it the same in every one). The version stays
-    (HDMI wants EDID 1.3; 1.3's block map past 2 blocks would take block 1,
-    where HDMI wants the first CTA extension, and sources go by the
-    extension count)."""
-    first = cta_ext(obj)
-    if len(obj.get('extensions', [])) + 2 > edidlib.MAX_BLOCKS:
-        raise EditError(f'no room for another extension (at most {edidlib.MAX_BLOCKS} blocks)')
-    obj['extensions'].append({'type': 'cta-861', 'revision': first.get('revision', 3),
-                              'flags': dict(first['flags']), 'data_blocks': [block],
-                              'dtds': [], 'padding': ''})
-    return normalize(obj)
+    obj.update(snapshot)
+    raise EditError('no room for it in the first two blocks')

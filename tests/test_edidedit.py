@@ -170,14 +170,15 @@ class EditorTest(unittest.TestCase):
         self.assertLessEqual(e['flags']['native_dtd_count'], total, 'no more native DTDs than DTDs')
 
     def test_referenced_modes_are_not_dropped(self):
-        # a 4:2:0 map naming the last mode: the modes stay, and the block goes in an extension of its own
+        # a 4:2:0 map naming the last mode: the modes stay, and with no other room the block is not added
         raw, _ = self.full_avr_like(map420=[0, 0, 0, 1 << 3])    # index 27, the last mode: byte 3, bit 3
-        got = X.add_dv(raw, 1000)
-        self.assertEqual(len(got), 384, 'a third block')
-        self.assertEqual(got[128:256], raw[128:256], 'nothing dropped from the first extension')
+        with self.assertRaises(X.EditError) as c:
+            X.add_dv(raw, 1000)
+        self.assertIn('first two blocks', str(c.exception))
 
-    def test_dolby_vision_in_its_own_extension_when_all_are_full(self):
-        # one CTA extension with no room (an AVR's, often): a third block carries the Dolby Vision block
+    def test_never_a_third_block(self):
+        # one CTA extension with no room (an AVR's, often): no extension of its own, which a repeater
+        # that keeps 256 bytes (an HDFury in copy mode) cuts while block 0 still counts it
         blk = SAMSUNG[128:256]
         dbs, dtds = E.cta_blocks(blk)
         room = 123 - sum(len(d) for d in dbs)
@@ -188,17 +189,20 @@ class EditorTest(unittest.TestCase):
             room -= n + 1
         b = bytearray(SAMSUNG[:128]); b[126] = 1; E.fix_checksum(b)
         raw = bytes(b) + bytes(E.cta_build((blk[0], blk[1], blk[3]), dbs + fill, []))
-        got = X.add_dv(raw, 1000)
-        self.assertEqual((len(got), got[126]), (384, 2), 'a third block, counted in block 0')
-        self.assertEqual(got[:126], raw[:126], 'block 0 otherwise untouched (EDID 1.3 kept)')
-        self.assertEqual(got[128:256], raw[128:256], 'the full extension untouched')
-        self.assertEqual(got[256 + 3], raw[128 + 3], 'byte 3 as the first extension')
-        exts = X.parse(X.to_json(got))['extensions']
-        self.assertEqual([db.get('kind') for db in exts[1]['data_blocks']], ['dolby_vision'])
-        self.assertEqual(X.dv_form(X.parse(X.to_json(got)))['interface'], 'standard+low_latency')
-        four = bytearray(raw[:128]); four[126] = 3; E.fix_checksum(four)
-        with self.assertRaises(X.EditError):        # already 4 blocks: no room for another
-            X.add_dv(bytes(four) + raw[128:256] * 3, 1000)
+        with self.assertRaises(X.EditError) as c:
+            X.add_dv(raw, 1000)
+        self.assertIn('first two blocks', str(c.exception))
+
+    def test_hdr10plus_after_dolby_vision_stays_in_two_blocks(self):
+        # Dolby Vision takes the last room: HDR10+ is not added rather than going in a third block
+        raw, _ = self.full_avr_like()
+        dv = X.add_dv(raw, 1000)
+        self.assertEqual(len(dv), 256)
+        try:
+            got = X.add_hdr10plus(dv)
+        except X.EditError:
+            return
+        self.assertEqual(len(got), 256, 'still two blocks')
 
     def test_errors(self):
         with self.assertRaises(X.EditError):

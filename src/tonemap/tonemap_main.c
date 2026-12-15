@@ -191,6 +191,7 @@ void hold_frame_in(struct vframe_s *vf, u32 seq)
 	}
 
 	in_bars_frame(vf);
+	hp_frame(vf, seq);
 	capture_frame(vf, seq);
 	dvmeta_frame(vf, seq);
 	if (vf_described)
@@ -207,6 +208,7 @@ void hold_reset(void)
 {
 	vf_described = false;
 	dvmeta_reset();
+	hp_reset();
 }
 
 struct aml_tmo_reg_sw *tmo_fw_param_get(void);
@@ -621,6 +623,7 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 		memset(r->lhist, 0, sizeof(r->lhist));
 		tm_meta(&r->max_cll);
 		dvmeta_fill(shown, r);
+		hp_fill(shown, r);
 		r->pixels = total;
 		queue_wr++;
 	}

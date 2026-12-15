@@ -58,6 +58,9 @@
  * peak (12-bit PQ), slope, offset, power, chroma weight and saturation gain as
  * the picture carries them (2048 is none).
  *
+ * hp: an HDR10+ input's figures for the scene the frame is in, as the source
+ * sends them with the picture (seen on the Cube 2026-12-15); flags 0: none.
+ *
  * A curve's sat: the saturation the frame is shown with, VP_TM_SAT_ONE (4096)
  * as it is, VP_TM_SAT_MIN to VP_TM_SAT_MAX. Used for a standard Dolby Vision
  * picture only (its samples are I, P and T: the module scales P and T in the
@@ -70,7 +73,7 @@
 #include <linux/types.h>
 
 #define VP_TM_DEVICE "/dev/symphonyvp_tm"
-#define VP_TM_VERSION 6
+#define VP_TM_VERSION 7
 #define VP_TM_QUEUE 128
 #define VP_TM_SHOWN 0
 #define VP_TM_CAPTURED 1
@@ -85,6 +88,24 @@
 #define VP_TM_SAT_ONE 4096
 #define VP_TM_SAT_MIN 2048
 #define VP_TM_SAT_MAX 6144
+
+#define VP_TM_HP_VALID 1
+#define VP_TM_HP_OVERLAY 2
+#define VP_TM_HP_NO_DELAY 4
+
+/* An HDR10+ input's figures for the scene the frame is in (hp_math.h). */
+struct vp_tm_hp {
+	__u16 flags;            /* VP_TM_HP_VALID: the frame carried them (else all 0); _OVERLAY: the source
+				 * has graphics over the picture; _NO_DELAY: as the source set it */
+	__u16 peak;             /* max(R,G,B) 99.98 % of the scene's pixels stay under, nits (4080: or more) */
+	__u16 avg;              /* the scene's average max(R,G,B), nits */
+	__u16 target;           /* the display peak the curve is for, nits (0: none named) */
+	__u16 dist[9];          /* the scene's distribution as sent: [1] is peak, [2] a percentage, the rest nits */
+	__u16 knee_x, knee_y;   /* the curve's knee point, 0..1023 of the scene's range and of the target's */
+	__u16 anchors;          /* the curve's anchors after the knee, 0..9 */
+	__u16 anchor[9];        /* 0..255 */
+	__u16 pad;
+};
 
 struct vp_tm_frame {
 	__u32 version;          /* VP_TM_VERSION */
@@ -101,6 +122,7 @@ struct vp_tm_frame {
 	__u32 dv_trims;
 	__u16 dv_trim[VP_TM_TRIMS][6];
 	__u16 dv_pad[2];
+	struct vp_tm_hp hp;
 };
 
 #define VP_TM_LUT3D_SIDE 17

@@ -226,6 +226,7 @@ static void measure(const struct pend *p)
 	r->seq = p->seq;
 	r->pixels = pixels;
 	tm_meta(&r->max_cll);
+	hp_fill(p->seq, r);
 	tm_queue_captured(r);
 	kfree(r);
 	n_done++;
@@ -311,6 +312,7 @@ void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
 	r->pixels = pixels;
 	tm_meta(&r->max_cll);
 	dvm_fill(r, d);
+	hp_fill(seq, r);
 	tm_queue_captured(r);
 	kfree(r);
 	n_done++;

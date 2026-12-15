@@ -128,7 +128,7 @@ class InputEdidTest(unittest.TestCase):
         return x
 
     def test_follow_is_the_default_and_loads_once(self):
-        self.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies: nothing added
+        self.store.change(lambda d: d['processor'].update(edid_dv='edid', edid_hdr10plus='edid'))   # exact copies: nothing added
         x = self.make()
         self.assertTrue(x.refresh())
         self.assertEqual(self.loads, [SAMSUNG], 'an exact copy')
@@ -142,7 +142,7 @@ class InputEdidTest(unittest.TestCase):
         self.assertFalse(y.refresh(), 'what was loaded before is what boot loads')
 
     def test_display_change_and_absence(self):
-        self.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies: nothing added
+        self.store.change(lambda d: d['processor'].update(edid_dv='edid', edid_hdr10plus='edid'))   # exact copies: nothing added
         x = self.make(); x.refresh()
         self.display = TV21
         self.assertTrue(x.refresh())
@@ -152,7 +152,7 @@ class InputEdidTest(unittest.TestCase):
         self.assertIn('not connected', x.state['note'])
 
     def test_modes_and_custom(self):
-        self.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies: nothing added
+        self.store.change(lambda d: d['processor'].update(edid_dv='edid', edid_hdr10plus='edid'))   # exact copies: nothing added
         x = self.make(); x.refresh()
         self.store.change(lambda d: d['processor'].update(edid_mode='builtin'))
         self.assertEqual(self.loads[-1], BUILTIN)
@@ -169,7 +169,7 @@ class InputEdidTest(unittest.TestCase):
         self.assertEqual(self.loads[-1], BUILTIN, 'undo restores the EDID too')
 
     def test_display_edid_too_big(self):
-        self.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies: nothing added
+        self.store.change(lambda d: d['processor'].update(edid_dv='edid', edid_hdr10plus='edid'))   # exact copies: nothing added
         big = bytearray(SAMSUNG); big[126] = 4
         b0 = bytearray(big[:128]); E.fix_checksum(b0); big[:128] = b0
         self.display = bytes(big) + bytes(128 * 3)
@@ -246,6 +246,25 @@ class InputEdidTest(unittest.TestCase):
         expect = {k: v for k, v in X.DEFAULT_DV.items() if k not in ('target_max_pq_raw',)}
         self.assertEqual({k: dvs[0].get(k) for k in expect}, expect, 'the TV\'s block is replaced by ours')
 
+    def test_hdr10plus_offered_on_top(self):
+        import edidedit as X
+        self.display = TV21                            # a TV with HDR10
+        x = self.make(); x.refresh()
+        got = self.loads[-1]                           # offered by default
+        self.store.change(lambda d: d['processor'].update(edid_hdr10plus='edid'))
+        self.assertNotIn('HDR10+', E.summary(self.loads[-1])['hdr'])
+        self.store.change(lambda d: d['processor'].update(edid_hdr10plus='on'))
+        self.assertEqual(self.loads[-1], got)
+        self.assertEqual(E.summary(got)['hdr'][-1], 'HDR10+')
+        self.assertIn('Dolby Vision', E.summary(got)['hdr'], 'beside the Dolby Vision block')
+        self.assertEqual(E.summary(got)['modes'], E.summary(TV21)['modes'], 'the display\'s modes, untouched')
+        self.assertEqual(X.add_hdr10plus(got), got, 'one block, not two')
+        self.store.change(lambda d: d['processor'].update(edid_hdr10plus='edid', edid_dv='edid'))
+        self.assertEqual(self.loads[-1], TV21, 'as the EDID has it: the exact copy again')
+        # an EDID without HDR10 is left alone: HDR10+ is HDR10 with more
+        self.assertNotIn('HDR10', E.summary(SAMSUNG)['hdr'])
+        self.assertEqual(X.add_hdr10plus(SAMSUNG), SAMSUNG)
+
     def test_engine_lldv_target_is_the_one_served(self):
         import edidedit as X
         x = self.make(); x.refresh()
@@ -289,7 +308,7 @@ class InputEdidTest(unittest.TestCase):
         self.assertFalse(x.refresh(), 'and not again')
 
     def test_never_seen_a_display(self):
-        self.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies: nothing added
+        self.store.change(lambda d: d['processor'].update(edid_dv='edid', edid_hdr10plus='edid'))   # exact copies: nothing added
         self.display = None
         x = self.make()
         self.assertFalse(x.refresh(), 'the built-in EDID is what boot loaded')
@@ -304,7 +323,7 @@ class EdidApiTest(unittest.TestCase):
         self.srv = vpapi.Server(('127.0.0.1', 0), vpapi.Handler)
         self.srv.store = vpapi.Store(os.path.join(d, 'settings.json'), os.path.join(d, 'run'),
                                      kernel_params=os.path.join(d, 'params'))
-        self.srv.store.change(lambda d: d['processor'].update(edid_dv='edid'))   # exact copies
+        self.srv.store.change(lambda d: d['processor'].update(edid_dv='edid', edid_hdr10plus='edid'))   # exact copies
         self.loads = []
         self.srv.edid = vpapi.InputEdid(self.srv.store, d, os.path.join(d, 'builtin.bin'),
                                         read_display=lambda: SAMSUNG, loader=self.loads.append)
@@ -349,7 +368,7 @@ class EdidApiTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(self.loads[-1], TV21)
         code, s = self.call('GET', '/api/schema')
-        self.assertEqual([e['key'] for e in s['processor'] if e.get('group') == 'INPUT'], ['edid_mode', 'edid_dv', 'lldv_mode', 'lldv_shared', 'edid_lldv_nits'])
+        self.assertEqual([e['key'] for e in s['processor'] if e.get('group') == 'INPUT'], ['edid_mode', 'edid_dv', 'lldv_mode', 'lldv_shared', 'edid_lldv_nits', 'edid_hdr10plus'])
         self.assertEqual(self.call('DELETE', '/api/edid/custom')[1]['custom'], None)
         self.assertEqual(self.loads[-1], BUILTIN)
 

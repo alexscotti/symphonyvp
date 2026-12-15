@@ -402,6 +402,23 @@ def add_dv(raw, nits, interface='standard+low_latency'):
     return new
 
 
+def add_hdr10plus(raw):
+    """`raw` with an HDR10+ block (DEFAULT_HDR10PLUS), so a source may send
+    HDR10+: HDR10 with each scene's own figures, which the box reads. As it
+    is when it has one already, or does not offer HDR10 (HDR10+ is HDR10
+    with more). Answers the bytes."""
+    obj = parse(to_json(raw))
+    if find(obj, kind='hdr10plus') is not None or not features(obj).get('hdr10'):
+        return raw
+    if cta_ext(obj) is None:
+        raise EditError('the EDID has no CTA-861 extension to carry HDR10+')
+    try:
+        new, _ = fit_block(obj, dict(DEFAULT_HDR10PLUS))
+    except EditError as e:
+        raise EditError(f'HDR10+ does not fit in this EDID ({e})')
+    return new
+
+
 # Audio formats the box's audio path cannot carry (vpaudio: PCM and IEC 61937
 # bitstreams): One Bit Audio (DSD) and DST.
 SAD_NOT_CARRIED = (9, 13)

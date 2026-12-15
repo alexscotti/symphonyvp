@@ -79,7 +79,7 @@ picture at once.
 | Smoothing | Over how many frames the measured peak is smoothed. |
 | Scene Cut | How readily a jump in brightness counts as a new scene. Off: no jump does; the peak is always smoothed, and with Look-ahead the whole film is one scene. |
 | Source Peak Limit | Off (the default), MaxCLL or Mastering peak: the measured peak is never taken above the film's own figure, as the source sends it (the Dashboard shows both). The figures are missing or wrong on many discs, so Off trusts the measurement alone. |
-| Dolby Vision Trims | Off (the default) or On, for a standard Dolby Vision input (see Input EDID). Such a film can carry the colourist's trims: a slope, an offset and a power for a display of a given peak, shot by shot. On applies them to the curve's output, whole for a display at the trim's own peak and less for a brighter one. The trims' saturation gain is applied as well: a little more or less colour, less of it the brighter the display. They were made for Dolby's own mapping, not this one, so judge the result by eye. Their chroma weight is not applied. |
+| Dolby Vision Trims | On (the default) or Off, for a standard Dolby Vision input (see Input EDID). Such a film can carry the colourist's trims: a slope, an offset and a power for a display of a given peak, shot by shot. On applies them to the curve's output, whole for a display at the trim's own peak and less for a brighter one. The trims' saturation gain is applied as well: a little more or less colour, less of it the brighter the display. They were made for Dolby's own mapping, not this one, so judge the result by eye. Their chroma weight is not applied. |
 | Look-ahead Scene Break | With Look-ahead: how strong a change of brightness must be for the frames after it to count as a new scene, which the curve neither prepares for nor carries over. 1.0 (the default): a full scene cut only. Lower: smaller changes break the scene too, so the curve follows them on their frame and stops easing across them. |
 
 The measured peak follows libplacebo's own peak detection; letterbox bars do
@@ -160,8 +160,8 @@ unmapped, with the film's own metadata inside it. SymphonyVP reads that
 metadata on every frame and tone maps the picture itself: the peak is each
 shot's own figure from the metadata (steady through the shot, a new figure
 is a scene cut), the black bars are the ones the metadata names, and
-**Dolby Vision Trims** (Settings) can apply the colourist's trims. Look-ahead
-works as for HDR10. The metadata only arrives whole if the player sends the
+the colourist's trims are applied unless **Dolby Vision Trims** (Settings) is
+Off. Look-ahead works as for HDR10. The metadata only arrives whole if the player sends the
 picture without converting it to 4:2:2 on the way; if no frame arrives whole
 the box makes the player start its output again, three times at most, and
 the status then says the picture is damaged (`dolby_vision_picture` in the

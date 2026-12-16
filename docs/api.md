@@ -261,17 +261,16 @@ INPUT, the input EDID, `edid_mode`:
   HDR10+ block (application version 1) in that EDID when it offers HDR10
   and has none, so a player may send HDR10+: the HDR10 picture with each
   scene's own figures in a packet beside it. The picture is tone mapped as
-  HDR10 is. With the profile's `hdr10plus_curve` on `film` (`curve` is the
-  default) a scene that sends its own curve (a knee point and up to 9
+  HDR10 is, with the shot's own peak (the value 99.98 % of its pixels stay
+  under) in place of the peak measured frame by frame. With the profile's
+  `hdr10plus_curve` on `film` (the default; `curve`: never) a scene that sends its own curve (a knee point and up to 9
   Bezier anchors, for a display of a named peak) is mapped with it, adapted
   to the display's peak by libplacebo's ST 2094-40 and in place of the
   profile's `curve`; the live `engine.film_curve` is 1 while it is. The
   figures reach the input some frames after the picture they describe (8
   with one player), so vpd finds the delay from the picture's cuts and
   puts each shot's figures on its first frame out of the look-ahead; a
-  look-ahead shorter than the delay leaves them unused. vpd can also take
-  the scene's own peak (the value 99.98 % of its pixels stay under) in
-  place of the measured one (`--hp-peak`, off). `edid` adds
+  look-ahead shorter than the delay leaves them unused. `edid` adds
   nothing (HDR10+ only if the EDID has its own block). Room is made for the
   block as for `edid_dv`'s, after it: when the Dolby Vision block took the
   last room, HDR10+ is not offered (`note` says so). `GET /api/status` reports `input.hdr10plus`.

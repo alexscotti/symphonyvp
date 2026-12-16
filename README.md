@@ -15,6 +15,7 @@ This repository holds the processor and its image.
 - [Releases](https://github.com/alexscotti/symphonyvp/releases): the USB stick image and update files
 - [Installing](docs/install.md)
 - [User guide](docs/user-guide.md)
+- [Tone mapping, end to end](docs/tone-mapping.md)
 - [API](docs/api.md)
 
 ## The image (`image/`)

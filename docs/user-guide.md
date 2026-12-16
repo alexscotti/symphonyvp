@@ -84,7 +84,8 @@ picture at once.
 | Look-ahead Scene Break | With Look-ahead: how strong a change of brightness must be for the frames after it to count as a new scene, which the curve neither prepares for nor carries over. 1.0 (the default): a full scene cut only. Lower: smaller changes break the scene too, so the curve follows them on their frame and stops easing across them. |
 
 The measured peak follows libplacebo's own peak detection; letterbox bars do
-not count towards the average.
+not count towards the average. [Tone mapping, end to end](tone-mapping.md)
+explains how each of these settings acts on the picture, for every input.
 
 ## Measuring the display
 

@@ -250,7 +250,7 @@ PROCESSOR_SCHEMA = [
              'for films that are all 24 fps, or for a controller that sets the AVR for each film.'},
     {'key': 'lookahead_ms', 'group': 'PROCESSING', 'label': 'Look-ahead', 'type': 'choice',
      'unit': 'ms', 'choices': [[n, f'{n} ms' if n else 'Off'] for n in LOOKAHEAD_MS],
-     'default': 0, 'when': {'lookahead_unit': 'time'},
+     'default': 150, 'when': {'lookahead_unit': 'time'},
      'help': 'How far ahead the box looks: each frame is shown this long after it arrives, so '
              'the curve for it is made knowing the frames that follow. The picture is delayed by '
              'this, at every frame rate. Not for an SDR picture or with Processing on Bypass: '

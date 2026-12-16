@@ -172,60 +172,92 @@ class LookaheadTest(unittest.TestCase):
         low = self.replay(0, [dict(x, dvmax=code(30)) for x in frames[:20]])
         self.assertAlmostEqual(low[10]['sp'], 92, delta=3)
 
-    def test_hdr10plus_scene_peak(self):
-        """An HDR10+ input's own scene peak is the peak: steady through the scene whatever
-        each frame measures, changed at once (a cut) when the scene's figures change."""
-        def hp(peak, avg=32, flags=5):         # struct vp_tm_hp's figures: flags peak avg target dist[9] knee x y anchors anchor[9]
-            return [flags, peak, avg, 0, 0, peak, 93, 0, 0, 16, 64, 112, peak - 96, 0, 0, 0] + [0] * 9
-        dim, bright = self.hist(b40=1000000, b70=3000), self.hist(b40=1000000, b100=3000)   # peaks ~170 and ~1300 nits
-        frames = [{'f': i, 't': i / 24, 'h': bright if i % 7 == 3 else dim,
-                   'hp': hp(592) if i < 40 else hp(2000)} for i in range(80)]
-        for la in (0, 6):
-            got = self.replay(la, frames, hp_peak=1)
-            for i in (0, 3, 4, 20, 39):
-                self.assertAlmostEqual(got[i]['sp'], 600, delta=6, msg=f'lookahead {la}, frame {i}: the first scene (592 and the half step)')
-            for i in (40, 41, 45, 79):
-                self.assertAlmostEqual(got[i]['sp'], 2008, delta=20, msg=f'lookahead {la}, frame {i}: the second scene')
-            self.assertEqual(got[40]['cut'], 1, f'lookahead {la}: the change is a cut')
-            self.assertEqual(sum(got[i]['cut'] for i in range(1, 80) if i != 40), 0,
-                             f'lookahead {la}: no cut inside a scene')
-        # switched off, or an input without the figures: the measured peak, moving with the frames
-        off = self.replay(0, frames, hp_peak=0)
-        sps = [off[i]['sp'] for i in range(5, 40)]
-        self.assertGreater(max(sps) - min(sps), 20)
-        plain = self.replay(0, [{k: v for k, v in x.items() if k != 'hp'} for x in frames])
-        self.assertEqual([round(plain[i]['sp'], 1) for i in range(80)], [round(off[i]['sp'], 1) for i in range(80)])
-        # the source's graphics flag coming and going is not a new scene
-        flagged = self.replay(0, [dict(x, hp=hp(592, flags=7 if 10 <= x['f'] < 20 else 5)) for x in frames[:40]], hp_peak=1)
-        self.assertEqual(sum(flagged[i]['cut'] for i in range(1, 40)), 0)
-        # a figure at the top of its range ("this much or more"), or none: the measured peak; a change is still a cut
-        top = self.replay(0, [dict(x, hp=hp(4080 if x['f'] < 40 else 0, avg=48 if x['f'] < 40 else 16)) for x in frames], hp_peak=1)
-        self.assertEqual([round(top[i]['sp'], 1) for i in range(40)], [round(off[i]['sp'], 1) for i in range(40)])
-        self.assertEqual(top[40]['cut'], 1)
+    # ---- HDR10+ ---------------------------------------------------------------------------
+    @staticmethod
+    def hp(peak, curve=False, flags=5):
+        """struct vp_tm_hp's figures: flags peak avg target dist[9] knee x y anchors anchor[9]."""
+        tail = [40, 60, 9, 35, 70, 106, 141, 173, 197, 208, 221, 233] if curve else [0] * 12
+        return [flags, peak, 32, 416 if curve else 0, 0, peak, 93, 0, 0, 16, 64, 112, peak - 96] + tail
+
+    def shots(self, peaks, late, length=30, curve=lambda k: False, extra=None):
+        """Shots of `length` frames whose pictures differ (a cut between them), each with its
+        own figures, the figures arriving `late` frames after the picture they belong to.
+        extra: {frame: figures} changes of figures inside a shot, as they arrive."""
+        looks = (self.hist(b40=1000000, b70=3000), self.hist(b30=1000000, b100=3000))   # peaks ~170 and ~1300 nits
+        frames, cur = [], self.hp(peaks[0], curve(0))
+        for i in range(length * len(peaks)):
+            k = (i - late) // length
+            if i >= late and (i - late) % length == 0:
+                cur = self.hp(peaks[k], curve(k))
+            if extra and i in extra:
+                cur = extra[i]
+            frames.append({'f': i, 't': i / 24, 'h': looks[(i // length) % 2], 'hp': cur})
+        return frames
+
+    def test_hdr10plus_figures_on_the_frames_they_belong_to(self):
+        """An HDR10+ input's figures reach the box some frames after the picture they describe
+        (8 with one player, measured). The engine finds how many from the cuts, and from then
+        on a shot has its own figures from its first frame: its own peak, steady through it."""
+        peaks = [592, 1200, 400, 800, 592, 1200, 400, 800, 592, 1200]
+        for late in (0, 5, 8):
+            frames = self.shots(peaks, late)
+            got = self.replay(12, frames, hp_peak=1)
+            off = self.replay(12, frames)
+            self.assertEqual(len(got), len(frames))
+            for k in range(5, len(peaks)):              # the delay is known from the third change on
+                sp = [got[i]['sp'] for i in range(30 * k, 30 * k + 30)]
+                self.assertAlmostEqual(sp[0], peaks[k] + 8, delta=0.02 * peaks[k],
+                                       msg=f'{late} frames late: shot {k} has its own peak on its first frame')
+                self.assertLess(max(sp) - min(sp), 0.01 * peaks[k], f'{late} frames late: shot {k} steady')
+                self.assertEqual(got[30 * k]['cut'], 1)
+                self.assertEqual(sum(got[i]['cut'] for i in range(30 * k + 1, 30 * k + 30)), 0)
+            # before that, and with it off: the measured peak, as for HDR10
+            self.assertEqual([round(got[i]['sp'], 1) for i in range(60)], [round(off[i]['sp'], 1) for i in range(60)])
+            self.assertTrue(any(abs(off[i]['sp'] - got[i]['sp']) > 50 for i in range(150, 300)))
+
+    def test_hdr10plus_figures_need_the_look_ahead(self):
+        """Figures that come later than the look-ahead reaches, or with no look-ahead at all,
+        cannot be put on their own frames: the picture is mapped as HDR10 is."""
+        frames = self.shots([592, 1200, 400, 800, 592, 1200, 400, 800], late=8)
+        for la in (0, 5):
+            got, off = self.replay(la, frames, hp_peak=1, hp_curve=1), self.replay(la, frames)
+            self.assertEqual([round(v['sp'], 1) for v in got.values()], [round(v['sp'], 1) for v in off.values()], f'look-ahead {la}')
 
     def test_hdr10plus_film_curve(self):
-        """An HDR10+ scene that sends its own curve is mapped with it, frame by frame,
-        with the look-ahead too, whatever curve the settings name; a scene without one, or
-        hp_curve off: the settings' curve, as for HDR10."""
-        def hp(peak, curve):         # struct vp_tm_hp's figures: flags peak avg target dist[9] knee x y anchors anchor[9]
-            tail = [40, 60, 9, 35, 70, 106, 141, 173, 197, 208, 221, 233] if curve else [0] * 12
-            return [5, peak, 32, 416 if curve else 0, 0, peak, 93, 0, 0, 16, 64, 112, peak - 96] + tail
-        h = self.hist(b40=1000000, b70=30000, b100=3000)
-        frames = [{'f': i, 't': i / 24, 'h': h, 'hp': hp(624, 20 <= i < 40)} for i in range(60)]
-        s = dict(curve='st2094-40', display_peak=140, light_percentile=99, hp_peak=1, hp_curve=1)
-        for la in (0, 6):
-            got, off = self.replay(la, frames, **s), self.replay(la, frames, **dict(s, hp_curve=0))
-            for i in (5, 19, 40, 55):
-                self.assertAlmostEqual(got[i]['olev'], off[i]['olev'], delta=1e-4, msg=f'lookahead {la}, frame {i}: no curve sent')
-            for i in (20, 21, 30, 39):
-                self.assertGreater(abs(got[i]['olev'] - off[i]['olev']), 0.01, f'lookahead {la}, frame {i}: the film\'s curve')
-            self.assertEqual(len({round(got[i]['olev'], 4) for i in range(20, 40)}), 1, 'the same through the scene')
-        # the same under any curve: the film's in its scene, the settings' curve around it
-        other = dict(s, curve='bt2390')
-        got, off, film = self.replay(0, frames, **other), self.replay(0, frames, **dict(other, hp_curve=0)), self.replay(0, frames, **s)
-        self.assertAlmostEqual(got[30]['olev'], film[30]['olev'], delta=1e-4)
-        self.assertGreater(abs(got[30]['olev'] - off[30]['olev']), 0.01)
-        self.assertAlmostEqual(got[5]['olev'], off[5]['olev'], delta=1e-4)
+        """A shot that sends its own curve is mapped with it from its first frame, whatever curve
+        the settings name; a shot without one, or hp_curve off, with the settings' curve."""
+        peaks = [592, 1200, 400, 800, 592, 624, 400, 624, 592, 624]
+        frames = self.shots(peaks, late=8, curve=lambda k: k >= 5 and peaks[k] == 624)
+        for name in ('st2094-40', 'bt2390'):
+            s = dict(curve=name, display_peak=140, hp_peak=1)
+            got, off = self.replay(12, frames, hp_curve=1, **s), self.replay(12, frames, **s)
+            for k in (5, 7, 9):
+                c = [got[i]['c50'] for i in range(30 * k, 30 * k + 30)]
+                # (the curve ST 2094-40 makes itself is close to the film's: a 400-nit curve brought to 140)
+                self.assertGreater(abs(c[0] - off[30 * k]['c50']), 0.01 if name == 'bt2390' else 0.002,
+                                   f'{name}: shot {k}, the film\'s curve')
+                self.assertLess(max(c) - min(c), 1e-3, f'{name}: shot {k}, one curve through the shot')
+            for k in (6, 8):
+                for i in (30 * k, 30 * k + 15, 30 * k + 29):
+                    self.assertAlmostEqual(got[i]['c50'], off[i]['c50'], delta=1e-4, msg=f'{name}: shot {k} sends none')
+        film = self.replay(12, frames, hp_curve=1, curve='st2094-40', display_peak=140, hp_peak=1)
+        self.assertAlmostEqual(got[30 * 7 + 10]['c50'], film[30 * 7 + 10]['c50'], delta=1e-4, msg='the same curve under either setting')
+
+    def test_hdr10plus_change_inside_a_shot_is_eased(self):
+        """Figures that change inside a shot (no cut in the picture) are not a cut: the curve
+        moves to them over frames, with no step."""
+        peaks = [592, 1200, 400, 800, 592, 624, 400, 624]
+        late = 8
+        mid = 30 * 6 + 22 + late                       # arrives as a change 22 frames into shot 6
+        frames = self.shots(peaks, late, curve=lambda k: True, extra={mid: self.hp(1200, True)})
+        # ... and stays until shot 7's own arrive
+        for i in range(mid, 30 * 7 + late):
+            frames[i]['hp'] = self.hp(1200, True)
+        got = self.replay(12, frames, hp_peak=1, hp_curve=1, curve='bt2390', display_peak=140)
+        c = [got[i]['c50'] for i in range(30 * 6, 30 * 7)]
+        self.assertGreater(abs(c[-1] - c[0]), 0.02, 'the curve does move')
+        self.assertLess(max(abs(b - a) for a, b in zip(c, c[1:])), 0.25 * abs(c[-1] - c[0]), 'never in one step')
+        self.assertEqual(sum(got[i]['cut'] for i in range(30 * 6 + 1, 30 * 7)), 0)
 
     def test_dolby_vision_trims(self):
         """A standard Dolby Vision picture's trims, off by default: slope, offset and power on

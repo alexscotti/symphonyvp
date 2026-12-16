@@ -58,11 +58,9 @@
  * changed at once with it; 0: the measured peak, as for every other input.
  * --hp-peak 1: an HDR10+ input's own figure for its scene (the frame record's
  * hp.peak) is the peak in the same way; 0 (the default): the measured peak.
- * Off, and --hp-curve too, until the figures are put on the frames they
- * belong to: measured on the Cube 2026-12-15 with a film from one player, they
- * change 8 captured frames AFTER the picture cuts (27 of 31 changes), so each
- * shot began with the shot before's peak and curve and jumped a third of a
- * second in.
+ * Its figures are first put on the frames they belong to (hpr), which takes
+ * the look-ahead: without it, or with one shorter than their delay, they are
+ * not used.
  * --hp-curve 1: an HDR10+ scene that sends its own curve (a knee
  * and Bezier anchors for a display of a named peak) is mapped with it, through
  * libplacebo's ST 2094-40, adapted to this display, whatever --curve names;
@@ -674,6 +672,7 @@ static struct {
 } light = { .wanted = 1, .applied = 1, .floor = 1, .published = -1, .tgt = 1, .prev = 1, .frame_s = 1 / 24.0 };
 
 static int la_active;		/* the look-ahead is making the curves now */
+static int film_now;		/* the frame shown is mapped with the film's own curve (status) */
 
 /* The records the module dropped because its reader was slow, since it loaded. */
 static uint32_t module_dropped(void)
@@ -691,15 +690,6 @@ static uint32_t module_dropped(void)
 
 /* Live state for the API: JSON, written to a temporary file then renamed. */
 static void frame_hpc(const struct opts *o, const struct vp_tm_frame *f, double c[HPC_N]);
-
-/* Is frame `f` mapped with the film's own curve (frame_hpc, curve_params)? */
-static int film_curve_of(const struct opts *o, const struct vp_tm_frame *f)
-{
-	double c[HPC_N];
-
-	frame_hpc(o, f, c);
-	return c[0] >= 1;
-}
 
 static void write_status(const char *path, const struct opts *o, const struct vp_tm_frame *f,
 			 const struct vp_tm_curve *c, double out_scale, double fps, double peak_pq,
@@ -724,7 +714,7 @@ static void write_status(const char *path, const struct opts *o, const struct vp
 		now.tv_sec + now.tv_nsec / 1e9, f->frame, fps, lost, cuts, applied,
 		pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak), src_peak, active,
 		o->curve, o->display_peak, o->display_black, out_scale > 1 ? "scaled" : "normal",
-		out_scale, o->gamma, o->lookahead, la_active, curve_source, film_curve_of(o, f), boost_ev, o->gamut, o->gamut_map, o->lldv_target,
+		out_scale, o->gamma, o->lookahead, la_active, curve_source, film_now, boost_ev, o->gamut, o->gamut_map, o->lldv_target,
 		o->lldv_target > 0 && !lldv.dropped, light.on, light.wanted, light.applied, light.floor);
 	for (int i = 0; i < VP_TM_BINS; i++)
 		fprintf(j, "%s%u", i ? "," : "", f->hist[i]);
@@ -750,6 +740,9 @@ struct engine {
 	int lldv_quiet;			/* another engine counts these pictures for the LLDV target */
 	uint32_t dv_max;		/* the shot peak the last frame carried (0: none) */
 	uint32_t hp_scene;		/* an HDR10+ input: the last frame's scene (hp_scene_of; 0: none) */
+	double hp_top;			/* ... its scene's peak in force (PQ; 0: none), eased inside a shot */
+	double hpc[HPC_N];		/* ... and the film's curve in force (frame_hpc, eased inside a shot) */
+	int hpc_on;
 };
 
 struct step {
@@ -941,6 +934,7 @@ static void opts_trim(struct opts *ob, const struct step *st)
 	ob->trim_sat = st->trim[3];
 }
 
+#define HP_SOFT 0x8000		/* vp_tm_hp.flags, set here only: these figures began inside a shot */
 #define HP_PEAK_STEP 16		/* nits: an HDR10+ figure's step */
 #define HP_PEAK_TOP (255 * HP_PEAK_STEP)
 
@@ -1017,22 +1011,32 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	 * half step is added). Its figures changing is a new scene. A figure at
 	 * the top of its range says "this much or more": the measured peak then. */
 	int hp_cut = 0;
-	if (o->hp_peak > 0 && (f->hp.flags & VP_TM_HP_VALID)) {
+	if ((o->hp_peak > 0 || o->hp_curve > 0) && (f->hp.flags & VP_TM_HP_VALID)) {
 		uint32_t scene = hp_scene_of(&f->hp);
 
-		if (f->hp.peak > 0 && f->hp.peak < HP_PEAK_TOP) {
+		/* (HP_SOFT: figures that change inside a shot, hpr_pop: no cut) */
+		hp_cut = e->hp_scene != scene && !(f->hp.flags & HP_SOFT);	/* figures begin: a cut too */
+		if (o->hp_peak > 0 && f->hp.peak > 0 && f->hp.peak < HP_PEAK_TOP) {
 			double top = nits_to_pq(f->hp.peak + HP_PEAK_STEP / 2.0);
 
-			r->peak_pq = fmax(top, peak_floor(o));
-			r->raw_peak_pq = top;
+			/* a new shot's peak at once; one that changes inside a shot is
+			 * moved to with the smoothing */
+			if (hp_cut || e->hp_top <= 0)
+				e->hp_top = top;
+			else
+				e->hp_top += (1 - exp(-1 / o->smoothing)) * (top - e->hp_top);
+			r->peak_pq = fmax(e->hp_top, peak_floor(o));
+			r->raw_peak_pq = e->hp_top;
+		} else {
+			e->hp_top = 0;
 		}
-		hp_cut = e->hp_scene && e->hp_scene != scene;
 		e->hp_scene = scene;
 	} else {
+		hp_cut = e->hp_scene != 0;	/* ... and when they end */
 		e->hp_scene = 0;
+		e->hp_top = 0;
 	}
 	frame_trim(o, f, r->trim);
-	frame_hpc(o, f, r->hpc);
 	/* A gap in the frames (an HDMI re-sync, another stream; a pause still
 	 * delivers frames): nothing is carried over from before it. */
 	int gap = e->last_ns && f->time_ns > e->last_ns && f->time_ns - e->last_ns > GAP_NS;
@@ -1066,6 +1070,25 @@ static int engine_frame(struct engine *e, const struct opts *o,
 		e->s_cavg += mix * (r->curve_avg_pq - e->s_cavg);
 		r->cut = mix >= 1;
 		r->la_break = mix >= o->la_cut;
+	}
+	{
+		/* The film's own curve: a shot keeps one look. At a cut the frame's
+		 * curve is taken as it is; inside a shot a curve that changes is
+		 * eased to with the smoothing, and one that comes or goes waits for
+		 * the next cut. */
+		double c[HPC_N];
+
+		frame_hpc(o, f, c);
+		if (gap || r->cut || !e->hpc_on) {
+			memcpy(e->hpc, c, sizeof(c));
+			e->hpc_on = 1;
+		} else if (c[0] == e->hpc[0] && c[0] >= 1) {
+			double k = 1 - exp(-1 / o->smoothing);
+
+			for (int i = 1; i < HPC_N; i++)
+				e->hpc[i] += k * (c[i] - e->hpc[i]);
+		}
+		memcpy(r->hpc, e->hpc, sizeof(r->hpc));
 	}
 	r->src_peak = fixed_of(o) > 0 ? fixed_of(o) : pq_to_nits(e->s_peak);
 	if (fn) {			/* NULL: measure and smooth only (look-ahead) */
@@ -1504,6 +1527,198 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 	return 1;
 }
 
+/* ---- an HDR10+ input's figures, on the frames they belong to -------------------
+ *
+ * The figures do not arrive with the picture they describe. Measured on the
+ * Cube 2026-12-15, a film from one player, two minutes: the figures changed 8
+ * captured frames after the picture cut at 27 of 31 changes (9 and 10 at two),
+ * and inside a shot, with no cut near, at the rest. Taken as they come, every
+ * shot begins with the shot before's peak and curve and jumps a third of a
+ * second in.
+ *
+ * So captured frames pass through here before the look-ahead's window. A
+ * picture cut is a frame whose histogram is far from the one before
+ * (HPR_CUT). Each change of figures that follows a cut by HPR_SEARCH frames
+ * or fewer is a sample of the delay; the delay is the most frequent of the
+ * last HPR_SAMPLES samples once three agree. With the delay known, frames are
+ * held delay + HPR_JITTER deep, and a frame leaves with the figures that
+ * belong to it:
+ *   at a cut: those of the change found delay frames later (HPR_JITTER either
+ *     side), or, with none, those in force delay frames later;
+ *   a change with no cut near: taken delay frames early like the rest, and
+ *     marked HP_SOFT: the engine eases to it (no cut).
+ * Until the delay is known, when the look-ahead is shorter than the delay, and
+ * from a gap in the frames until the next cut, frames leave without figures:
+ * they are mapped as HDR10 is. The frames held here are part of the
+ * look-ahead's count: its window is that much shorter (hpr_hold).
+ */
+#define HPR_MAX 32
+#define HPR_SEARCH 16
+#define HPR_JITTER 2
+#define HPR_SAMPLES 16
+#define HPR_AGREE 3
+#define HPR_CUT 0.12		/* half the summed difference of two frames' histograms, as shares */
+
+struct hpr {
+	struct vp_tm_frame q[HPR_MAX];
+	uint8_t cut[HPR_MAX], chg[HPR_MAX], used[HPR_MAX];
+	unsigned int head, count;
+	uint32_t prev_hist[VP_TM_BINS];
+	uint32_t prev_scene;		/* the last frame pushed: its figures (0: none) */
+	int have_prev;
+	unsigned int since_cut;		/* frames pushed since the last picture cut */
+	uint64_t last_ns;
+	int samp[HPR_SAMPLES];
+	unsigned int nsamp;
+	int delay;			/* frames the figures come late; -1: not known yet */
+	struct vp_tm_hp eff;		/* the figures in force for the frames leaving */
+	int eff_on;
+};
+
+static void hpr_reset(struct hpr *h)
+{
+	int delay = h->delay, samp[HPR_SAMPLES];
+	unsigned int nsamp = h->nsamp;
+
+	memcpy(samp, h->samp, sizeof(samp));
+	memset(h, 0, sizeof(*h));
+	memcpy(h->samp, samp, sizeof(samp));	/* the source's delay outlives a new start */
+	h->nsamp = nsamp;
+	h->delay = delay;
+}
+
+static void hpr_init(struct hpr *h)
+{
+	memset(h, 0, sizeof(*h));
+	h->delay = -1;
+}
+
+static double hist_far(const uint32_t *a, const uint32_t *b)
+{
+	double sa = 0, sb = 0, d = 0;
+
+	for (int i = 0; i < VP_TM_BINS; i++) {
+		sa += a[i];
+		sb += b[i];
+	}
+	if (sa <= 0 || sb <= 0)
+		return sa != sb;
+	for (int i = 0; i < VP_TM_BINS; i++)
+		d += fabs(a[i] / sa - b[i] / sb);
+	return d / 2;
+}
+
+static void hpr_sample(struct hpr *h, int d)
+{
+	int best = -1, best_n = 0;
+
+	h->samp[h->nsamp++ % HPR_SAMPLES] = d;
+	for (unsigned i = 0; i < h->nsamp && i < HPR_SAMPLES; i++) {
+		int n = 0;
+
+		for (unsigned j = 0; j < h->nsamp && j < HPR_SAMPLES; j++)
+			n += h->samp[j] == h->samp[i];
+		if (n > best_n) {
+			best_n = n;
+			best = h->samp[i];
+		}
+	}
+	if (best_n >= HPR_AGREE && best != h->delay) {
+		fprintf(stderr, "vpd: HDR10+ figures come %d frames after the picture they belong to\n", best);
+		h->delay = best;
+	}
+}
+
+/* A captured frame in. 0: no room (the caller pops first). */
+static int hpr_push(struct hpr *h, const struct vp_tm_frame *f)
+{
+	unsigned int at = (h->head + h->count) % HPR_MAX;
+	uint32_t scene = f->hp.flags & VP_TM_HP_VALID ? hp_scene_of(&f->hp) : 0;
+	int gap = h->last_ns && f->time_ns > h->last_ns && f->time_ns - h->last_ns > GAP_NS;
+	int cut = gap || (h->have_prev && hist_far(h->prev_hist, f->hist) > HPR_CUT);
+	int chg = h->have_prev && !gap && scene != h->prev_scene;
+
+	if (h->count == HPR_MAX)
+		return 0;
+	if (gap)
+		h->eff_on = 0;
+	h->since_cut = cut ? 0 : h->since_cut + (h->since_cut < 1000);
+	if (chg && scene && h->prev_scene && h->since_cut <= HPR_SEARCH)
+		hpr_sample(h, (int)h->since_cut);
+	h->q[at] = *f;
+	h->cut[at] = cut;
+	h->chg[at] = chg;
+	h->used[at] = 0;
+	h->count++;
+	memcpy(h->prev_hist, f->hist, sizeof(h->prev_hist));
+	h->prev_scene = scene;
+	h->have_prev = 1;
+	h->last_ns = f->time_ns;
+	return 1;
+}
+
+/* How deep the frames are held, of a look-ahead of `n` frames: 0 when the
+ * figures cannot be put right (no figures, the delay not known, or longer
+ * than the look-ahead). */
+static unsigned int hpr_hold(const struct hpr *h, unsigned int n)
+{
+	if (!h->prev_scene || h->delay < 0 || (unsigned int)h->delay > n)
+		return 0;
+	return (unsigned int)fmin(fmin(n, h->delay + HPR_JITTER), HPR_MAX - 1);
+}
+
+/* The oldest frame out, with its own figures, when more than `hold` are held
+ * (or any, with flush). */
+static int hpr_pop(struct hpr *h, unsigned int hold, int flush, struct vp_tm_frame *out)
+{
+	#define HQ(i) ((h->head + (i)) % HPR_MAX)
+	int d = h->delay;
+
+	if (!h->count || (!flush && h->count <= hold))
+		return 0;
+	*out = h->q[h->head];
+	if (d < 0 || hold < (unsigned int)d) {
+		h->eff_on = 0;			/* nothing known of the frames ahead */
+	} else if (h->cut[h->head]) {
+		int found = -1;
+
+		for (int j = d - HPR_JITTER; j <= d + HPR_JITTER; j++)
+			if (j >= 0 && (unsigned int)j < h->count && h->chg[HQ(j)] && !h->used[HQ(j)] &&
+			    (found < 0 || abs(j - d) < abs(found - d)))
+				found = j;
+		if (found >= 0)
+			h->used[HQ(found)] = 1;
+		else if ((unsigned int)d < h->count)
+			found = d;
+		if (found >= 0) {
+			h->eff = h->q[HQ(found)].hp;
+			h->eff_on = !!(h->eff.flags & VP_TM_HP_VALID);
+		}
+	} else if (h->eff_on && (unsigned int)d < h->count && h->chg[HQ(d)] && !h->used[HQ(d)]) {
+		int cut_near = 0;
+
+		for (int j = 1; j <= HPR_JITTER && (unsigned int)j < h->count; j++)
+			cut_near |= h->cut[HQ(j)];
+		if (!cut_near) {		/* a change inside a shot */
+			h->used[HQ(d)] = 1;
+			h->eff = h->q[HQ(d)].hp;
+			h->eff_on = !!(h->eff.flags & VP_TM_HP_VALID);
+			if (h->eff_on)
+				h->eff.flags |= HP_SOFT;
+		}
+	}
+	if (h->eff_on) {
+		out->hp = h->eff;
+		h->eff.flags &= ~HP_SOFT;	/* on its first frame only */
+	} else {
+		memset(&out->hp, 0, sizeof(out->hp));
+	}
+	h->head = (h->head + 1) % HPR_MAX;
+	h->count--;
+	return 1;
+	#undef HQ
+}
+
 /* The settings, as one JSON object (the head of a recording). */
 static void opts_json(FILE *j, const struct opts *o)
 {
@@ -1606,6 +1821,9 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 		       "\"act\":%.3f,\"cut\":%d,\"boost\":%.3f,\"omax\":%.4f", x.f.frame, x.f.time_ns / 1e9,
 		       pq_to_nits(x.st.peak_pq), pq_to_nits(x.st.avg_pq), pk, pk, x.st.active, x.st.cut, ob.boost_ev,
 		       curve_out(&ob, fn, pk, avg, pq_to_nits(x.st.raw_peak_pq)));
+		/* the curve itself, at 50 nits of input (share of white): a step in it
+		 * inside a shot is a step in the picture */
+		printf(",\"c50\":%.4f", curve_out(&ob, fn, pk, avg, 50));
 		double lv = frame_level(&ob, fn, pk, avg, &x.f);
 		if (lv >= 0)
 			printf(",\"olev\":%.4f", lv);
@@ -1635,8 +1853,10 @@ static int replay(const char *path, const struct opts *o)
 	static char line[1 << 16];
 	unsigned frames = 0;
 	static struct la la;
+	static struct hpr hpr;
 	unsigned int la_n = (unsigned int)o->lookahead;
 	la_reset(&la);
+	hpr_init(&hpr);
 
 	opts_json(stdout, o);
 	while (fgets(line, sizeof(line), in)) {
@@ -1712,10 +1932,19 @@ static int replay(const char *path, const struct opts *o)
 			}
 		}
 		if (la_n) {
-			if (la_push(&la, o, &f))
-				replay_out(&la, o, fn, out_scale, la_n, 0, &frames);
+			struct vp_tm_frame g;
+			unsigned int hold;
+
+			while (!hpr_push(&hpr, &f))
+				if (hpr_pop(&hpr, 0, 1, &g))
+					la_push(&la, o, &g);
+			hold = hpr_hold(&hpr, la_n);
+			while (hpr_pop(&hpr, hold, 0, &g))
+				la_push(&la, o, &g);
+			replay_out(&la, o, fn, out_scale, la_n - (hpr.count < la_n ? hpr.count : la_n), 0, &frames);
 			continue;
 		}
+		memset(&f.hp, 0, sizeof(f.hp));	/* the figures need the look-ahead (hpr) */
 		struct vp_tm_curve c;
 		struct step r;
 		if (engine_frame(&e, o, fn, out_scale, &f, &c, &r)) {
@@ -1728,8 +1957,13 @@ static int replay(const char *path, const struct opts *o)
 			frames++;
 		}
 	}
-	if (la_n)
+	if (la_n) {
+		struct vp_tm_frame g;
+
+		while (hpr_pop(&hpr, hpr_hold(&hpr, la_n), 1, &g))
+			la_push(&la, o, &g);
 		replay_out(&la, o, fn, out_scale, la_n, 1, &frames);
+	}
 	if (in != stdin)
 		fclose(in);
 	fprintf(stderr, "vpd: replayed %u frames\n", frames);
@@ -2581,8 +2815,14 @@ int main(int argc, char **argv)
 
 	struct engine eng = { .s_peak = -1 };
 	static struct la la;                  /* look-ahead window (captured frames) */
+	static struct hpr hpr;                /* ... and, before it, an HDR10+ input's figures put right */
+	static struct {
+		uint32_t seq;
+		struct vp_tm_hp hp;
+	} hp_eff[LA_MAX];                     /* the figures each captured frame left hpr with, by seq */
 	double captured_at = -10;             /* monotonic s of the last captured record */
 	la_reset(&la);
+	hpr_init(&hpr);
 	FILE *rec = NULL;                     /* a recording in progress */
 	double rec_until = 0;
 	uint32_t house_every = 0, status_every = 0, s_n = 0, s_applied = 0, s_cuts = 0;
@@ -2663,9 +2903,14 @@ int main(int argc, char **argv)
 				if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
 					printf("vpd: cannot set the output curve: %s\n", strerror(errno));
 				describe_opts(&o, out_scale);
-				if (o.lookahead <= 0 && la.count) {
+				if (o.lookahead <= 0 && (la.count || hpr.count)) {
+					struct vp_tm_frame g;
+
+					while (hpr_pop(&hpr, 0, 1, &g))
+						la_push(&la, &o, &g);
 					la_drain(fd, &la, &o, fn, out_scale, 0, 1, mono, rec);
 					la_reset(&la);
+					hpr_reset(&hpr);
 				}
 				lut3d_request(fd, &o);
 			}
@@ -2686,17 +2931,31 @@ int main(int argc, char **argv)
 			captured_at = mono;
 			if (light.on)
 				light_poll_applied(&o);
-			if (o.lookahead > 0 && la_push(&la, &o, &f)) {
-				if (light.on) {		/* the level the new frame will need, as far as known now */
-					struct la_frame *nf = &la.w[(la.head + la.count - 1) % LA_MAX];
-					struct opts ob = o;
-					ob.boost_ev = dark_boost_ev(&o, pq_to_nits(la.e.s_raw));
-					opts_trim(&ob, &nf->st);
-					nf->lvl = light_need(&ob, fn, nf->st.src_peak, la.e.s_cavg, &nf->f,
-							     curve_out(&ob, fn, nf->st.src_peak, la.e.s_cavg,
-								       pq_to_nits(nf->st.raw_peak_pq)));
+			if (o.lookahead > 0) {
+				unsigned int win = la_window(&o), hold;
+				struct vp_tm_frame g;
+
+				while (!hpr_push(&hpr, &f))	/* full: cannot be, the hold is shorter */
+					if (hpr_pop(&hpr, 0, 1, &g))
+						la_push(&la, &o, &g);
+				hold = hpr_hold(&hpr, win);
+				while (hpr_pop(&hpr, hold, 0, &g)) {
+					hp_eff[g.seq % LA_MAX].seq = g.seq;
+					hp_eff[g.seq % LA_MAX].hp = g.hp;
+					if (!la_push(&la, &o, &g))
+						continue;
+					if (light.on) {		/* the level the new frame will need, as far as known now */
+						struct la_frame *nf = &la.w[(la.head + la.count - 1) % LA_MAX];
+						struct opts ob = o;
+						ob.boost_ev = dark_boost_ev(&o, pq_to_nits(la.e.s_raw));
+						opts_trim(&ob, &nf->st);
+						nf->lvl = light_need(&ob, fn, nf->st.src_peak, la.e.s_cavg, &nf->f,
+								     curve_out(&ob, fn, nf->st.src_peak, la.e.s_cavg,
+									       pq_to_nits(nf->st.raw_peak_pq)));
+					}
 				}
-				la_drain(fd, &la, &o, fn, out_scale, la_window(&o), 0, mono, rec);
+				/* the frames hpr holds are part of the look-ahead's count */
+				la_drain(fd, &la, &o, fn, out_scale, win - (hpr.count < win ? hpr.count : win), 0, mono, rec);
 			}
 			if (rec) {
 				struct step cs = { 0 };
@@ -2714,8 +2973,10 @@ int main(int argc, char **argv)
 			la_active = ahead;
 			/* on: the frames captured before the first one shown keep
 			 * their place (their curves are made as they leave) */
-			if (!ahead)
+			if (!ahead) {
 				la_reset(&la);
+				hpr_reset(&hpr);
+			}
 			printf("vpd: look-ahead %s\n", ahead ? "on: curves made before frames are shown"
 				: o.lookahead > 0 ? "set, but no frames measured at capture: reacting as before"
 				: "off");
@@ -2739,8 +3000,23 @@ int main(int argc, char **argv)
 			light_poll_applied(&o);
 		struct opts oc = light_opts(&o, now_real());
 		eng.lldv_quiet = ahead;		/* look-ahead counted this picture when captured */
-		if (!engine_frame(&eng, &oc, fn, out_scale, &f, &c, &st))
-			continue;
+		{
+			/* An HDR10+ input's figures as hpr put them on this frame when it
+			 * was captured; none without the look-ahead (as they arrive they
+			 * belong to an earlier picture). `raw` keeps them for a recording. */
+			struct vp_tm_hp raw = f.hp;
+			int ok;
+
+			if (ahead && f.seq && hp_eff[f.seq % LA_MAX].seq == f.seq)
+				f.hp = hp_eff[f.seq % LA_MAX].hp;
+			else
+				memset(&f.hp, 0, sizeof(f.hp));
+			ok = engine_frame(&eng, &oc, fn, out_scale, &f, &c, &st);
+			film_now = ok && st.hpc[0] >= 1;
+			f.hp = raw;
+			if (!ok)
+				continue;
+		}
 		if (light.on && !ahead) {	/* reacting: this frame alone decides */
 			struct opts ob = o;
 			ob.boost_ev = st.boost_ev;

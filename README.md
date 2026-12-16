@@ -1,9 +1,14 @@
 # SymphonyVP
 
 An open HDR video processor for the Fire TV Cube 3rd gen (Amlogic T7 /
-POP1-G): HDMI in, tone mapped, HDMI out. HDCP 1.4 and 2.2 on the input and
-the output (the Cube's own keys), so copy-protected sources such as Blu-ray
-and 4K Blu-ray players and streaming devices work through it.
+POP1-G): HDMI in, tone mapped, HDMI out. It takes HDR10, HDR10+ and Dolby
+Vision, both standard (TV-led) and low latency, and maps every frame to your
+display, as SDR or HDR10, with libplacebo's tone curves and an optional
+look-ahead. Where the film carries its own metadata, that is used: Dolby
+Vision's per-shot metadata and the colourist's trims, HDR10+'s per-scene
+peak and tone curve. HDCP 1.4 and 2.2 on the input and the output (the
+Cube's own keys), so copy-protected sources such as Blu-ray and 4K Blu-ray
+players and streaming devices work through it.
 
 This repository holds the processor and its image.
 

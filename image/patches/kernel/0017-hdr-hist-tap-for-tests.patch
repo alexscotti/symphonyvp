@@ -1,0 +1,36 @@
+SymphonyVP: the HDR block's histogram tap, selectable for timing tests
+
+The tone curve hook is handed the HDR block's histogram of max(R,G,B) at
+the block's input. The block can also count after its gain (enum
+hdr_hist_sel, HIST_O_AFTER). aml_media's vp_hist_sel chooses the tap for
+VD1 (0, the default: as before). With it on 6 and tonemap.ko's `blink`
+(one frame in N shown with half its gain) the records say which frame a
+gain reached, so whether a frame's own curve lands on that frame can be
+measured on the box, with no capture device.
+
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
+@@ -574,6 +574,13 @@
+ uint vp_oe_seq;
+ module_param(vp_oe_seq, uint, 0664);
+ MODULE_PARM_DESC(vp_oe_seq, "\n bump after writing oe_y_lut_sdr: reload it at the next frame\n");
++/* SymphonyVP: where in the HDR block the histogram handed to the tone curve
++ * hook is taken (enum hdr_hist_sel: 0 max(R,G,B) at its input, the default;
++ * 6 after the gain). For timing tests only: the curve daemon needs 0.
++ */
++uint vp_hist_sel;
++module_param(vp_hist_sel, uint, 0664);
++MODULE_PARM_DESC(vp_hist_sel, "\n hdr histogram tap: 0 input max(R,G,B), 4 before / 6 after the gain (tests)\n");
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
+ static uint cur_vp_oe_seq;
+ #endif
+@@ -8979,7 +8986,8 @@
+ 			if (chip_type_id == chip_s5 || chip_type_id == chip_t3x)
+ 				s5_get_hist(vd_path, HIST_E_RGBMAX);
+ 			else if (cpu_after_eq(MESON_CPU_MAJOR_ID_TM2))
+-				get_hist(vd_path, HIST_E_RGBMAX);
++				get_hist(vd_path, vd_path == VD1_PATH && vp_hist_sel < HIST_MAX ?
++					 (enum hdr_hist_sel)vp_hist_sel : HIST_E_RGBMAX);
+ 			else if (cpu_after_eq(MESON_CPU_MAJOR_ID_G12A))
+ 				get_hist(vd_path, HIST_E_RGBMAX);
+ 		}

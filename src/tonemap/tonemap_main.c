@@ -529,6 +529,13 @@ MODULE_PARM_DESC(curves_fallback, "frames shown with the newest curve, theirs no
  * every frame for minutes, the cause not found): the newest tagged curve
  * behind the frame shown means the curves come late by that many frames;
  * at or past it, this one frame's curve was never made. */
+/* Does a frame's curve land on that frame? With blink N the frames whose
+ * capture number divides by N are shown with half their gain; with the
+ * kernel's vp_hist_sel on 6 (patch 0017) the histogram in each shown record
+ * is counted after the gain, so the records say which frame went dark. */
+static uint blink;
+module_param(blink, uint, 0644);
+MODULE_PARM_DESC(blink, "timing tests: one frame in this many shown with half its gain (0: off)");
 static uint miss_shown, miss_slot, miss_newest, tagged_newest;
 module_param(miss_shown, uint, 0444);
 MODULE_PARM_DESC(miss_shown, "the last frame shown without its own curve (captured frame number)");
@@ -589,6 +596,10 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 	for (i = 0; i < VP_TM_POINTS; i++)
 		gain[i] = own ? tagged[shown % TAGGED].gain[i] :
 			  use_client ? client_gain[i] : clamp_gain(READ_ONCE(lut[i]));
+	/* timing tests: one frame in `blink` shown with half its gain */
+	if (READ_ONCE(blink) > 1 && shown && shown % READ_ONCE(blink) == 0)
+		for (i = 0; i < VP_TM_POINTS; i++)
+			gain[i] = max_t(u32, gain[i] / 2, 1);
 	sat = own ? tagged[shown % TAGGED].sat : use_client ? client_sat : VP_TM_SAT_ONE;
 	src = own ? 2 : use_client;
 

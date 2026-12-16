@@ -2409,6 +2409,11 @@ class Menus:
 
     def open(self, body):
         owner, name = body.get('owner'), body.get('page')
+        if owner is None and name == 'dashboard':        # the box's Dashboard
+            r = self.ask_osd({'open': {'box': 'dashboard'}})
+            if r.get('error'):
+                raise MenuUnavailable(r['error'])
+            return self.view()
         if owner is not None or name is not None:
             with self.cond:
                 self._expire()

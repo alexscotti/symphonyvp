@@ -875,6 +875,20 @@ class ControllerApiTest(unittest.TestCase):
         self.assertEqual((code, v['open']), (200, False))
         self.assertEqual(self.wait_for('menu_closed')['reason'], 'api')
 
+    def test_open_the_dashboard(self):
+        code, v = self.call('POST', '/api/menu/open', {'page': 'dashboard'})
+        self.assertEqual((code, v['open'], v['owner'], v['page']), (200, True, None, 'dashboard'))
+        e = self.wait_for('menu_opened')
+        self.assertEqual((e['owner'], e['page']), (None, 'dashboard'))
+        self.assertEqual(self.runner.menu.page, 'dashboard')
+        self.runner.last_key = time.monotonic() - 3600         # the Menu Timeout leaves the Dashboard up
+        self.assertFalse(self.runner.timed_out(time.monotonic()))
+        self.assertEqual(self.call('POST', '/api/menu/key', {'key': 'back'}), (200, {'used': True}))
+        self.assertEqual(self.wait_for('menu_closed')['reason'], 'key', 'opened by the API: Back closes')
+        self.assertFalse(self.call('GET', '/api/menu')[1]['open'])
+        self.assertEqual(self.call('POST', '/api/menu/open', {'page': 'tune'})[0], 404,
+                         'the Dashboard is the only box page opened by name')
+
     def test_key_racing_the_menu_timeout(self):
         self.put()
         self.call('POST', '/api/menu/open', {'owner': 'symphony', 'page': 'root'})

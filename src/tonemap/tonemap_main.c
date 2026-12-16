@@ -536,6 +536,37 @@ MODULE_PARM_DESC(curves_fallback, "frames shown with the newest curve, theirs no
 static uint blink;
 module_param(blink, uint, 0644);
 MODULE_PARM_DESC(blink, "timing tests: one frame in this many shown with half its gain (0: off)");
+/* ... and blink_log: the last BLINK_LOG refreshes, oldest first, each
+ * "frame:luma sum:pixels" as the kernel measured the processed picture into
+ * the frame being shown (hold_shown_stat), while blink is set. */
+#define BLINK_LOG 96
+static struct {
+	u32 seq, sum, pix;
+} blog[BLINK_LOG];
+static unsigned int blog_n;
+static DEFINE_SPINLOCK(blog_lock);
+
+static int blink_log_get(char *buf, const struct kernel_param *kp)
+{
+	unsigned long flags;
+	unsigned int i, n;
+	int len = 0;
+
+	spin_lock_irqsave(&blog_lock, flags);
+	n = min_t(unsigned int, blog_n, BLINK_LOG);
+	for (i = 0; i < n && len < PAGE_SIZE - 40; i++) {
+		unsigned int at = (blog_n - n + i) % BLINK_LOG;
+
+		len += scnprintf(buf + len, PAGE_SIZE - len, "%u:%u:%u ", blog[at].seq, blog[at].sum, blog[at].pix);
+	}
+	spin_unlock_irqrestore(&blog_lock, flags);
+	len += scnprintf(buf + len, PAGE_SIZE - len, "\n");
+	return len;
+}
+
+static const struct kernel_param_ops blink_log_ops = { .get = blink_log_get };
+module_param_cb(blink_log, &blink_log_ops, NULL, 0444);
+MODULE_PARM_DESC(blink_log, "timing tests: frame:luma sum:pixels of the last refreshes");
 static uint miss_shown, miss_slot, miss_newest, tagged_newest;
 module_param(miss_shown, uint, 0444);
 MODULE_PARM_DESC(miss_shown, "the last frame shown without its own curve (captured frame number)");
@@ -596,6 +627,20 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 	for (i = 0; i < VP_TM_POINTS; i++)
 		gain[i] = own ? tagged[shown % TAGGED].gain[i] :
 			  use_client ? client_gain[i] : clamp_gain(READ_ONCE(lut[i]));
+	if (READ_ONCE(blink)) {		/* timing tests: the processed picture, refresh by refresh */
+		u32 q, sum, pix;
+
+		if (hold_shown_stat(&q, &sum, &pix)) {
+			unsigned long f2;
+
+			spin_lock_irqsave(&blog_lock, f2);
+			blog[blog_n % BLINK_LOG].seq = q;
+			blog[blog_n % BLINK_LOG].sum = sum;
+			blog[blog_n % BLINK_LOG].pix = pix;
+			blog_n++;
+			spin_unlock_irqrestore(&blog_lock, f2);
+		}
+	}
 	/* timing tests: one frame in `blink` shown with half its gain */
 	if (READ_ONCE(blink) > 1 && shown && shown % READ_ONCE(blink) == 0)
 		for (i = 0; i < VP_TM_POINTS; i++)

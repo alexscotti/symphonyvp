@@ -15,6 +15,8 @@ void hold_exit(void);
 void hold_frame_in(struct vframe_s *vf, u32 seq);
 /* hold.c: the captured frame the video layer took last (being shown); 0 none. */
 u32 hold_shown_seq(void);
+/* hold.c: the kernel's own measure of the picture after processing, in the frame shown. */
+bool hold_shown_stat(u32 *seq, u32 *sum, u32 *pixels);
 /* tonemap_main.c: the hold was emptied (a new signal). */
 void hold_reset(void);
 /* hold.c: is captured frame `seq` still in the hold (not given back)? */

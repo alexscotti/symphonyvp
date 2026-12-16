@@ -51,6 +51,7 @@ static struct vframe_s *q[HOLD_MAX];
 static u32 qseq[HOLD_MAX];		/* each queued frame's capture count */
 static unsigned int q_head, q_count;
 static u32 next_seq, shown_seq;
+static struct vframe_s *shown_vf;	/* the frame the video layer took last (vdin's: stays allocated) */
 static unsigned long n_in, n_out, n_reset, n_drop;
 static bool prov_up;
 static bool stopping;			/* hold_exit: nothing more is taken or handed out */
@@ -158,6 +159,7 @@ static struct vframe_s *hold_get(void *arg)
 	if (!stopping && q_count > depth()) {
 		vf = q[q_head];
 		WRITE_ONCE(shown_seq, qseq[q_head]);
+		WRITE_ONCE(shown_vf, q[q_head]);
 		q_head = (q_head + 1) % HOLD_MAX;
 		q_count--;
 		n_out++;
@@ -184,6 +186,23 @@ bool hold_is_queued(u32 seq)
 u32 hold_shown_seq(void)
 {
 	return READ_ONCE(shown_seq);
+}
+
+/* tonemap_main.c (timing tests): the picture after the video processing, as
+ * the kernel measures it every refresh into the frame being shown (amvecm's
+ * vpp_get_vframe_hist_info: the luma sum and pixel count at the VPP's
+ * input, after the HDR block; seen on the Cube 2026-12-16 to follow the
+ * curve: a still's mean bin 6.29, 5.76 with every gain halved). */
+bool hold_shown_stat(u32 *seq, u32 *sum, u32 *pixels)
+{
+	struct vframe_s *vf = READ_ONCE(shown_vf);
+
+	if (!vf)
+		return false;
+	*seq = READ_ONCE(shown_seq);
+	*sum = vf->prop.hist.vpp_luma_sum;
+	*pixels = vf->prop.hist.vpp_pixel_sum;
+	return true;
 }
 
 static void hold_put(struct vframe_s *vf, void *arg)
@@ -229,6 +248,7 @@ static void give_back(void)
 		back[n] = q[(q_head + n) % HOLD_MAX];
 	q_head = q_count = 0;
 	shown_seq = 0;
+	shown_vf = NULL;
 	n_reset++;
 	state_locked();
 	spin_unlock_irqrestore(&hold_lock, flags);
@@ -244,6 +264,7 @@ static void drop_all(void)
 	spin_lock_irqsave(&hold_lock, flags);
 	q_head = q_count = 0;
 	shown_seq = 0;
+	shown_vf = NULL;
 	n_reset++;
 	state_locked();
 	spin_unlock_irqrestore(&hold_lock, flags);

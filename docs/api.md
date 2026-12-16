@@ -387,7 +387,7 @@ e.g. `symphony`, `homeassistant`). Page names follow the same rule. At most
 | `DELETE /api/menu/pages/<owner>/<page>` | remove one page (renews the lease); 404 when there is none |
 | `DELETE /api/menu/pages/<owner>` | remove all the owner's pages, and the owner |
 | `POST /api/menu/lease/<owner>` | `{"lease_s": n}` (5-600, default 60): renew the owner's lease and set its length. Answers `{"owner", "lease_s", "pages"}` |
-| `GET /api/menu` | `boot_id`, `seq` (the newest event's: start the event long poll from it), `open` (the menu is up), `owner` and `page` (the controller page it shows; both null on the box's own pages), `owners` (`{owner: [page, ...]}`), `langs` (the languages the box's fonts draw: `en`, `ru`, `es`, `zh`, `ja` and others; a box without this field draws English only), `delay` (the last `delay` event's fields, null before the first: a controller starting up sets the AVR from it), `output` (the last `output` event's fields, null before the first), `aspect` (the last `aspect` event's fields, null before the first) |
+| `GET /api/menu` | `boot_id`, `seq` (the newest event's: start the event long poll from it), `open` (the menu is up), `owner` and `page` (the controller page it shows; both null on the box's own pages, but for the Dashboard: `page` `dashboard`, `owner` null), `owners` (`{owner: [page, ...]}`), `langs` (the languages the box's fonts draw: `en`, `ru`, `es`, `zh`, `ja` and others; a box without this field draws English only), `delay` (the last `delay` event's fields, null before the first: a controller starting up sets the AVR from it), `output` (the last `output` event's fields, null before the first), `aspect` (the last `aspect` event's fields, null before the first) |
 
 The lease is per owner: when no call from the owner (a PUT, a DELETE of one
 page, a lease) arrives for `lease_s` seconds, all its pages go, and the menu
@@ -451,7 +451,7 @@ opens.
 
 | | |
 |---|---|
-| `POST /api/menu/open` | `{"owner", "page"}`: open the menu on that page (404 when there is none); Back on it closes the menu. `{}`: open the box's first page. Answers as `GET /api/menu` |
+| `POST /api/menu/open` | `{"owner", "page"}`: open the menu on that page (404 when there is none); Back on it closes the menu. `{}`: open the box's first page. `{"page": "dashboard"}`: open the Dashboard over the film (the input and output signal, the readings and the two charts, as on the web page); the Menu Timeout leaves it up, and Back or `POST /api/menu/close` closes it. Answers as `GET /api/menu` |
 | `POST /api/menu/close` | close the menu, whatever it shows. Answers as `GET /api/menu` |
 | `POST /api/menu/key` | `{"key": "up"\|"down"\|"left"\|"right"\|"ok"\|"back"\|"menu"}`: as if pressed on the Cube's remote. `{"used": true}` when the open menu took it; 409 when the menu is closed (nothing is done: open it with `POST /api/menu/open`). The menu itself decides, after its Menu Timeout, so a key is never both refused and taken |
 
@@ -477,7 +477,7 @@ Every event has `type`, `seq` and `time` (the box's clock, seconds):
 
 | `type` | Fields |
 |---|---|
-| `menu_opened` | `owner`, `page` (both null for the box's own first page) |
+| `menu_opened` | `owner`, `page` (both null for the box's own first page; `page` `dashboard`, `owner` null, for the Dashboard) |
 | `menu_closed` | `reason`: `key` (Menu, Back), `timeout` (the Menu Timeout), `api` (`POST /api/menu/close`, or the page shown was deleted), `lease` (the owner's lease ended), `restart` (the box's menu program started again while the menu was open) |
 | `change` | `owner`, `page`, `row`, `value` |
 | `action` | `owner`, `page`, `row` |
@@ -518,3 +518,4 @@ answers only the box (403 from anywhere else).
     curl -X POST http://symphony-vp-0.local/api/menu/open -d '{"owner": "homeassistant", "page": "salon"}'
     curl -X POST http://symphony-vp-0.local/api/menu/key -d '{"key": "down"}'
     curl -X POST http://symphony-vp-0.local/api/menu/close
+    curl -X POST http://symphony-vp-0.local/api/menu/open -d '{"page": "dashboard"}'

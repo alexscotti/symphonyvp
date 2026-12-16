@@ -512,6 +512,12 @@ class Menu:
         self.sel = self.first_selectable()
         self.open = True
 
+    def open_dashboard(self):
+        """Open straight onto the Dashboard (from the API): Back closes it."""
+        self.page, self.sel, self.top, self.stack = 'dashboard', 0, 0, []
+        self.pairing, self.armed, self.door_wait, self.by_ir = False, None, None, False
+        self.open = True
+
     def check_pages(self):
         """After the pages are read: the page shown gone (its owner's lease
         ended, or the owner removed it) closes the menu; a page a door waits
@@ -529,9 +535,12 @@ class Menu:
             self.clamp()
 
     def shown(self):
-        """(open, owner, page) as vpapi reports it: owner and page are None on the box's own pages."""
+        """(open, owner, page) as vpapi reports it: owner and page are None on
+        the box's own pages, but for the Dashboard (page "dashboard")."""
         if not self.open:
             return (False, None, None)
+        if self.page == 'dashboard':
+            return (True, None, 'dashboard')
         return (True, self.page[1], self.page[2]) if self.is_owner() else (True, None, None)
 
     def page_lang(self):
@@ -1583,7 +1592,8 @@ class Runner:
         return {'used': True}
 
     def api_open(self, which):
-        """POST /api/menu/open: a controller page, or (None) the first page."""
+        """POST /api/menu/open: a controller page, the Dashboard ({"box":
+        "dashboard"}), or (None) the first page."""
         m = self.menu
         # From what the Poller read (no HTTP while vpapi waits for the answer),
         # unless nothing has been read yet.
@@ -1600,6 +1610,9 @@ class Runner:
             m.page, m.sel, m.top, m.stack = 'main', 0, 0, []
             m.pairing, m.armed, m.door_wait, m.by_ir = False, None, None, False
             m.open = True
+        elif which.get('box') == 'dashboard':
+            m.status = self.poller.last('status') or m.status
+            m.open_dashboard()
         else:
             owner, name = which.get('owner'), which.get('page')
             if m.owner_page(('owner', owner, name)) is None:

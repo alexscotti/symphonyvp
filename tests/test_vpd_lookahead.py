@@ -202,7 +202,7 @@ class LookaheadTest(unittest.TestCase):
         for late in (0, 5, 8):
             frames = self.shots(peaks, late)
             got = self.replay(12, frames, hp_peak=1)
-            off = self.replay(12, frames)
+            off = self.replay(12, frames, hp_peak=0, hp_curve=0)
             self.assertEqual(len(got), len(frames))
             for k in range(5, len(peaks)):              # the delay is known from the third change on
                 sp = [got[i]['sp'] for i in range(30 * k, 30 * k + 30)]
@@ -220,7 +220,7 @@ class LookaheadTest(unittest.TestCase):
         cannot be put on their own frames: the picture is mapped as HDR10 is."""
         frames = self.shots([592, 1200, 400, 800, 592, 1200, 400, 800], late=8)
         for la in (0, 5):
-            got, off = self.replay(la, frames, hp_peak=1, hp_curve=1), self.replay(la, frames)
+            got, off = self.replay(la, frames, hp_peak=1, hp_curve=1), self.replay(la, frames, hp_peak=0, hp_curve=0)
             self.assertEqual([round(v['sp'], 1) for v in got.values()], [round(v['sp'], 1) for v in off.values()], f'look-ahead {la}')
 
     def test_hdr10plus_film_curve(self):
@@ -230,7 +230,7 @@ class LookaheadTest(unittest.TestCase):
         frames = self.shots(peaks, late=8, curve=lambda k: k >= 5 and peaks[k] == 624)
         for name in ('st2094-40', 'bt2390'):
             s = dict(curve=name, display_peak=140, hp_peak=1)
-            got, off = self.replay(12, frames, hp_curve=1, **s), self.replay(12, frames, **s)
+            got, off = self.replay(12, frames, hp_curve=1, **s), self.replay(12, frames, hp_curve=0, **s)
             for k in (5, 7, 9):
                 c = [got[i]['c50'] for i in range(30 * k, 30 * k + 30)]
                 # (the curve ST 2094-40 makes itself is close to the film's: a 400-nit curve brought to 140)

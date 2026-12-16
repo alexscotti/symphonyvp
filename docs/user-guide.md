@@ -62,7 +62,7 @@ picture at once.
 | Gamut Mapping | With DCI-P3 or BT.709: how colours outside the target are brought into it. Perceptual (the default) moves all colours a little so the saturated ones keep their differences; Soft clip and Relative leave colours inside alone and bring the ones outside to the edge with their hue; Saturation stretches to the edge; Desaturate and Darken go toward white or black; Clip cuts each channel off. These work through a table of 17 points an axis on the output signal: with DCI-P3 colours that fit are within 2 % of their value; with BT.709, where the table also re-encodes the signal, ordinary colours are within about 3 % and the most saturated ones further off. Matrix (BT.709 only) uses the chip's own conversion instead: exact for every colour inside BT.709, cut off outside. |
 | Measure | Which part of the frame the brightness is measured in: the picture without black bars (found automatically; subtitles in the bars are never measured), the same without the subtitle band at the bottom of the picture, or the whole frame. |
 | Curve | The tone mapping function, from libplacebo: Spline (default), BT.2390, BT.2446a, ST 2094-40, Reinhard, Hable, Clip. |
-| HDR10+ Curve | Some HDR10+ films send a tone curve of their own for each scene. Film's Own: those scenes are mapped with it, adapted to your display's peak, in place of Curve; Scene Adaptation and Contrast do nothing there. It needs the Look-ahead (see HDR10+ under Input EDID). As Curve (default): Curve for everything. |
+| HDR10+ Curve | Some HDR10+ films send a tone curve of their own for each scene. Film's Own (default): those scenes are mapped with it, adapted to your display's peak, in place of Curve; Scene Adaptation and Contrast do nothing there. It needs the Look-ahead (see HDR10+ under Input EDID). As Curve: Curve for everything. |
 | Brightness | Exposure before the curve, in quarter stops (EV, as on a camera). 0 shows the film as mastered; +1 doubles the light going into the curve (brighter midtones and shadows, highlights compressed harder); -1 halves it. For taste or the room, such as a dark film on a dim screen; Display Peak should stay at your display's measured value. |
 | Scene Adaptation | How far the curve's knee follows the scene's average brightness. |
 | Contrast | Spline and Reinhard: higher keeps midtone contrast, lower keeps highlight detail. |
@@ -172,16 +172,20 @@ TV-led for this.
 **HDR10+.** With **Setup > HDR10+** on Offered (the default), the EDID also
 offers HDR10+ whenever it offers HDR10, and a player that has it sends an
 HDR10+ film as HDR10 with each scene's own figures beside the picture.
-SymphonyVP tone maps the picture as it does HDR10. Some films also send a
-tone curve of their own for each scene, made for a display of a named peak:
-with **HDR10+ Curve** (Settings) on Film's Own those scenes are mapped with
-the film's curve, adapted to your display's peak, whatever **Curve** is set
-to; scenes without one are mapped with Curve, as HDR10 is. As Curve (the
-default) uses Curve for everything. A player's figures reach the box a few
-frames after the picture they describe, so the box finds that delay from
-the cuts and uses the **Look-ahead** to put each shot's figures on its
-first frame; with a Look-ahead shorter than the delay the figures are left
-out and the picture is mapped as HDR10. The status shows `PQ (HDR10+)`.
+SymphonyVP tone maps the picture as it does HDR10 and takes the peak from
+those figures: the shot's own, known from its first frame and steady
+through it, where a measured peak moves from frame to frame. Some films
+also send a tone curve of their own for each scene, made for a display of a
+named peak: with **HDR10+ Curve** (Settings) on Film's Own (the default)
+those scenes are mapped with the film's curve, adapted to your display's
+peak, whatever **Curve** is set to; scenes without one are mapped with
+Curve, as HDR10 is. As Curve uses Curve for everything. A player's figures
+reach the box a few frames after the picture they describe, so the box
+finds that delay from the cuts and uses the **Look-ahead** to put each
+shot's figures on its first frame: it takes a Look-ahead at least as long
+as the delay (a third of a second with one player), and the first few
+shots after a film starts. Otherwise the figures are left out and the
+picture is mapped as HDR10. The status shows `PQ (HDR10+)`.
 As the EDID has it leaves the EDID alone. A film with both Dolby Vision and
 HDR10+ arrives as whichever the player prefers. The EDID stays within its
 first two blocks, which is all an HDFury passes on. When your display's EDID
@@ -424,8 +428,9 @@ the same frames.
 
 - HDR10 input is tone mapped, and so is Dolby Vision, standard (TV-led) or
   low latency (both offered by default, Dolby Vision under Input EDID).
-  HDR10+ input is tone mapped as HDR10, or with the film's own curve when
-  it sends one and HDR10+ Curve asks for it. HLG input is not handled by
+  HDR10+ input is tone mapped as HDR10 with each shot's own peak, and with
+  the film's own curve when it sends one (HDR10+ Curve); both need the
+  Look-ahead. HLG input is not handled by
   SymphonyVP's curve yet; SDR input passes through.
 - The output follows the input's frame rate (23.976, 24, 25, 29.97, 30, 50,
   59.94 or 60) at the input's resolution, or the largest the display offers at

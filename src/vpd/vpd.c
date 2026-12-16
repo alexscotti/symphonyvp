@@ -57,14 +57,14 @@
  * its shot (the frame record's dv_max) is the peak, steady through the shot and
  * changed at once with it; 0: the measured peak, as for every other input.
  * --hp-peak 1: an HDR10+ input's own figure for its scene (the frame record's
- * hp.peak) is the peak in the same way; 0 (the default): the measured peak.
+ * hp.peak) is the peak in the same way (the default); 0: the measured peak.
  * Its figures are first put on the frames they belong to (hpr), which takes
  * the look-ahead: without it, or with one shorter than their delay, they are
  * not used.
- * --hp-curve 1: an HDR10+ scene that sends its own curve (a knee
+ * --hp-curve 1 (the default): an HDR10+ scene that sends its own curve (a knee
  * and Bezier anchors for a display of a named peak) is mapped with it, through
  * libplacebo's ST 2094-40, adapted to this display, whatever --curve names;
- * 0 (the default), or a scene without one: the settings' curve, as for HDR10.
+ * 0, or a scene without one: the settings' curve, as for HDR10.
  * --dv-trim 1: such a picture's trims (its metadata's level 2) are applied:
  * slope, offset and power to the curve's output, saturation gain to the
  * picture's saturation (frame_trim); 0 (the default): not.
@@ -2748,7 +2748,7 @@ int main(int argc, char **argv)
 		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
 		.gain_min = VP_TM_GAIN_MIN,
 		.knee_default = 0.4, .knee_min = 0.1, .knee_max = 0.8, .slope_tuning = 1.5,
-		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1, .hp_peak = 0, .hp_curve = 0, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
+		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1, .hp_peak = 1, .hp_curve = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL, *dump_lut = NULL;
 	for (int a = 1; a < argc; a++) {

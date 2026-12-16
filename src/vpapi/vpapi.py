@@ -1988,8 +1988,8 @@ MENU_ROWS_MAX = 100
 MENU_OPTIONS_MAX = 1000          # a player numeric setting arrives as a long choice list
 MENU_TEXT_MAX = 120
 DELAY_SETTLE_S = 2                  # a new picture delay or output holds this long before its event
-OUTPUT_EVENT_INPUT = ('present', 'eotf', 'dolby_vision', 'lldv', 'max_cll', 'max_fall',
-                      'mastering_peak', 'mastering_black')   # the input's part of an `output` event
+OUTPUT_EVENT_INPUT = ('present', 'eotf', 'dolby_vision', 'lldv', 'hdr10plus', 'frame_packed',
+                      'max_cll', 'max_fall', 'mastering_peak', 'mastering_black')   # the input's part of an `output` event
 MENU_LEASE = (60, 5, 600)                   # default, low, high (seconds)
 MENU_PENDING = (5, 1, 60)
 MENU_REMOVED_KEEP_S = 30                    # how long vposd can learn why a page went

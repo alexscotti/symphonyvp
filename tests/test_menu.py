@@ -362,8 +362,9 @@ class OutputEventTest(unittest.TestCase):
     SDR = {'mode': '2160p23hz', 'depth': 10, 'colour_format': '444', 'signal': 'SDR',
            'colorimetry': 'BT2020', 'frame_packing': False}
     HDR = dict(SDR, signal='SMPTE-ST-2084')
-    FILM = {'present': True, 'eotf': 'PQ', 'dolby_vision': False, 'lldv': False,
-            'max_cll': 1000, 'max_fall': 400, 'mastering_peak': 4000, 'mastering_black': 0.005}
+    FILM = {'present': True, 'eotf': 'PQ', 'dolby_vision': False, 'lldv': False, 'hdr10plus': False,
+            'frame_packed': False, 'max_cll': 1000, 'max_fall': 400, 'mastering_peak': 4000,
+            'mastering_black': 0.005}
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -412,6 +413,15 @@ class OutputEventTest(unittest.TestCase):
         self.assertEqual(ev[0]['input']['eotf'], 'PQ')
         self.assertEqual(ev[2]['input'], {k: None for k in vpapi.OUTPUT_EVENT_INPUT} | {'present': False})
         self.assertEqual(self.m.view()['output']['input']['present'], False)
+
+    def test_the_input_says_hdr10plus_and_3d(self):
+        self.hold(self.HDR, 'hdr10')
+        self.hold(self.HDR, 'hdr10', inp=dict(self.FILM, hdr10plus=True))      # same output, an HDR10+ film
+        self.hold(dict(self.SDR, frame_packing=True), 'sdr2020',
+                  inp=dict(self.FILM, eotf='SDR', frame_packed=True))
+        ev = self.outputs()
+        self.assertEqual([(e['input']['hdr10plus'], e['input']['frame_packed']) for e in ev],
+                         [(False, False), (True, False), (False, True)])
 
     def test_independent_of_the_delay_event(self):
         for _ in range(3):

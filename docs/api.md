@@ -138,7 +138,7 @@ PROCESSING: `processing`, `on` (the default: the box tone maps) or `bypass`
 stays HDR on a display that takes it, and on an SDR display the chip's own
 conversion). `GET /api/status` reports `processing` (in effect: `bypass`
 during a Compare too), `setting` and `compare_s`. Also in PROCESSING: `lookahead_ms`
-(0, 50, 100 or 150, the default): each frame is shown about that long after
+(0, 50, the default, 100 or 150): each frame is shown about that long after
 it arrives, measured when it arrives, and given a curve made knowing the
 frames that follow (it rises before a highlight is shown, holds through it,
 and changes on the exact frame of a scene cut). The box holds the whole

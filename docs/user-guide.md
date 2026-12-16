@@ -205,7 +205,7 @@ choice changes what the input presents, the source briefly loses the picture whi
 ## Look-ahead
 
 **Setup > Processing > Look-ahead**, set in **Time** (Off, 50, 100 or 150
-ms; 150 ms by default) or in **Frames** (Off, 2 to 24), as **Look-ahead In**
+ms; 50 ms by default) or in **Frames** (Off, 2 to 24), as **Look-ahead In**
 chooses. The box holds
 each frame back that long and measures it the moment it arrives, so the
 curve for each frame is made knowing what comes next: the picture makes room
@@ -216,6 +216,10 @@ first frame.
 Use the deepest Look-ahead your installation allows: the more frames the box
 sees ahead, the better the curve follows the film. The limits are the box's
 memory for the picture it is getting (below) and keeping the sound in step.
+The default, 50 ms, keeps the picture's whole delay (the look-ahead and the
+box's own 3 frames) at 167 ms or less at every frame rate, within the lip
+sync range of an AVR that reaches 200 ms; when the sound goes through the box,
+or the AVR reaches further, a longer one is better.
 
 In Time, the picture is delayed by about that time at every frame rate (the
 box holds the frames that make that time: 150 ms is 4 frames at 24 fps and

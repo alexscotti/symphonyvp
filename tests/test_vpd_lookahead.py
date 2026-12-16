@@ -181,7 +181,7 @@ class LookaheadTest(unittest.TestCase):
         frames = [{'f': i, 't': i / 24, 'h': bright if i % 7 == 3 else dim,
                    'hp': hp(592) if i < 40 else hp(2000)} for i in range(80)]
         for la in (0, 6):
-            got = self.replay(la, frames)
+            got = self.replay(la, frames, hp_peak=1)
             for i in (0, 3, 4, 20, 39):
                 self.assertAlmostEqual(got[i]['sp'], 600, delta=6, msg=f'lookahead {la}, frame {i}: the first scene (592 and the half step)')
             for i in (40, 41, 45, 79):
@@ -196,10 +196,10 @@ class LookaheadTest(unittest.TestCase):
         plain = self.replay(0, [{k: v for k, v in x.items() if k != 'hp'} for x in frames])
         self.assertEqual([round(plain[i]['sp'], 1) for i in range(80)], [round(off[i]['sp'], 1) for i in range(80)])
         # the source's graphics flag coming and going is not a new scene
-        flagged = self.replay(0, [dict(x, hp=hp(592, flags=7 if 10 <= x['f'] < 20 else 5)) for x in frames[:40]])
+        flagged = self.replay(0, [dict(x, hp=hp(592, flags=7 if 10 <= x['f'] < 20 else 5)) for x in frames[:40]], hp_peak=1)
         self.assertEqual(sum(flagged[i]['cut'] for i in range(1, 40)), 0)
         # a figure at the top of its range ("this much or more"), or none: the measured peak; a change is still a cut
-        top = self.replay(0, [dict(x, hp=hp(4080 if x['f'] < 40 else 0, avg=48 if x['f'] < 40 else 16)) for x in frames])
+        top = self.replay(0, [dict(x, hp=hp(4080 if x['f'] < 40 else 0, avg=48 if x['f'] < 40 else 16)) for x in frames], hp_peak=1)
         self.assertEqual([round(top[i]['sp'], 1) for i in range(40)], [round(off[i]['sp'], 1) for i in range(40)])
         self.assertEqual(top[40]['cut'], 1)
 
@@ -212,9 +212,9 @@ class LookaheadTest(unittest.TestCase):
             return [5, peak, 32, 416 if curve else 0, 0, peak, 93, 0, 0, 16, 64, 112, peak - 96] + tail
         h = self.hist(b40=1000000, b70=30000, b100=3000)
         frames = [{'f': i, 't': i / 24, 'h': h, 'hp': hp(624, 20 <= i < 40)} for i in range(60)]
-        s = dict(curve='st2094-40', display_peak=140, light_percentile=99)
+        s = dict(curve='st2094-40', display_peak=140, light_percentile=99, hp_peak=1, hp_curve=1)
         for la in (0, 6):
-            got, off = self.replay(la, frames, **s), self.replay(la, frames, hp_curve=0, **s)
+            got, off = self.replay(la, frames, **s), self.replay(la, frames, **dict(s, hp_curve=0))
             for i in (5, 19, 40, 55):
                 self.assertAlmostEqual(got[i]['olev'], off[i]['olev'], delta=1e-4, msg=f'lookahead {la}, frame {i}: no curve sent')
             for i in (20, 21, 30, 39):
@@ -222,7 +222,7 @@ class LookaheadTest(unittest.TestCase):
             self.assertEqual(len({round(got[i]['olev'], 4) for i in range(20, 40)}), 1, 'the same through the scene')
         # the same under any curve: the film's in its scene, the settings' curve around it
         other = dict(s, curve='bt2390')
-        got, off, film = self.replay(0, frames, **other), self.replay(0, frames, hp_curve=0, **other), self.replay(0, frames, **s)
+        got, off, film = self.replay(0, frames, **other), self.replay(0, frames, **dict(other, hp_curve=0)), self.replay(0, frames, **s)
         self.assertAlmostEqual(got[30]['olev'], film[30]['olev'], delta=1e-4)
         self.assertGreater(abs(got[30]['olev'] - off[30]['olev']), 0.01)
         self.assertAlmostEqual(got[5]['olev'], off[5]['olev'], delta=1e-4)

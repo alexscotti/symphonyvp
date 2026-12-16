@@ -90,7 +90,7 @@ PROFILE_SCHEMA = [
     {'key': 'curve', 'group': 'PICTURE', 'label': 'Curve', 'type': 'choice',
      'choices': [list(c) for c in CURVES], 'default': 'spline'},
     {'key': 'hdr10plus_curve', 'group': 'PICTURE', 'label': 'HDR10+ Curve', 'type': 'choice',
-     'choices': [['film', "Film's Own"], ['curve', 'As Curve']], 'default': 'film',
+     'choices': [['film', "Film's Own"], ['curve', 'As Curve']], 'default': 'curve',
      'help': "Some HDR10+ films send a tone curve of their own for each scene, made for a display "
              "of a named peak. Film's Own: those scenes are mapped with it, adapted to this "
              "display's peak, in place of Curve above (Scene Adaptation and Contrast shape that "
@@ -680,7 +680,7 @@ class Store:
                  f"peak_mix={HIGHLIGHT[p['highlight_colour']][1]}",
                  f"peak_limit={PEAK_LIMIT[p['peak_limit']]}", f"la_cut={p['lookahead_cut']}",
                  f"dv_trim={1 if p.get('dv_trims') == 'on' else 0}",
-                 f"hp_curve={1 if p.get('hdr10plus_curve', 'film') == 'film' else 0}",
+                 f"hp_curve={1 if p.get('hdr10plus_curve', 'curve') == 'film' else 0}",
                  f"light_min={self.data['processor'].get('light_min', 0) / 100}",
                  f"light={1 if self.data['processor'].get('light_mode') == 'on' else 0}",
                  f"light_max_area={self.data['processor'].get('light_max_area', 1)}",

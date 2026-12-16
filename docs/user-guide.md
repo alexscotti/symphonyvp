@@ -205,19 +205,26 @@ choice changes what the input presents, the source briefly loses the picture whi
 ## Look-ahead
 
 **Setup > Processing > Look-ahead**, set in **Time** (Off, 50, 100 or 150
-ms) or in **Frames** (Off, 2 to 24), as **Look-ahead In** chooses. The box holds
+ms; 150 ms by default) or in **Frames** (Off, 2 to 24), as **Look-ahead In**
+chooses. The box holds
 each frame back that long and measures it the moment it arrives, so the
 curve for each frame is made knowing what comes next: the picture makes room
 for a bright highlight before it is shown instead of reacting after it,
 holds while it is on screen, and a scene cut changes the curve on exactly its
 first frame.
 
+Use the deepest Look-ahead your installation allows: the more frames the box
+sees ahead, the better the curve follows the film. The limits are the box's
+memory for the picture it is getting (below) and keeping the sound in step.
+
 In Time, the picture is delayed by about that time at every frame rate (the
 box holds the frames that make that time: 150 ms is 4 frames at 24 fps and
 9 at 60 fps; the Dashboard shows the exact delay). The sound the box sends
 on (see Audio) is held back by the same time. If your sound does not go
-through the box, set your AVR's audio delay (lip sync) to the same once, or
-the sound will lead the picture. Use Off for games.
+through the box, set Audio to Off and set your AVR's audio delay (lip sync)
+to the picture's delay once (the Dashboard shows it), or the sound will lead
+the picture; a controller can set it for you from the box's `delay` event
+(see the API). Use Off for games.
 
 In Frames the box looks further ahead (24 frames is 1 s at 24 fps), but
 the delay depends on the frame rate (24 frames is 400 ms at 60 fps). Films
@@ -241,7 +248,9 @@ on HDMI OUT with the picture, held back by as long as the box holds the
 picture, so the two arrive together and nothing downstream needs a lip sync
 setting. PCM up to eight channels and compressed sound (bitstreams, up to
 Dolby TrueHD) are passed on as they arrive. Off:
-the output carries no sound, for a setup where the sound takes another path.
+the output carries no sound, for a setup where the sound takes another path;
+the AVR then delays the sound by as long as the box holds the picture (see
+Look-ahead).
 **Audio Offset** (-200 to 500 ms) is added to the sound's delay, for what
 happens after the box: a display slower than the sound system needs a
 positive figure, a quicker one a negative one.

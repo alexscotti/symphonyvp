@@ -255,9 +255,12 @@ class StoreTest(unittest.TestCase):
             with open(os.path.join(self.run, 'audio.conf')) as f:
                 d = dict(l.strip().split('=', 1) for l in f)
             return int(d['enabled']), int(d['delay_ms'])
-        self.assertEqual(audio(), (1, 125), "on by default; no input seen yet: the box's 3 frames at 24 Hz")
+        self.assertEqual(audio(), (1, 292), "on by default; no input seen yet: the default 150 ms "
+                         "look-ahead (4 frames) and the box's 3 frames at 24 Hz")
         s.follow_rate(60)
-        self.assertEqual(audio(), (1, 50), 'the 3 frames at 60 Hz, though the look-ahead did not change')
+        self.assertEqual(audio(), (1, 200), '9 frames of look-ahead and 3 of the box at 60 Hz')
+        s.change(lambda d: d['processor'].update(lookahead_ms=0))
+        self.assertEqual(audio(), (1, 50), 'the 3 frames at 60 Hz')
         s.change(lambda d: d['processor'].update(lookahead_ms=150))
         self.assertEqual(audio(), (1, 200), '9 frames of look-ahead and 3 of the box at 60 Hz')
         self.assertEqual(s.picture_delay_ms(60), 200)

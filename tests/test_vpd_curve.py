@@ -138,6 +138,13 @@ class CurveTest(unittest.TestCase):
             _, off = self.dump(1000, 10, curve='bt2390', **dict(dv, dv_curve=0))
             _, plain = self.dump(1000, 10, curve='bt2390', display_peak=peak, display_black=black)
             self.assertEqual([p['want'] for p in off], [p['want'] for p in plain])
+            # the settings' curve, which Dolby's replaces, has no say in the picture: the same
+            # gains and light whatever it is, down to the shadows (the room kept for them is
+            # this curve's own)
+            ref = [(p['gain'], p['nits']) for p in pts]
+            for other in ('clip', 'spline'):
+                _, got = self.dump(1000, 10, curve=other, **dv)
+                self.assertEqual([(p['gain'], p['nits']) for p in got], ref, f'Curve {other}')
 
     def test_rounding_stays_within_a_gain_step(self):
         # The gain is a whole number rounded to nearest, so on dim displays and with a large lift the

@@ -330,6 +330,7 @@ struct opts {
 				 * per frame (not a setting; frame_dvc) */
 	double hp_peak;		/* an HDR10+ input: 1 its scene's own peak is the peak, 0 the measured one */
 	double hp_curve;	/* ... 1: the film's own curve for the scene when it sends one, in place of `curve` */
+	double hp_room_hand;	/* for --dump-curve: the room an HDR10+ film's other scenes hold (0: none) */
 	double hpc[HPC_N];	/* the frame's own curve, set per frame (not a setting; frame_hpc): anchors (0: none),
 				 * the display peak it is for (nits), knee x, knee y (0-1), the anchors (0-1) */
 	double trim_s, trim_o, trim_p;	/* the frame's trim, set per frame (not settings): slope, offset, power; 1 0 1: none */
@@ -419,6 +420,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "dv_trim", &o->dv_trim, 0, 1 },
 		{ "hp_peak", &o->hp_peak, 0, 1 },
 		{ "hp_curve", &o->hp_curve, 0, 1 },
+		{ "hp_room", &o->hp_room_hand, 0, 2 },
 		{ "dv_curve", &o->dv_curve, 0, 1 },
 		/* a shot's level 1 by hand, for --dump-curve (the engine sets its own per frame) */
 		{ "dvc_min", &o->dvc[0], 0, 4095 }, { "dvc_max", &o->dvc[1], 0, 4095 },
@@ -584,11 +586,25 @@ static double trim_base_scale = 1;
  * (curve_room_set()). */
 static double curve_room = 1;
 
-/* The most the settings can lift a shadow above its input (output_scale). */
-static double lift_of(const struct opts *o)
+/* ... and for an HDR10+ film's own curves (hp_room_frame): 0 while no scene
+ * sends one, else what they need (1: none). The output scale keeps the larger
+ * of the two; each kind of frame is held to what the gains reach with its
+ * own (make_curve): hp_own_scale a scene's own curve, hp_set_scale the
+ * settings' (light_out_scale). */
+static double hp_room;
+static double hp_own_scale = 1, hp_set_scale = 1;
+
+/* The most the settings can lift a shadow above its input (output_scale),
+ * with `room` for the curve's own lift. */
+static double lift_with(const struct opts *o, double room)
 {
 	return pow(2, fmax(0, o->brightness_ev) + o->dark_boost * DARK_BOOST_MAX_EV + o->shadow_lift) *
-	       curve_room * trim_room;
+	       room * trim_room;
+}
+
+static double lift_of(const struct opts *o)
+{
+	return lift_with(o, fmax(curve_room, hp_room));
 }
 
 /* The peak never reads below this (PQ): libplacebo's histogram starts at PQ
@@ -1346,9 +1362,7 @@ static void curve_room_set(const struct opts *o)
 	ob.trim_s = 1; ob.trim_o = 0; ob.trim_p = 1;
 	memset(ob.hpc, 0, sizeof(ob.hpc));	/* a frame's own curve is not a setting */
 	memset(ob.dvc, 0, sizeof(ob.dvc));
-	/* (an HDR10+ scene's own curve gets no room of its own: where it asks
-	 * for more lift in the shadows than the settings' curve, it is held to
-	 * what the gains reach) */
+	/* (an HDR10+ scene's own curve has its own room: hp_room_frame) */
 	curve_params(&ob, fn, 1000, nits_to_pq(10), &p);
 	for (int i = 1; i < VP_TM_POINTS; i++)
 		if (x_nits[i] >= from && x_nits[i] <= o->display_peak / 4)
@@ -1371,6 +1385,58 @@ static void curve_room_set(const struct opts *o)
 		}
 	}
 	curve_room = fmin(CURVE_ROOM_MAX, room);
+}
+
+/* The room an HDR10+ scene's own curve `c` (frame_hpc) needs for a scene of
+ * `peak` nits: the most it lifts its input, from ten times the display's
+ * black up (at least 0.01 nits), as the settings' curve's is found
+ * (curve_room_set), in steps so curves that differ a little share one
+ * output curve. 1: none. */
+static double hp_need(const struct opts *o, const double c[HPC_N], double peak)
+{
+	struct curve p;
+	struct opts ob = *o;
+	double room = 1, from = fmax(10 * fmax(o->display_black, 0), 0.01);
+
+	if (c[0] < 1)
+		return 1;
+	ob.brightness_ev = 0; ob.boost_ev = 0; ob.dark_boost = 0; ob.shadow_lift = 0;
+	ob.trim_s = 1; ob.trim_o = 0; ob.trim_p = 1;
+	memcpy(ob.hpc, c, sizeof(ob.hpc));
+	memset(ob.dvc, 0, sizeof(ob.dvc));
+	curve_params(&ob, pl_find_tone_map_function(o->curve), fmax(peak, pq_to_nits(peak_floor(o))), nits_to_pq(10), &p);
+	for (int i = 1; i < VP_TM_POINTS; i++)
+		if (x_nits[i] >= from && x_nits[i] <= o->display_peak / 4)
+			room = fmax(room, curve_sample(&ob, &p, x_nits[i]) / x_nits[i]);
+	return fmin(CURVE_ROOM_MAX, pow(2, ceil(log2(room) * 4 - 1e-9) / 4));
+}
+
+/* The room for an HDR10+ film's own curves (hp_room), from each frame as it
+ * leaves hpr with the figures that belong to it: it grows at once (the
+ * look-ahead has the frame before it is shown), and is given up when no
+ * frame has needed it for HP_ROOM_HOLD frames. 1: it changed, the output
+ * curve and the gains are to be made for the new scale. */
+#define HP_ROOM_HOLD 240
+static int hp_room_frame(const struct opts *o, const struct vp_tm_frame *f)
+{
+	static unsigned idle;
+	double c[HPC_N], need;
+
+	frame_hpc(o, f, c);
+	need = c[0] >= 1 ? hp_need(o, c, f->hp.peak) : 0;
+	if (need > hp_room) {
+		hp_room = need;
+		idle = 0;
+		return 1;
+	}
+	if (need >= hp_room)
+		idle = 0;
+	else if (++idle >= HP_ROOM_HOLD) {
+		hp_room = need;
+		idle = 0;
+		return 1;
+	}
+	return 0;
 }
 
 /* Whether the pictures are mapped with Dolby's own curve, for the room
@@ -1585,6 +1651,15 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
 	for (int i = 1; i < VP_TM_POINTS; i++) {
 		double y = curve_sample(o, &p, x_nits[i]);
 
+		if (hp_room > 0)
+			/* An HDR10+ film sending its own curves: a scene with one is
+			 * held to what the gains reach with the room its curves need,
+			 * a scene without to the settings' curve's, whichever the
+			 * output scale was made for. So the settings' curve has no say
+			 * in the shadows of a scene it does not map, and a scene it
+			 * does map is the picture an HDR10 film gets. */
+			y = fmin(y, x_nits[i] * VP_TM_GAIN_MAX / VP_TM_GAIN_ONE *
+				    (o->hpc[0] >= 1 ? hp_own_scale : hp_set_scale) * o->display_peak / 10000);
 		if (trim_room > 1) {
 			/* Room kept for a trim (trim_room_frame) is the trim's alone:
 			 * the curve under it is held to what the gains reach without
@@ -2199,6 +2274,8 @@ static double light_out_scale(const struct opts *o)
 
 	curve_room_set(o);
 	trim_base_scale = output_scale(peak, lift_of(o) / trim_room);
+	hp_own_scale = output_scale(peak, lift_with(o, fmax(hp_room, 1)));
+	hp_set_scale = output_scale(peak, lift_with(o, curve_room));
 	return output_scale(peak, lift_of(o));
 }
 
@@ -2832,6 +2909,9 @@ static int dump_curve(const char *arg, const struct opts *o)
 	light.on = o->light > 0;		/* as light_configure(), without its log line */
 	light.floor = light.on ? light_floor(o) : 1;
 	dv_input = o->dv_curve > 0 && o->dvc[1] > 0;	/* as dv_room_frame, for a level 1 given by hand */
+	/* as hp_room_frame, for a film's curve given by hand; hp_room by hand: the
+	 * room another scene of the film left in force */
+	hp_room = fmax(o->hpc[0] >= 1 ? hp_need(o, o->hpc, peak) : 0, o->hp_room_hand);
 	{
 		double t[4] = { o->trim_s, o->trim_o, o->trim_p, 1 };
 
@@ -3103,6 +3183,8 @@ int main(int argc, char **argv)
 				fn = pl_find_tone_map_function(o.curve);
 				light_configure(&o);
 				trim_room = trim_need(&o, trim_last);
+				if (o.lookahead <= 0 || o.hp_curve <= 0)
+					hp_room = 0;	/* no film's own curve without them */
 				out_scale = light_out_scale(&o);
 				if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
 					printf("vpd: cannot set the output curve: %s\n", strerror(errno));
@@ -3153,6 +3235,15 @@ int main(int argc, char **argv)
 				while (hpr_pop(&hpr, hold, 0, &g)) {
 					hp_eff[g.seq % LA_MAX].seq = g.seq;
 					hp_eff[g.seq % LA_MAX].hp = g.hp;
+					if (hp_room_frame(&o, &g)) {
+						/* the film's own curves begin, need more room in the
+						 * shadows, or have ended: the output curve and every
+						 * gain from here for the new scale */
+						out_scale = light_out_scale(&o);
+						if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
+							printf("vpd: cannot set the output curve: %s\n", strerror(errno));
+						printf("vpd: HDR10+ curve: room for %.2fx in the shadows, output scale %.3f\n", hp_room, out_scale);
+					}
 					if (!la_push(&la, &o, &g))
 						continue;
 					if (light.on) {		/* the level the new frame will need, as far as known now */

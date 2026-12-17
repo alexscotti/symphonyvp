@@ -79,6 +79,25 @@ class CurveTest(unittest.TestCase):
         _, other = self.dump(624, 3, curve='bt2390', **base, **real)
         for x in (3, 30, 100, 300):
             self.assertAlmostEqual(self.point(other, x)['want'], self.point(got, x)['want'], delta=0.01)
+        # the settings' curve, which the film's replaces, has no say in the picture: the same
+        # gains and light whatever it is, down to the shadows (the room kept for them is the
+        # film's curve's own), and the lift the film's curve asks for is reached from ten times
+        # the display's black up
+        ref = [(p['gain'], p['nits']) for p in got]
+        for cv in ('clip', 'spline', 'bt2390'):
+            _, o = self.dump(624, 3, curve=cv, **base, **real)
+            self.assertEqual([(p['gain'], p['nits']) for p in o], ref, f'Curve {cv}')
+        for x in (0.05, 0.1, 0.2, 1):
+            p = self.point(got, x)
+            self.assertAlmostEqual(p['nits'], p['want'], delta=0.01 * p['want'], msg=f'{x} nits in')
+        # a scene without a curve of its own, while the film's others hold their room: the
+        # picture an HDR10 film gets with that settings' curve
+        for cv in ('clip', 'bt2390'):
+            _, hdr10 = self.dump(624, 3, curve=cv, **base)
+            _, held = self.dump(624, 3, curve=cv, hp_room=1.8, **base)
+            for a, b in zip(hdr10, held):
+                if a['x'] >= 0.01:
+                    self.assertAlmostEqual(a['nits'], b['nits'], delta=0.02 * a['nits'], msg=f'Curve {cv}, {a["x"]} nits in')
         # a film's "as it is" curve (no knee, anchors in a straight line) for a scene below its target
         line = film(416, 0, 0, [26, 51, 77, 103, 128, 154, 179, 205, 231])
         _, lin = self.dump(176, 3, curve='st2094-40', **base, **line)

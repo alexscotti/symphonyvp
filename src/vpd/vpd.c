@@ -1330,6 +1330,7 @@ static void curve_params(const struct opts *o, const struct pl_tone_map_function
  * end and stays cut at what the gains reach), at most CURVE_ROOM_MAX. It
  * is the settings' alone, so it changes only when they do. */
 #define CURVE_ROOM_MAX 2.0
+static int dv_input;		/* the pictures now are mapped with Dolby's own curve (dv_room_frame) */
 static double curve_sample(const struct opts *o, const struct curve *p, double nits);
 static void curve_room_set(const struct opts *o)
 {
@@ -1345,14 +1346,56 @@ static void curve_room_set(const struct opts *o)
 	ob.trim_s = 1; ob.trim_o = 0; ob.trim_p = 1;
 	memset(ob.hpc, 0, sizeof(ob.hpc));	/* a frame's own curve is not a setting */
 	memset(ob.dvc, 0, sizeof(ob.dvc));
-	/* (a scene's own curve gets no room of its own: where it asks for more
-	 * lift in the shadows than the settings' curve, it is held to what the
-	 * gains reach) */
+	/* (an HDR10+ scene's own curve gets no room of its own: where it asks
+	 * for more lift in the shadows than the settings' curve, it is held to
+	 * what the gains reach) */
 	curve_params(&ob, fn, 1000, nits_to_pq(10), &p);
 	for (int i = 1; i < VP_TM_POINTS; i++)
 		if (x_nits[i] >= from && x_nits[i] <= o->display_peak / 4)
 			room = fmax(room, curve_sample(&ob, &p, x_nits[i]) / x_nits[i]);
+	if (dv_input) {
+		/* The picture is mapped with Dolby's own curve (dv_room_frame): the
+		 * room is that curve's, so the settings' curve, which it replaces,
+		 * has no say in its shadows. Whatever the shot, it lifts the dark
+		 * end by the display's black: two shots stand for all (a dark one,
+		 * a bright one). */
+		static const double shot[2][3] = { { 0, 3079, 819 }, { 0, 3696, 2048 } };
+
+		room = 1;
+		for (int k = 0; k < 2; k++) {
+			memcpy(ob.dvc, shot[k], sizeof(ob.dvc));
+			curve_params(&ob, fn, 1000, nits_to_pq(10), &p);
+			for (int i = 1; i < VP_TM_POINTS; i++)
+				if (x_nits[i] >= from && x_nits[i] <= o->display_peak / 4)
+					room = fmax(room, curve_sample(&ob, &p, x_nits[i]) / x_nits[i]);
+		}
+	}
 	curve_room = fmin(CURVE_ROOM_MAX, room);
+}
+
+/* Whether the pictures are mapped with Dolby's own curve, for the room
+ * (curve_room_set): at once when a frame is, and not until DV_ROOM_HOLD
+ * frames have not been. 1: it changed, the output curve and the gains are
+ * to be made for the new scale. */
+#define DV_ROOM_HOLD 240
+static int dv_room_frame(const struct opts *o, const struct vp_tm_frame *f)
+{
+	static unsigned idle;
+	double c[3];
+
+	frame_dvc(o, f, c);
+	if (c[1] > 0) {
+		idle = 0;
+		if (dv_input)
+			return 0;
+		dv_input = 1;
+		return 1;
+	}
+	if (!dv_input || ++idle < DV_ROOM_HOLD)
+		return 0;
+	dv_input = 0;
+	idle = 0;
+	return 1;
 }
 
 /* The trim alone, on an output of `y` nits (curve_sample). */
@@ -2788,6 +2831,7 @@ static int dump_curve(const char *arg, const struct opts *o)
 	const struct pl_tone_map_function *fn = pl_find_tone_map_function(o->curve);
 	light.on = o->light > 0;		/* as light_configure(), without its log line */
 	light.floor = light.on ? light_floor(o) : 1;
+	dv_input = o->dv_curve > 0 && o->dvc[1] > 0;	/* as dv_room_frame, for a level 1 given by hand */
 	{
 		double t[4] = { o->trim_s, o->trim_o, o->trim_p, 1 };
 
@@ -3074,6 +3118,13 @@ int main(int argc, char **argv)
 				}
 				lut3d_request(fd, &o);
 			}
+		}
+		if (dv_room_frame(&o, &f)) {
+			/* Dolby's own curve begins or ends: its own room in the shadows */
+			out_scale = light_out_scale(&o);
+			if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
+				printf("vpd: cannot set the output curve: %s\n", strerror(errno));
+			printf("vpd: Dolby Vision curve %s: output scale %.3f\n", dv_input ? "in use" : "no longer in use", out_scale);
 		}
 		if (trim_room_frame(&o, &f)) {
 			/* a trim that needs more (or no more) room in the shadows: the

@@ -2033,7 +2033,8 @@ static void frame_json_fields(FILE *j, uint32_t frame, double t, const struct st
 			fprintf(j, ",\"cll\":%u,\"fall\":%u,\"mmax\":%u,\"mmin\":%u",
 				f->max_cll, f->max_fall, f->master_max, f->master_min);
 		if (f->dv_max)
-			fprintf(j, ",\"dvmin\":%u,\"dvmax\":%u,\"dvavg\":%u", f->dv_min, f->dv_max, f->dv_avg);
+			fprintf(j, ",\"dvmin\":%u,\"dvmax\":%u,\"dvavg\":%u%s", f->dv_min, f->dv_max, f->dv_avg,
+				f->dv_l3 ? ",\"dvl3\":1" : "");
 		if (f->dv_trims && f->dv_trims <= VP_TM_TRIMS) {
 			fprintf(j, ",\"dvsm\":%u,\"dvtr\":[", f->dv_src_max);
 			for (unsigned i = 0; i < f->dv_trims; i++)

@@ -52,7 +52,9 @@
  * dv_min, dv_max, dv_avg: a standard Dolby Vision picture's own figures for
  * the shot the frame is in (its metadata's level 1: 12-bit PQ codes; measured
  * on the Cube 2026-12-11 over three minutes of a film: they change from shot
- * to shot, not from frame to frame); all 0: none.
+ * to shot, not from frame to frame); all 0: none. A film made with content
+ * mapping 4.0 also sends offsets to them (level 3): they are counted in, and
+ * dv_l3 is 1.
  * dv_src_max: the source's peak the picture names (12-bit PQ); dv_trims and
  * dv_trim: its trims (level 2, at most VP_TM_TRIMS), each the target display's
  * peak (12-bit PQ), slope, offset, power, chroma weight and saturation gain as
@@ -121,7 +123,8 @@ struct vp_tm_frame {
 	__u32 dv_min, dv_max, dv_avg, dv_src_max;
 	__u32 dv_trims;
 	__u16 dv_trim[VP_TM_TRIMS][6];
-	__u16 dv_pad[2];
+	__u16 dv_l3;            /* 1: dv_min, dv_max and dv_avg include the picture's level 3 offsets */
+	__u16 dv_pad;
 	struct vp_tm_hp hp;
 };
 

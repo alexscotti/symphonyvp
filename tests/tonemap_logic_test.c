@@ -130,9 +130,34 @@ int main(void)
 				      "l1 max %u, bars %d, src %u, trims %u: %u %u %u %u", d.l1[1], d.has_bars, d.src_max, d.trims,
 				      d.trim[0][0], d.trim[0][1], d.trim[0][2], d.trim[0][3]);
 				CHECK("dvm_fill", rec.dv_max == 3317 && rec.dv_src_max == 3696 && rec.dv_trims == 1 && rec.dv_trim[0][1] == 1382 &&
-				      rec.dv_trim[1][0] == 0 && rec.dv_pad[0] == 0, "%u %u %u", rec.dv_max, rec.dv_src_max, rec.dv_trims);
+				      rec.dv_trim[1][0] == 0 && rec.dv_l3 == 0 && rec.dv_pad == 0, "%u %u %u", rec.dv_max, rec.dv_src_max, rec.dv_trims);
 				dvm_info_of(want, 60, &d);
 				CHECK("dvm_info_short", d.trims == 0 && d.l1[1] == 0 && !d.has_bars && d.src_max == 0, "something read from 60 bytes");
+			}
+			{	/* a film made with content mapping 4.0 (seen from an AM9, 2026-12-17: levels 1,
+				 * 2 x 3, 4, 5, 6, 3, 8, 9, 254): its level 3 offsets are counted into the shot's
+				 * figures, the average 2048 + 2 x (1393 - 2048) */
+				static u8 p40[512];
+				struct dvm_info d;
+				struct vp_tm_frame rec;
+				size_t n40 = 0;
+
+				snprintf(path, sizeof(path), "%s/tvled_payload_cm40.bin", dir ? dir : ".");
+				f = fopen(path, "rb");
+				if (f) { n40 = fread(p40, 1, sizeof(p40), f); fclose(f); }
+				memset(&rec, 0xff, sizeof(rec));
+				dvm_info_of(p40, (u32)n40, &d);
+				dvm_fill(&rec, &d);
+				CHECK("dvm_cm40_info", n40 == 216 && d.l1[0] == 0 && d.l1[1] == 4089 && d.l1[2] == 2048 && d.has_l3 &&
+				      d.l3[0] == 2048 && d.l3[1] == 2048 && d.l3[2] == 1393 && d.trims == 3 && d.has_bars,
+				      "%zu bytes: l1 %u %u %u, l3 %d %u %u %u, trims %u", n40, d.l1[0], d.l1[1], d.l1[2], d.has_l3,
+				      d.l3[0], d.l3[1], d.l3[2], d.trims);
+				CHECK("dvm_cm40_fill", rec.dv_min == 0 && rec.dv_max == 4089 && rec.dv_avg == 738 && rec.dv_l3 == 1 &&
+				      rec.dv_pad == 0 && rec.dv_trims == 3 && rec.dv_trim[0][0] == 2081,
+				      "%u %u %u l3 %u", rec.dv_min, rec.dv_max, rec.dv_avg, rec.dv_l3);
+				CHECK("dvm_offset_ends", dvm_offset(100, 1900) == 0 && dvm_offset(4000, 2200) == 4095 &&
+				      dvm_offset(1229, 2048) == 1229 && dvm_offset(1229, 1726) == 585, "%u %u %u %u",
+				      dvm_offset(100, 1900), dvm_offset(4000, 2200), dvm_offset(1229, 2048), dvm_offset(1229, 1726));
 			}
 			/* cut short inside a later block: the blocks before it are still read */
 			CHECK("dvm_level_cut", dvm_level(want, 100, 1, v, 3) == 3 && dvm_level(want, 100, 5, v, 4) == 0, "read past the end");

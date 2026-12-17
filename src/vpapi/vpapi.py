@@ -104,8 +104,8 @@ PROFILE_SCHEMA = [
      'help': "A Dolby Vision film sent display-led (not low latency) names each shot's darkest, "
              "average and brightest level. Dolby's Own: each shot is mapped with the curve Dolby's "
              "own mapping makes from those levels for this display, in place of Curve above "
-             '(Scene Adaptation, Contrast and the Curve Shape settings do nothing there). It is the '
-             "curve the film's trims were made against. As Curve: Curve for everything."},
+             '(Scene Adaptation, Contrast and the Curve Shape settings do nothing there). '
+             'As Curve: Curve for everything.'},
     {'key': 'brightness', 'group': 'PICTURE', 'label': 'Brightness', 'type': 'number',
      'unit': 'EV', 'min': -2, 'max': 2, 'step': 0.25, 'default': 0,
      'help': 'Exposure before the curve, in stops.'},

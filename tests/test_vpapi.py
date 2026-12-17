@@ -123,6 +123,12 @@ class StoreTest(unittest.TestCase):
         e = engine(self.run)
         self.assertEqual((e['index_luma'], e['peak_mix'], e['curve']), ('1', '0', 'mobius'))
 
+    def test_dolby_vision_curve_reaches_the_engine(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        self.assertEqual(engine(self.run)['dv_curve'], '1', "Dolby's Own by default")
+        s.change(lambda d: d['profiles'][0].update(dv_curve='curve'))
+        self.assertEqual(engine(self.run)['dv_curve'], '0')
+
     def test_lldv_target_reaches_the_engine_only_for_an_lldv_input(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         s.change(lambda d: d['processor'].update(lldv_mode='shared'))

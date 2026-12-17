@@ -86,6 +86,53 @@ class CurveTest(unittest.TestCase):
         self.assertGreater(self.at(lin, 30), 30)
         self.assertLess(self.at(lin, 30), 40)
 
+    @staticmethod
+    def pq(nits):
+        m1, m2, c1, c2, c3 = 2610 / 16384, 2523 / 4096 * 128, 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+        y = (max(nits, 0) / 10000) ** m1
+        return ((c1 + c2 * y) / (1 + c3 * y)) ** m2
+
+    @staticmethod
+    def hermite(x, X, Y, S):
+        """Dolby's curve: two Hermite segments through three anchors, straight beyond (PQ)."""
+        if x <= X[0]:
+            return Y[0] + S[0] * (x - X[0])
+        if x >= X[2]:
+            return Y[2] + S[2] * (x - X[2])
+        g = 1 if x > X[1] else 0
+        h = X[g + 1] - X[g]
+        t = (x - X[g]) / h
+        return (Y[g] * (2 * t ** 3 - 3 * t ** 2 + 1) + h * (t - 2 * t ** 2 + t ** 3) * S[g] +
+                Y[g + 1] * (3 * t ** 2 - 2 * t ** 3) + h * (t ** 3 - t ** 2) * S[g + 1])
+
+    def test_dolby_vision_curve(self):
+        """A standard Dolby Vision shot is mapped with Dolby's own curve for it, whatever curve
+        the settings name: the reference anchors and slopes for that shot's level 1 and that
+        display (CM v2.9), within 1 of 4096 PQ codes."""
+        cases = [  # level 1 (min, max, avg), display peak, display black; the reference x, y, slopes
+            ((62, 3079, 1200), 93.8379, 0.0, (0.00293, 0.292969, 0.751709), (0.0, 0.250683, 0.501709),
+             (0.747028, 0.957714, 0.299436)),
+            ((0, 3400, 1700), 319.8025, 0.012933, (0.0, 0.415039, 0.830078), (0.024414, 0.35107, 0.628662),
+             (0.619445, 0.936031, 0.447339)),
+            ((5, 2700, 900), 174.9223, 0.000636, (0.001221, 0.219727, 0.65918), (0.004883, 0.209088, 0.565186),
+             (0.873391, 0.989362, 0.656617)),
+            # a shot no brighter than the display: as it is
+            ((0, 2400, 1000), 319.8025, 0.0, (0.0, 0.244141, 0.585938), (0.0, 0.244141, 0.585938), (1, 1, 1)),
+        ]
+        for (mn, mx, avg), peak, black, X, Y, S in cases:
+            dv = dict(dvc_min=mn, dvc_max=mx, dvc_avg=avg, display_peak=peak, display_black=black)
+            _, pts = self.dump(1000, 10, curve='bt2390', **dv)
+            for p in pts:
+                if p['x'] < 0.05:
+                    continue
+                want = min(self.hermite(self.pq(p['x']), X, Y, S), self.pq(peak))
+                self.assertAlmostEqual(self.pq(p["want"]) * 4096, want * 4096, delta=1,
+                                       msg=f'level 1 {mn} {mx} {avg}, {peak} nits: {p["x"]:.3f} nits in')
+            # As Curve, or a picture without level 1: the settings' curve
+            _, off = self.dump(1000, 10, curve='bt2390', **dict(dv, dv_curve=0))
+            _, plain = self.dump(1000, 10, curve='bt2390', display_peak=peak, display_black=black)
+            self.assertEqual([p['want'] for p in off], [p['want'] for p in plain])
+
     def test_rounding_stays_within_a_gain_step(self):
         # The gain is a whole number rounded to nearest, so on dim displays and with a large lift the
         # light may step DOWN between neighbouring points (each point can be half a gain step off, in

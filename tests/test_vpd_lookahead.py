@@ -172,6 +172,26 @@ class LookaheadTest(unittest.TestCase):
         low = self.replay(0, [dict(x, dvmax=code(30)) for x in frames[:20]])
         self.assertAlmostEqual(low[10]['sp'], 92, delta=3)
 
+    def test_dolby_vision_curve(self):
+        """A standard Dolby Vision shot is mapped with Dolby's own curve, made from the shot's
+        level 1 (min, max, avg) as the frames carry it, whatever each frame measures; the next
+        shot gets its own from its first frame. The reference, for these figures and a display of
+        93.8 nits (CM v2.9): 50 nits in, 22.46 out for the first shot (avg 1200);
+        14.59 for the second (avg 1700, max 3400). Dolby Vision Curve off: the settings' curve."""
+        dim, bright = self.hist(b40=1000000, b70=3000), self.hist(b40=1000000, b100=3000)
+        frames = [{'f': i, 't': i / 24, 'h': bright if i % 7 == 3 else dim,
+                   'dvmin': 62 if i < 40 else 0, 'dvmax': 3079 if i < 40 else 3400,
+                   'dvavg': 1200 if i < 40 else 1700} for i in range(80)]
+        s = dict(display_peak=93.8379, display_black=0, curve='bt2390')
+        for la in (2, 6):
+            got = self.replay(la, frames, **s)
+            for i in (0, 3, 20, 39):
+                self.assertAlmostEqual(got[i]['c50'] * 93.8379, 22.46, delta=0.3, msg=f'lookahead {la}, frame {i}')
+            for i in (40, 43, 79):
+                self.assertAlmostEqual(got[i]['c50'] * 93.8379, 14.59, delta=0.3, msg=f'lookahead {la}, frame {i}')
+        off = self.replay(2, frames, dv_curve=0, **s)
+        self.assertGreater(abs(off[20]["c50"] * 93.8379 - 22.46), 1)
+
     # ---- HDR10+ ---------------------------------------------------------------------------
     @staticmethod
     def hp(peak, curve=False, flags=5):

@@ -62,7 +62,7 @@ picture at once.
 | Gamut Mapping | With DCI-P3 or BT.709: how colours outside the target are brought into it. Perceptual (the default) moves all colours a little so the saturated ones keep their differences; Soft clip and Relative leave colours inside alone and bring the ones outside to the edge with their hue; Saturation stretches to the edge; Desaturate and Darken go toward white or black; Clip cuts each channel off. These work through a table of 17 points an axis on the output signal: with DCI-P3 colours that fit are within 2 % of their value; with BT.709, where the table also re-encodes the signal, ordinary colours are within about 3 % and the most saturated ones further off. Matrix (BT.709 only) uses the chip's own conversion instead: exact for every colour inside BT.709, cut off outside. |
 | Measure | Which part of the frame the brightness is measured in: the picture without black bars (found automatically; subtitles in the bars are never measured), the same without the subtitle band at the bottom of the picture, or the whole frame. |
 | Curve | The tone mapping function, from libplacebo: Spline (default), BT.2390, BT.2446a, ST 2094-40, Reinhard, Hable, Clip. |
-| HDR10+ Curve | Some HDR10+ films send a tone curve of their own for each scene. Film's Own (default): those scenes are mapped with it, adapted to your display's peak, in place of Curve; Scene Adaptation and Contrast do nothing there. It needs the Look-ahead (see HDR10+ under Input EDID). As Curve: Curve for everything. |
+| HDR10+ Curve | Some HDR10+ films send a tone curve of their own for each scene. Film's Own: those scenes are mapped with it, adapted to your display's peak, in place of Curve; Scene Adaptation and Contrast do nothing there; scenes without one are mapped with Curve. HDR10+ Throughout (default): the same, and an HDR10+ scene that sends no curve gets one of the same form, made from the scene's peak and average (the ST 2094-40 curve), so the film keeps one kind of curve throughout. Both need the Look-ahead (see HDR10+ under Input EDID). As Curve: Curve for everything. |
 | Dolby Vision Curve | For a standard Dolby Vision input (see Input EDID), in Dynamic mode. Dolby's Own (default): each shot is mapped with the curve Dolby's own mapping makes for your display from the shot's darkest, average and brightest levels, in place of Curve; Scene Adaptation, Contrast and the Curve Shape settings do nothing there. A film made with content mapping 4.0 is mapped from its shot figures with their 4.0 offsets, and the 2.9 trims it also carries. As Curve: Curve for everything. |
 | Brightness | Exposure before the curve, in quarter stops (EV, as on a camera). 0 shows the film as mastered; +1 doubles the light going into the curve (brighter midtones and shadows, highlights compressed harder); -1 halves it. For taste or the room, such as a dark film on a dim screen; Display Peak should stay at your display's measured value. |
 | Scene Adaptation | How far the curve's knee follows the scene's average brightness. |
@@ -179,10 +179,11 @@ SymphonyVP tone maps the picture as it does HDR10 and takes the peak from
 those figures: the shot's own, known from its first frame and steady
 through it, where a measured peak moves from frame to frame. Some films
 also send a tone curve of their own for each scene, made for a display of a
-named peak: with **HDR10+ Curve** (Settings) on Film's Own (the default)
-those scenes are mapped with the film's curve, adapted to your display's
-peak, whatever **Curve** is set to; scenes without one are mapped with
-Curve, as HDR10 is. As Curve uses Curve for everything. A player's figures
+named peak: with **HDR10+ Curve** (Settings) on HDR10+ Throughout (the
+default) or Film's Own those scenes are mapped with the film's curve,
+adapted to your display's peak, whatever **Curve** is set to. Scenes
+without one get a curve of the same form with HDR10+ Throughout, and Curve,
+as HDR10 does, with Film's Own. As Curve uses Curve for everything. A player's figures
 reach the box a few frames after the picture they describe, so the box
 finds that delay from the cuts and uses the **Look-ahead** to put each
 shot's figures on its first frame: it takes a Look-ahead at least as long

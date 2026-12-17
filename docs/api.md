@@ -264,10 +264,13 @@ INPUT, the input EDID, `edid_mode`:
   scene's own figures in a packet beside it. The picture is tone mapped as
   HDR10 is, with the shot's own peak (the value 99.98 % of its pixels stay
   under) in place of the peak measured frame by frame. With the profile's
-  `hdr10plus_curve` on `film` (the default; `curve`: never) a scene that sends its own curve (a knee point and up to 9
+  `hdr10plus_curve` on `hdr10plus` (the default) or `film` (`curve`: never) a scene that sends its own curve (a knee point and up to 9
   Bezier anchors, for a display of a named peak) is mapped with it, adapted
   to the display's peak by libplacebo's ST 2094-40 and in place of the
-  profile's `curve`; the live `engine.film_curve` is 1 while it is. (A
+  profile's `curve`; the live `engine.film_curve` is 1 while it is. With
+  `hdr10plus` a scene of the film that sends none is mapped with a curve of
+  the same form (libplacebo's own ST 2094-40), also in place of `curve`;
+  `engine.hdr10plus_shape` is 1 while it is. (A
   standard Dolby Vision shot, with the profile's `dv_curve` on `dolby`, the
   default, in Dynamic mode, is mapped with Dolby's own curve for it in place of
   `curve`; `engine.dolby_curve` is 1 while it is: see tone-mapping.md.) The

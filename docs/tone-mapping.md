@@ -38,7 +38,7 @@ The player sends whichever HDR form the box's EDID offers and the player prefers
 | Who maps first | Nobody | Nobody | Nobody: the box gets the unmapped master | The player, down to the LLDV target |
 | Peak used | Measured | The scene's own figure | The shot's L1 max | Measured, capped at the LLDV target |
 | Exact scene cuts | No (detected) | Yes, when the figures change | Yes, when L1 max changes | No (detected) |
-| Extra | Source Peak Limit can cap the peak at MaxCLL or mastering peak | The film's own curve (HDR10+ Curve) | Dolby's own curve (Dolby Vision Curve), trims (L2), letterbox (L5) | Shared, Player maps or Processor maps |
+| Extra | Source Peak Limit can cap the peak at MaxCLL or mastering peak | The film's own curve, or one of its form (HDR10+ Curve) | Dolby's own curve (Dolby Vision Curve), trims (L2), letterbox (L5) | Shared, Player maps or Processor maps |
 | Needs Look-ahead | No | Yes, about a third of a second or more | No | No |
 
 ### HDR10
@@ -49,7 +49,13 @@ The base case. Each frame's peak and average are measured from its pixels, smoot
 
 The player sends the HDR10 picture plus per-scene dynamic metadata. The box takes the peak from the figure that 99.98% of the scene's pixels stay below, so the peak is known from the scene's first frame and stays steady through it. A change in the figures is a scene cut. A figure at the top of its range means "this much or more", and then the measured peak is used.
 
-Some films also send a tone curve of their own for each scene, made for a display of a named peak. With **HDR10+ Curve** on Film's Own (default), those scenes use that curve, adapted to Display Peak, instead of **Curve**; Scene Adaptation and Contrast then do nothing. Scenes without one use Curve. As Curve uses Curve everywhere.
+Some films also send a tone curve of their own for each scene, made for a display of a named peak: a knee point and a Bezier roll-off (ST 2094-40). **HDR10+ Curve** decides what is done with it:
+
+- **HDR10+ Throughout** (default): those scenes use the film's curve, adapted to Display Peak, instead of **Curve**. A scene that sends none gets a curve of the same form, its knee and roll-off made by libplacebo from the scene's peak and its measured average (the Curve list's ST 2094-40), so the film keeps one kind of curve from scene to scene. The standard leaves those numbers to the display; these are libplacebo's, not any TV maker's.
+- **Film's Own**: the film's curve where a scene sends one; Curve for the scenes that do not.
+- **As Curve**: Curve everywhere.
+
+Scene Adaptation and Contrast do nothing to a film's own curve. The room the output keeps for a curve's lift toward black follows the curve in use, so Curve has no say in the shadows of a scene it does not map.
 
 The player delivers the figures a few frames after the picture they describe (about a third of a second with one player). The box finds that delay from the cuts and uses Look-ahead to put each scene's figures back on its first frame. With Look-ahead shorter than the delay, which includes the 50 ms default, and for the first few scenes after a film starts, the figures are ignored and the picture is mapped as HDR10. The status shows `PQ (HDR10+)`.
 
@@ -213,7 +219,7 @@ The curve maps the scene, from black to its smoothed peak, onto the display, fro
 
 **Display.** Display Peak (20 to 4,000 nits, default 200) is the display's full-white brightness: measure a 10% white window on the **Display** page and enter it. Display Black (0 to 0.1 nits, default 0.005) is its black level. Brightness and the boosts below are for taste; Display Peak should stay at the measured value.
 
-**Curve** (default Spline) picks the function: Spline, BT.2390, BT.2446a, ST 2094-40, ST 2094-10, Reinhard, Mobius, Hable or Clip. Spline, ST 2094-40 and ST 2094-10 place their knee from the scene's average; the others do not. With HDR10+ Curve on Film's Own, scenes that carry their own curve ignore this setting; with Dolby Vision Curve on Dolby's Own, so do standard Dolby Vision shots.
+**Curve** (default Spline) picks the function: Spline, BT.2390, BT.2446a, ST 2094-40, ST 2094-10, Reinhard, Mobius, Hable or Clip. Spline, ST 2094-40 and ST 2094-10 place their knee from the scene's average; the others do not. With HDR10+ Curve on Film's Own, HDR10+ scenes that carry their own curve ignore this setting, and with HDR10+ Throughout every HDR10+ scene does; with Dolby Vision Curve on Dolby's Own, so do standard Dolby Vision shots.
 
 ### Picture
 
@@ -251,7 +257,7 @@ These fine-tune libplacebo's constants. Each appears only for the curves it affe
 
 - **Dolby Vision Curve** (standard Dolby Vision, default Dolby's Own): Dolby's own curve for each shot replaces Curve. See Input paths.
 - **Dolby Vision Trims** (standard Dolby Vision, default On): the colourist's slope, offset and power applied to the curve's output; saturation gain and chroma weight applied to colour. See Input paths.
-- **HDR10+ Curve** (default Film's Own): the film's own per-scene curve, adapted to Display Peak, replaces Curve for scenes that carry one.
+- **HDR10+ Curve** (default HDR10+ Throughout): the film's own per-scene curve, adapted to Display Peak, replaces Curve for scenes that carry one; a curve of the same form replaces it for the film's other scenes.
 
 ### Light Modulation (projectors)
 
@@ -308,7 +314,7 @@ Every setting that changes the tone mapping, in pipeline order. Profile settings
 | Display Peak | Profile | 200 nits | Curve | all |
 | Display Black | Profile | 0.005 nits | Curve | all |
 | Curve | Profile | Spline | Curve | all |
-| HDR10+ Curve | Profile | Film's Own | Curve | HDR10+ |
+| HDR10+ Curve | Profile | HDR10+ Throughout | Curve | HDR10+ |
 | Brightness | Profile | 0 EV | Curve | all |
 | Scene Adaptation | Profile | Medium | Curve | all |
 | Contrast | Profile | 0.5 | Curve | all |

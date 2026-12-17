@@ -98,6 +98,15 @@ class CurveTest(unittest.TestCase):
             for a, b in zip(hdr10, held):
                 if a['x'] >= 0.01:
                     self.assertAlmostEqual(a['nits'], b['nits'], delta=0.02 * a['nits'], msg=f'Curve {cv}, {a["x"]} nits in')
+        # a scene of the film that sends no curve (hp_plain, as hp_curve 2 marks it): the curve
+        # ST 2094-40 makes itself, the same gains and light whatever curve the settings name
+        _, form = self.dump(624, 3, curve='st2094-40', **base)
+        _, ref = self.dump(624, 3, curve='spline', hp_plain=1, **base)
+        for a, b in zip(ref, form):
+            self.assertAlmostEqual(a['want'], b['want'], delta=1e-4 * max(b['want'], 1e-3))
+        for cv in ('clip', 'bt2390'):
+            _, o = self.dump(624, 3, curve=cv, hp_plain=1, **base)
+            self.assertEqual([(p['gain'], p['nits']) for p in o], [(p['gain'], p['nits']) for p in ref], f'Curve {cv}')
         # a film's "as it is" curve (no knee, anchors in a straight line) for a scene below its target
         line = film(416, 0, 0, [26, 51, 77, 103, 128, 154, 179, 205, 231])
         _, lin = self.dump(176, 3, curve='st2094-40', **base, **line)

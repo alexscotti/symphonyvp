@@ -1406,56 +1406,33 @@ static void curve_room_set(const struct opts *o)
 	curve_room = fmin(CURVE_ROOM_MAX, room);
 }
 
-/* The room an HDR10+ scene's own curve `c` (frame_hpc) needs for a scene of
- * `peak` nits: the most it lifts its input, from ten times the display's
- * black up (at least 0.01 nits), as the settings' curve's is found
- * (curve_room_set), in steps so curves that differ a little share one
- * output curve. 1: none. */
-static double hp_need(const struct opts *o, const double c[HPC_N], int plain, double peak)
-{
-	struct curve p;
-	struct opts ob = *o;
-	double room = 1, from = fmax(10 * fmax(o->display_black, 0), 0.01);
-
-	if (c[0] < 1 && !plain)
-		return 1;
-	ob.brightness_ev = 0; ob.boost_ev = 0; ob.dark_boost = 0; ob.shadow_lift = 0;
-	ob.trim_s = 1; ob.trim_o = 0; ob.trim_p = 1;
-	memcpy(ob.hpc, c, sizeof(ob.hpc));
-	ob.hp_plain = c[0] < 1;		/* a scene without a curve: the form made for it (an average of 10 nits) */
-	memset(ob.dvc, 0, sizeof(ob.dvc));
-	curve_params(&ob, pl_find_tone_map_function(o->curve), fmax(peak, pq_to_nits(peak_floor(o))), nits_to_pq(10), &p);
-	for (int i = 1; i < VP_TM_POINTS; i++)
-		if (x_nits[i] >= from && x_nits[i] <= o->display_peak / 4)
-			room = fmax(room, curve_sample(&ob, &p, x_nits[i]) / x_nits[i]);
-	return fmin(CURVE_ROOM_MAX, pow(2, ceil(log2(room) * 4 - 1e-9) / 4));
-}
-
 /* The room for an HDR10+ film's own curves (hp_room), from each frame as it
- * leaves hpr with the figures that belong to it: it grows at once (the
- * look-ahead has the frame before it is shown), and is given up when no
- * frame has needed it for HP_ROOM_HOLD frames. 1: it changed, the output
- * curve and the gains are to be made for the new scale. */
+ * leaves hpr with the figures that belong to it. One room for the whole
+ * film, the most there is (CURVE_ROOM_MAX): the output curve changes with
+ * the room at once, while the frames on the screen still have gains made for
+ * the old one, so a room that followed each scene's need flashed about a
+ * second before every scene that changed it (seen on a film, 2026-12-17).
+ * It begins with the film's first scene that sends a curve (or is given one
+ * of the form, hp_curve 2) and ends HP_ROOM_HOLD frames after the film's
+ * figures stop. 1: it changed, the output curve and the gains are to be made
+ * for the new scale. */
 #define HP_ROOM_HOLD 240
 static int hp_room_frame(const struct opts *o, const struct vp_tm_frame *f)
 {
 	static unsigned idle;
-	double c[HPC_N], need;
-
-	int plain;
+	double c[HPC_N];
+	int figures = o->hp_curve > 0 && (f->hp.flags & VP_TM_HP_VALID);
 
 	frame_hpc(o, f, c);
-	plain = o->hp_curve >= 2 && c[0] < 1 && (f->hp.flags & VP_TM_HP_VALID);
-	need = c[0] >= 1 || plain ? hp_need(o, c, plain, f->hp.peak) : 0;
-	if (need > hp_room) {
-		hp_room = need;
+	if (figures && (c[0] >= 1 || o->hp_curve >= 2) && hp_room <= 0) {
+		hp_room = CURVE_ROOM_MAX;
 		idle = 0;
 		return 1;
 	}
-	if (need >= hp_room)
+	if (figures || hp_room <= 0)
 		idle = 0;
 	else if (++idle >= HP_ROOM_HOLD) {
-		hp_room = need;
+		hp_room = 0;
 		idle = 0;
 		return 1;
 	}
@@ -1519,7 +1496,8 @@ static double trim_need(const struct opts *o, const double t[4])
 
 /* The room for this frame's trim: it grows at once (the look-ahead sees the
  * frame before it is shown) and is given up when the settings change or no
- * frame has needed it for TRIM_ROOM_HOLD frames. 1: the room changed, the
+ * frame has carried a trim for TRIM_ROOM_HOLD frames (so it is the most any
+ * shot of the film so far has needed). 1: the room changed, the
  * output curve and the gains are to be made for the new scale. */
 #define TRIM_ROOM_HOLD 240
 static double trim_last[5] = { 1, 0, 1, 1, 0 };
@@ -1535,7 +1513,10 @@ static int trim_room_frame(const struct opts *o, const struct vp_tm_frame *f)
 		idle = 0;
 		return 1;
 	}
-	if (need >= trim_room)
+	/* (kept while the film's frames carry trims at all, whatever each needs: a
+	 * room given up and taken again from shot to shot changed the output
+	 * curve under the frames on the screen each time, as hp_room_frame says) */
+	if (need >= trim_room || (o->dv_trim > 0 && f->dv_trims > 0))
 		idle = 0;
 	else if (++idle >= TRIM_ROOM_HOLD) {
 		trim_room = need;
@@ -2936,7 +2917,7 @@ static int dump_curve(const char *arg, const struct opts *o)
 	dv_input = o->dv_curve > 0 && o->dvc[1] > 0;	/* as dv_room_frame, for a level 1 given by hand */
 	/* as hp_room_frame, for a film's curve given by hand; hp_room by hand: the
 	 * room another scene of the film left in force */
-	hp_room = fmax(o->hpc[0] >= 1 || o->hp_plain > 0 ? hp_need(o, o->hpc, o->hp_plain > 0, peak) : 0, o->hp_room_hand);
+	hp_room = fmax(o->hpc[0] >= 1 || o->hp_plain > 0 ? CURVE_ROOM_MAX : 0, o->hp_room_hand);
 	{
 		double t[4] = { o->trim_s, o->trim_o, o->trim_p, 1 };
 

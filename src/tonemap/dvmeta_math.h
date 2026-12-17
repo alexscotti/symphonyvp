@@ -194,9 +194,16 @@ static inline u32 dvm_level(const u8 *p, u32 size, u32 level, u32 *v, u32 max)
 
 /* What the records sent to the daemon carry of a payload: the shot's figures
  * (level 1), the bars (level 5), the source's peak (bytes 66-67) and the
- * trims (every level 2 block, the first VP_TM_TRIMS: six numbers each). */
+ * trims (every level 2 block, the first VP_TM_TRIMS: six numbers each).
+ * A film made with content mapping 4.0 also sends offsets to the shot's
+ * figures (level 3: min, max, avg, 2048 for none; seen from an AM9 on
+ * 2026-12-17, with levels 8, 9 and 254, which are not used): such a film's
+ * level 1 average is often a floor or a middle value (1229, 2048), and the
+ * shot's own is that plus twice the offset's distance from 2048. */
 struct dvm_info {
 	u32 l1[3];
+	u32 l3[3];
+	bool has_l3;
 	u32 bars[4];
 	bool has_bars;
 	u32 src_max;
@@ -226,6 +233,9 @@ static inline void dvm_info_of(const u8 *p, u32 size, struct dvm_info *d)
 			v[k] = ((u32)p[o + 5 + 2 * k] << 8) | p[o + 6 + 2 * k];
 		if (level == 1 && k >= 3) {
 			d->l1[0] = v[0]; d->l1[1] = v[1]; d->l1[2] = v[2];
+		} else if (level == 3 && k >= 3) {
+			d->l3[0] = v[0]; d->l3[1] = v[1]; d->l3[2] = v[2];
+			d->has_l3 = true;
 		} else if (level == 5 && k >= 4) {
 			d->bars[0] = v[0]; d->bars[1] = v[1]; d->bars[2] = v[2]; d->bars[3] = v[3];
 			d->has_bars = true;
@@ -238,16 +248,28 @@ static inline void dvm_info_of(const u8 *p, u32 size, struct dvm_info *d)
 	}
 }
 
-/* ... into a record. */
+/* A level 1 figure with its level 3 offset (2048: none), kept a 12-bit code. */
+static inline u32 dvm_offset(u32 v, u32 off)
+{
+	s32 x = (s32)v + 2 * ((s32)off - 2048);
+
+	return x < 0 ? 0 : x > 4095 ? 4095 : (u32)x;
+}
+
+/* ... into a record: the shot's figures with their offsets, when the film
+ * sends them (dv_l3 says so). */
 static inline void dvm_fill(struct vp_tm_frame *r, const struct dvm_info *d)
 {
-	r->dv_min = d->l1[0];
-	r->dv_max = d->l1[1];
-	r->dv_avg = d->l1[2];
+	bool l3 = d->has_l3 && (d->l1[0] || d->l1[1] || d->l1[2]);
+
+	r->dv_min = l3 ? dvm_offset(d->l1[0], d->l3[0]) : d->l1[0];
+	r->dv_max = l3 ? dvm_offset(d->l1[1], d->l3[1]) : d->l1[1];
+	r->dv_avg = l3 ? dvm_offset(d->l1[2], d->l3[2]) : d->l1[2];
 	r->dv_src_max = d->src_max;
 	r->dv_trims = d->trims;
 	memcpy(r->dv_trim, d->trim, sizeof(r->dv_trim));
-	r->dv_pad[0] = r->dv_pad[1] = 0;
+	r->dv_l3 = l3;
+	r->dv_pad = 0;
 }
 
 /* ---- the picture itself, measured (the look-ahead) ---------------------------

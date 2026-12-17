@@ -55,7 +55,7 @@ The player delivers the figures a few frames after the picture they describe (ab
 
 ### Dolby Vision, standard (TV-led)
 
-The player sends the unmapped 12-bit master picture (I/P/T, packed in an 8-bit container) with Dolby Vision metadata hidden in the lowest chroma bit of every frame. No Dolby software runs on the box. The box reads the metadata from each frame: the colour matrices, L1 (shot min, max, average), L2 (trims), L5 (letterbox) and L6 (mastering). Hardware converts the picture to linear BT.2020 RGB with those matrices, and from there the HDR10 engine runs, with these differences:
+The player sends the unmapped 12-bit master picture (I/P/T, packed in an 8-bit container) with Dolby Vision metadata hidden in the lowest chroma bit of every frame. No Dolby software runs on the box. The box reads the metadata from each frame: the colour matrices, L1 (shot min, max, average), L2 (trims), L3 (a 4.0 film's offsets to L1), L5 (letterbox) and L6 (mastering). Hardware converts the picture to linear BT.2020 RGB with those matrices, and from there the HDR10 engine runs, with these differences:
 
 - **Peak:** the shot's L1 max, steady through the shot. The average is still measured.
 - **Cuts:** a change of L1 max is a scene cut. These are the colourist's own shot boundaries.
@@ -86,7 +86,7 @@ Limits:
 
 - **Dim displays.** For a Display Peak below about 94 nits the curve is an extension of the brighter displays', down to about 25 nits, and a straight line on from there. It has no reference to be checked against.
 - **Display Black** above 0.1 nits is treated as 0.1 for the lift.
-- **Content mapping version 4.0.** A film made with it also carries the 2.9 figures and trims. The box uses those, as a 2.9 display does; the picture can differ from a 4.0 display's.
+- **Content mapping version 4.0.** A film made with it sends offsets to the shot's figures (L3) and its own trims (L8) beside the 2.9 ones. The box counts the offsets into the shot's min, average and max, without which such a film's average is often a placeholder and the picture far too dark. It still applies the 2.9 trims, not the 4.0 ones, so the picture can differ from a 4.0 display's.
 
 Brightness and Dark Scene Boost scale the shot's figures as they scale the other curves' peak and average. Shadow Lift and the trims apply on top of it. Scene Adaptation, Contrast and the Curve Shape settings do nothing to it. Static mode uses Curve.
 

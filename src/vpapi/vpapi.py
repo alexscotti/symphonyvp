@@ -98,6 +98,14 @@ PROFILE_SCHEMA = [
              'mapped with Curve. It takes a Look-ahead of about half a second (the film\'s '
              'figures reach the box after the picture and are put back on their own frames); '
              'with less, Curve is used. As Curve: Curve for everything.'},
+    {'key': 'dv_curve', 'group': 'PICTURE', 'label': 'Dolby Vision Curve', 'type': 'choice',
+     'choices': [['dolby', "Dolby's Own"], ['curve', 'As Curve']], 'default': 'dolby',
+     'when': {'mode': 'dynamic'},
+     'help': "A Dolby Vision film sent display-led (not low latency) names each shot's darkest, "
+             "average and brightest level. Dolby's Own: each shot is mapped with the curve Dolby's "
+             "own mapping makes from those levels for this display, in place of Curve above "
+             '(Scene Adaptation, Contrast and the Curve Shape settings do nothing there). It is the '
+             "curve the film's trims were made against. As Curve: Curve for everything."},
     {'key': 'brightness', 'group': 'PICTURE', 'label': 'Brightness', 'type': 'number',
      'unit': 'EV', 'min': -2, 'max': 2, 'step': 0.25, 'default': 0,
      'help': 'Exposure before the curve, in stops.'},
@@ -683,6 +691,7 @@ class Store:
                  f"peak_limit={PEAK_LIMIT[p['peak_limit']]}", f"la_cut={p['lookahead_cut']}",
                  f"dv_trim={1 if p.get('dv_trims') == 'on' else 0}",
                  f"hp_curve={1 if p.get('hdr10plus_curve', 'film') == 'film' else 0}",
+                 f"dv_curve={1 if p.get('dv_curve', 'dolby') == 'dolby' else 0}",
                  f"light_min={self.data['processor'].get('light_min', 0) / 100}",
                  f"light={1 if self.data['processor'].get('light_mode') == 'on' else 0}",
                  f"light_max_area={self.data['processor'].get('light_max_area', 1)}",

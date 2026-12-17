@@ -38,7 +38,7 @@ The player sends whichever HDR form the box's EDID offers and the player prefers
 | Who maps first | Nobody | Nobody | Nobody: the box gets the unmapped master | The player, down to the LLDV target |
 | Peak used | Measured | The scene's own figure | The shot's L1 max | Measured, capped at the LLDV target |
 | Exact scene cuts | No (detected) | Yes, when the figures change | Yes, when L1 max changes | No (detected) |
-| Extra | Source Peak Limit can cap the peak at MaxCLL or mastering peak | The film's own curve (HDR10+ Curve) | Trims (L2), letterbox (L5) | Shared, Player maps or Processor maps |
+| Extra | Source Peak Limit can cap the peak at MaxCLL or mastering peak | The film's own curve (HDR10+ Curve) | Dolby's own curve (Dolby Vision Curve), trims (L2), letterbox (L5) | Shared, Player maps or Processor maps |
 | Needs Look-ahead | No | Yes, about a third of a second or more | No | No |
 
 ### HDR10
@@ -60,7 +60,29 @@ The player sends the unmapped 12-bit master picture (I/P/T, packed in an 8-bit c
 - **Peak:** the shot's L1 max, steady through the shot. The average is still measured.
 - **Cuts:** a change of L1 max is a scene cut. These are the colourist's own shot boundaries.
 - **Bars:** L5 names them; they are left out of the measurement.
-- **Trims:** with **Dolby Vision Trims** on (default), the colourist's slope, offset and power for a display of a given peak are applied to the curve's output, fully for a display at the trim's peak and less for a brighter one. Saturation gain and chroma weight are applied too. These were made for Dolby's own mapping, not this curve, so judge them by eye.
+- **Curve:** with **Dolby Vision Curve** on Dolby's Own (default, Dynamic mode), each shot is mapped with the curve Dolby's own mapping makes from its L1 figures for this display, instead of **Curve** (below).
+- **Trims:** with **Dolby Vision Trims** on (default), the colourist's slope, offset and power for a display of a given peak are applied to the curve's output, fully for a display at the trim's peak and less for a brighter one. Saturation gain and chroma weight are applied too. The trims were made against Dolby's own mapping, so with Dolby Vision Curve on As Curve they land on a different curve: judge them by eye there.
+
+### Dolby's own curve
+
+The curve follows content mapping version 2.9, the version the box's trims follow.
+
+The curve passes through three points, the shot's L1 min, average and max (in PQ), and is smooth between them:
+
+| Point | Source | Display |
+|---|---|---|
+| Black | The shot's min, at most PQ 0.003 | Display Black |
+| Mid | The shot's average, at least PQ 0.2 (about 2.4 nits) | The average, lowered by Dolby's mid-tone offset |
+| Top | The shot's max, at least PQ 0.508 (about 100 nits) | Display Peak |
+
+The mid-tone offset grows with the shot's average and with how far its max is above Display Peak, and is never more than that distance. The box looks it up in a table and interpolates. A shot no brighter than Display Peak is shown as it is.
+
+Limits:
+
+- **Dim displays.** The table reaches down to about 25 nits. Below that it is extended in a straight line.
+- **Content mapping version 4.0.** Its films put the average's floor at PQ 0.3 (about 10 nits), not 0.2. The box does not know a film's version, so it uses 2.9's floor for every film.
+
+Brightness and Dark Scene Boost scale the shot's figures as they scale the other curves' peak and average. Shadow Lift and the trims apply on top of it. Scene Adaptation, Contrast and the Curve Shape settings do nothing to it. Static mode uses Curve.
 
 The metadata arrives whole only if the player sends the picture without converting it to 4:2:2. If no frame has valid metadata after 2 seconds, the box asks the player to restart its output, at most three times, then reports the picture as damaged. A CoreELEC player needs its own Dolby Vision setting on TV-led.
 
@@ -185,7 +207,7 @@ The curve maps the scene, from black to its smoothed peak, onto the display, fro
 
 **Display.** Display Peak (20 to 4,000 nits, default 200) is the display's full-white brightness: measure a 10% white window on the **Display** page and enter it. Display Black (0 to 0.1 nits, default 0.005) is its black level. Brightness and the boosts below are for taste; Display Peak should stay at the measured value.
 
-**Curve** (default Spline) picks the function: Spline, BT.2390, BT.2446a, ST 2094-40, ST 2094-10, Reinhard, Mobius, Hable or Clip. Spline, ST 2094-40 and ST 2094-10 place their knee from the scene's average; the others do not. With HDR10+ Curve on Film's Own, scenes that carry their own curve ignore this setting.
+**Curve** (default Spline) picks the function: Spline, BT.2390, BT.2446a, ST 2094-40, ST 2094-10, Reinhard, Mobius, Hable or Clip. Spline, ST 2094-40 and ST 2094-10 place their knee from the scene's average; the others do not. With HDR10+ Curve on Film's Own, scenes that carry their own curve ignore this setting; with Dolby Vision Curve on Dolby's Own, so do standard Dolby Vision shots.
 
 ### Picture
 
@@ -221,6 +243,7 @@ These fine-tune libplacebo's constants. Each appears only for the curves it affe
 
 ### Per-format additions
 
+- **Dolby Vision Curve** (standard Dolby Vision, default Dolby's Own): Dolby's own curve for each shot replaces Curve. See Input paths.
 - **Dolby Vision Trims** (standard Dolby Vision, default On): the colourist's slope, offset and power applied to the curve's output; saturation gain and chroma weight applied to colour. See Input paths.
 - **HDR10+ Curve** (default Film's Own): the film's own per-scene curve, adapted to Display Peak, replaces Curve for scenes that carry one.
 
@@ -289,6 +312,7 @@ Every setting that changes the tone mapping, in pipeline order. Profile settings
 | Knee Position, Knee Range | Profile | 0.4, Normal | Curve | all |
 | Highlight Slope, Slope Offset | Profile | 1.5, 0.2 | Curve (Spline) | all |
 | BT.2390 Knee, Mobius Knee | Profile | 1.0, 0.3 | Curve | all |
+| Dolby Vision Curve | Profile | Dolby's Own | Curve | standard Dolby Vision |
 | Dolby Vision Trims | Profile | On | Curve | standard Dolby Vision |
 | Target Colour Space | Profile | BT.2020 | Output | all |
 | Display Gamma | Profile | 2.2 | Output | all |

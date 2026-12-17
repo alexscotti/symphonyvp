@@ -68,6 +68,10 @@
  * --dv-trim 1: such a picture's trims (its metadata's level 2) are applied:
  * slope, offset and power to the curve's output, saturation gain to the
  * picture's saturation (frame_trim); 0 (the default): not.
+ * --dv-curve 1 (the default): a standard Dolby Vision picture is mapped with
+ * Dolby's own curve for its shot (dv_curve: from the shot's level 1
+ * figures, CM v2.9), whatever --curve names; 0:
+ * the settings' curve. Dynamic mode only.
  * --la-cut: the look-ahead starts a new scene from this much of a
  * scene-change blend (1: full cuts only).
  * --lldv-target: the input is Dolby Vision low latency, mapped by the player
@@ -112,6 +116,7 @@
 #include <libplacebo/tone_mapping.h>
 
 #include "../tonemap/tonemap_uapi.h"
+#include "dvcurve_table.h"
 
 /* The kernel's SDR output curves (common_drivers 4dbe1c27, set_hdr2_v0.c). */
 #define OE_POINTS 149
@@ -320,6 +325,9 @@ struct opts {
 	double peak_limit;	/* the measured peak is at most: 0 itself, 1 MaxCLL, 2 the mastering peak */
 	double dv_peak;		/* a standard Dolby Vision picture: 1 its own shot peak is the peak, 0 the measured one */
 	double dv_trim;		/* ... 1: its trims (level 2) are applied to the curve; 0 (default): not */
+	double dv_curve;	/* ... 1: it is mapped with Dolby's own curve (dv_curve), in place of `curve` */
+	double dvc[3];		/* the frame's level 1 min, max, avg (12-bit PQ codes; max 0: none), set
+				 * per frame (not a setting; frame_dvc) */
 	double hp_peak;		/* an HDR10+ input: 1 its scene's own peak is the peak, 0 the measured one */
 	double hp_curve;	/* ... 1: the film's own curve for the scene when it sends one, in place of `curve` */
 	double hpc[HPC_N];	/* the frame's own curve, set per frame (not a setting; frame_hpc): anchors (0: none),
@@ -411,6 +419,10 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "dv_trim", &o->dv_trim, 0, 1 },
 		{ "hp_peak", &o->hp_peak, 0, 1 },
 		{ "hp_curve", &o->hp_curve, 0, 1 },
+		{ "dv_curve", &o->dv_curve, 0, 1 },
+		/* a shot's level 1 by hand, for --dump-curve (the engine sets its own per frame) */
+		{ "dvc_min", &o->dvc[0], 0, 4095 }, { "dvc_max", &o->dvc[1], 0, 4095 },
+		{ "dvc_avg", &o->dvc[2], 0, 4095 },
 		/* a film's curve by hand, for --dump-curve (the engine sets its own per frame) */
 		{ "hpc_n", &o->hpc[0], 0, 9 }, { "hpc_target", &o->hpc[1], 0, 10000 },
 		{ "hpc_kx", &o->hpc[2], 0, 1 }, { "hpc_ky", &o->hpc[3], 0, 1 },
@@ -673,6 +685,7 @@ static struct {
 
 static int la_active;		/* the look-ahead is making the curves now */
 static int film_now;		/* the frame shown is mapped with the film's own curve (status) */
+static int dolby_now;		/* ... with Dolby's own curve (dv_curve; status) */
 
 /* The records the module dropped because its reader was slow, since it loaded. */
 static uint32_t module_dropped(void)
@@ -709,12 +722,12 @@ static void write_status(const char *path, const struct opts *o, const struct vp
 		"\"smoothed_peak_nits\":%.1f,\"source_peak_nits\":%.1f,\"picture_share\":%.3f,"
 		"\"curve\":\"%s\",\"display_peak\":%.1f,\"display_black\":%.4f,"
 		"\"output_curve\":\"%s\",\"output_scale\":%.3f,\"display_gamma\":\"%s\","
-		"\"lookahead\":%g,\"lookahead_active\":%d,\"curve_source\":\"%s\",\"film_curve\":%d,\"dark_boost_ev\":%.3f,\"gamut\":\"%s\",\"gamut_map\":\"%s\",\"lldv_target\":%g,\"lldv_trusted\":%d,"
+		"\"lookahead\":%g,\"lookahead_active\":%d,\"curve_source\":\"%s\",\"film_curve\":%d,\"dolby_curve\":%d,\"dark_boost_ev\":%.3f,\"gamut\":\"%s\",\"gamut_map\":\"%s\",\"lldv_target\":%g,\"lldv_trusted\":%d,"
 		"\"light\":{\"on\":%d,\"wanted\":%.4f,\"applied\":%.4f,\"floor\":%.4f},\"hist\":[",
 		now.tv_sec + now.tv_nsec / 1e9, f->frame, fps, lost, cuts, applied,
 		pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak), src_peak, active,
 		o->curve, o->display_peak, o->display_black, out_scale > 1 ? "scaled" : "normal",
-		out_scale, o->gamma, o->lookahead, la_active, curve_source, film_now, boost_ev, o->gamut, o->gamut_map, o->lldv_target,
+		out_scale, o->gamma, o->lookahead, la_active, curve_source, film_now, dolby_now, boost_ev, o->gamut, o->gamut_map, o->lldv_target,
 		o->lldv_target > 0 && !lldv.dropped, light.on, light.wanted, light.applied, light.floor);
 	for (int i = 0; i < VP_TM_BINS; i++)
 		fprintf(j, "%s%u", i ? "," : "", f->hist[i]);
@@ -756,6 +769,7 @@ struct step {
 	int cut;
 	double trim[5];		/* the frame's trim for this display: slope, offset, power, saturation, chroma weight (1 0 1 1 0: none) */
 	double hpc[HPC_N];	/* the frame's own curve (frame_hpc; all 0: none) */
+	double dvc[3];		/* the shot's level 1 for Dolby's curve (frame_dvc; all 0: none) */
 };
 
 static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
@@ -925,9 +939,24 @@ static void frame_hpc(const struct opts *o, const struct vp_tm_frame *f, double 
 		c[4 + i] = fmin(h->anchor[i] / 255.0, 1);
 }
 
+/* A standard Dolby Vision frame's level 1 (min, max, avg), for Dolby's own
+ * curve (opts.dvc): all zero when dv_curve is off, in Static mode, or the
+ * frame carries none. */
+static void frame_dvc(const struct opts *o, const struct vp_tm_frame *f, double c[3])
+{
+	c[0] = c[1] = c[2] = 0;
+	if (o->dv_curve <= 0 || fixed_of(o) > 0 || !f->dv_max || f->dv_max > 4095 ||
+	    f->dv_min > 4095 || f->dv_avg > 4095)
+		return;
+	c[0] = f->dv_min;
+	c[1] = f->dv_max;
+	c[2] = f->dv_avg;
+}
+
 static void opts_trim(struct opts *ob, const struct step *st)
 {
 	memcpy(ob->hpc, st->hpc, sizeof(ob->hpc));
+	memcpy(ob->dvc, st->dvc, sizeof(ob->dvc));
 	ob->trim_s = st->trim[0];
 	ob->trim_o = st->trim[1];
 	ob->trim_p = st->trim[2];
@@ -1037,6 +1066,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 		e->hp_top = 0;
 	}
 	frame_trim(o, f, r->trim);
+	frame_dvc(o, f, r->dvc);
 	/* A gap in the frames (an HDMI re-sync, another stream; a pause still
 	 * delivers frames): nothing is carried over from before it. */
 	int gap = e->last_ns && f->time_ns > e->last_ns && f->time_ns - e->last_ns > GAP_NS;
@@ -1112,12 +1142,107 @@ static const struct pl_tone_map_function *film_fn(void)
 	return fn;
 }
 
+/* A curve as curve_params makes it: libplacebo's, or Dolby's own (dv). */
+struct curve {
+	struct pl_tone_map_params p;
+	int dv;			/* 1: Dolby's curve (dv_curve) in place of p */
+	double x[3], y[3], s[3];	/* ... its anchors and slopes, PQ 0-1 */
+	double top;		/* ... and the display's peak, PQ */
+};
+
+/* Dolby's offset of the mid-tone anchor (dv_curve), 12-bit PQ codes: the
+ * source's average `a` and the target's peak `c`, both above the target's
+ * minimum, and the source's peak above the target's, `e`. Interpolated in
+ * the table (dvcurve_table.h), straight on past its ends in `c`
+ * (below about 25 nits) and in `e`, and never more than `e`. */
+static double dv_mid_offset(double a, double e, double c)
+{
+	if (e <= 0)
+		return 0;
+	double fa = (a - DVC_A0) / DVC_AS, fc = (c - DVC_C0) / DVC_CS;
+	int i = (int)fmin(fmax(floor(fa), 0), DVC_NA - 2);
+	int k = (int)fmin(fmax(floor(fc), 0), DVC_NC - 2);
+	double wa = fmin(fmax(fa - i, 0), 1), wc = fc - k;
+	double v[2];
+
+	for (int n = 0; n < 2; n++) {
+		const uint16_t *E = DVC_E[k + n];
+		int j = 0;
+
+		while (j < DVC_NG - 2 && E[j + 1] < e)
+			j++;
+		double we = E[j + 1] > E[j] ? fmax((e - E[j]) / (E[j + 1] - E[j]), 0) : 1;
+		const uint16_t *r0 = DVC_D[k + n][j], *r1 = DVC_D[k + n][j + 1];
+		double d0 = r0[i] + (r0[i + 1] - r0[i]) * wa, d1 = r1[i] + (r1[i + 1] - r1[i]) * wa;
+
+		v[n] = d0 + (d1 - d0) * we;
+	}
+	return fmin(fmax((v[0] + (v[1] - v[0]) * wc) / DVC_Q, 0), e);
+}
+
+/* Dolby's own curve for a standard Dolby Vision shot (CM v2.9). Three anchors in
+ * PQ (a 12-bit code / 4096), joined by two Hermite segments, straight
+ * beyond them:
+ *   x1 = the shot's min, at most 12; x2 = its average, at least 819; x3 = its
+ *   max, at least 2081 (each from the shot's level 1);
+ *   y1 = the display's black, y3 = its peak; y2 = x2 less Dolby's mid-tone
+ *   offset (dv_mid_offset, at most x3 - y3);
+ *   slopes ((y2 - y1) / (x2 - x1))^2, 1 - (x2 - y2), ((y3 - y2) / (x3 - x2))^2.
+ * A shot no brighter than the display is shown as it is. Brightness and Dark
+ * Scene Boost scale the anchors as they scale libplacebo's peak and average:
+ * kx for the min and average, kmax for the max. */
+static void dv_curve(const struct opts *o, double kx, double kmax, struct curve *cv)
+{
+	double *x = cv->x, *y = cv->y, *s = cv->s;
+
+	x[0] = nits_to_pq(pq_to_nits(fmin(o->dvc[0], 12) / 4096) * kx);
+	x[1] = nits_to_pq(pq_to_nits(fmax(o->dvc[2], 819) / 4096) * kx);
+	x[2] = nits_to_pq(fmin(pq_to_nits(fmax(o->dvc[1], 2081) / 4096) * kmax, 10000));
+	x[1] = fmin(fmax(x[1], x[0] + 1e-4), x[2] - 1e-4);
+	y[0] = nits_to_pq(fmax(o->display_black, 0));
+	y[2] = cv->top = nits_to_pq(o->display_peak);
+	cv->dv = 1;
+	if (x[2] <= y[2]) {
+		for (int i = 0; i < 3; i++) {
+			y[i] = x[i];
+			s[i] = 1;
+		}
+		return;
+	}
+	y[1] = x[1] - dv_mid_offset((x[1] - y[0]) * 4096, (x[2] - y[2]) * 4096, (y[2] - y[0]) * 4096) / 4096;
+	s[0] = pow((y[1] - y[0]) / (x[1] - x[0]), 2);
+	s[1] = 1 - (x[1] - y[1]);
+	s[2] = pow((y[2] - y[1]) / (x[2] - x[1]), 2);
+}
+
+/* Dolby's curve (dv_curve) at `x` (PQ), PQ out, within the display's range. */
+static double dv_sample(const struct curve *cv, double x)
+{
+	const double *X = cv->x, *Y = cv->y, *S = cv->s;
+	double y;
+
+	if (x <= X[0]) {
+		y = Y[0] + S[0] * (x - X[0]);
+	} else if (x >= X[2]) {
+		y = Y[2] + S[2] * (x - X[2]);
+	} else {
+		int g = x > X[1];
+		double xa = X[g], xb = X[g + 1], ya = Y[g], yb = Y[g + 1], ma = S[g], mb = S[g + 1];
+		double h = xb - xa, t = (x - xa) / h, t2 = t * t, t3 = t2 * t;
+
+		y = ya * (2 * t3 - 3 * t2 + 1) + h * (t - 2 * t2 + t3) * ma +
+		    yb * (3 * t2 - 2 * t3) + h * (t3 - t2) * mb;
+	}
+	return fmin(fmax(y, 0), cv->top);
+}
+
 /* The curve for a source peak (nits) and average (PQ). Brightness is exposure
  * before the curve: the callers sample it at nits x 2^EV, and the peak and
  * average it is made for are scaled the same, so the curve still ends at the
- * scene's peak (brighter: the highlights are compressed more, none clip). */
+ * scene's peak (brighter: the highlights are compressed more, none clip).
+ * A standard Dolby Vision shot with dv_curve: Dolby's own curve (dv_curve). */
 static void curve_params(const struct opts *o, const struct pl_tone_map_function *fn,
-			 double src_peak, double avg_pq, struct pl_tone_map_params *out)
+			 double src_peak, double avg_pq, struct curve *out)
 {
 	/* The boost never takes the peak above the display's (dark_boost_ev): the
 	 * peak given may be the floor, above the scene's own. */
@@ -1157,7 +1282,10 @@ static void curve_params(const struct opts *o, const struct pl_tone_map_function
 			p.hdr.ootf.anchors[i] = (float)o->hpc[4 + i];
 	}
 	pl_tone_map_params_infer(&p);
-	*out = p;
+	memset(out, 0, sizeof(*out));
+	out->p = p;
+	if (o->dv_curve > 0 && o->dvc[1] > 0 && o->hpc[0] < 1)
+		dv_curve(o, expo_of(o), peak / src_peak, out);
 }
 
 /* Shadow Lift: the output for `nits` of input raised by shadow_lift stops
@@ -1177,11 +1305,11 @@ static void curve_params(const struct opts *o, const struct pl_tone_map_function
  * end and stays cut at what the gains reach), at most CURVE_ROOM_MAX. It
  * is the settings' alone, so it changes only when they do. */
 #define CURVE_ROOM_MAX 2.0
-static double curve_sample(const struct opts *o, const struct pl_tone_map_params *p, double nits);
+static double curve_sample(const struct opts *o, const struct curve *p, double nits);
 static void curve_room_set(const struct opts *o)
 {
 	const struct pl_tone_map_function *fn = pl_find_tone_map_function(o->curve);
-	struct pl_tone_map_params p;
+	struct curve p;
 	struct opts ob = *o;
 	double room = 1, from = fmax(10 * fmax(o->display_black, 0), 0.01);
 
@@ -1191,6 +1319,7 @@ static void curve_room_set(const struct opts *o)
 	ob.brightness_ev = 0; ob.boost_ev = 0; ob.dark_boost = 0; ob.shadow_lift = 0;
 	ob.trim_s = 1; ob.trim_o = 0; ob.trim_p = 1;
 	memset(ob.hpc, 0, sizeof(ob.hpc));	/* a frame's own curve is not a setting */
+	memset(ob.dvc, 0, sizeof(ob.dvc));
 	/* (a scene's own curve gets no room of its own: where it asks for more
 	 * lift in the shadows than the settings' curve, it is held to what the
 	 * gains reach) */
@@ -1270,9 +1399,11 @@ static double lifted(const struct opts *o, double nits, double y)
 
 /* The curve `p` (curve_params) at `nits` of input: exposure, the tone curve,
  * Shadow Lift. Output in nits. */
-static double curve_sample(const struct opts *o, const struct pl_tone_map_params *p, double nits)
+static double curve_sample(const struct opts *o, const struct curve *p, double nits)
 {
-	double y = lifted(o, nits, pl_tone_map_sample((float)fmin(nits * expo_of(o), 10000), p));
+	double in = fmin(nits * expo_of(o), 10000);
+	double y = lifted(o, nits, p->dv ? pq_to_nits(dv_sample(p, nits_to_pq(in))) :
+				  pl_tone_map_sample((float)in, &p->p));
 
 	if (o->trim_s != 1 || o->trim_o != 0 || o->trim_p != 1) {
 		/* The picture's trim (dv_trim): slope, offset and power on the
@@ -1292,7 +1423,7 @@ static double curve_sample(const struct opts *o, const struct pl_tone_map_params
 static double curve_out(const struct opts *o, const struct pl_tone_map_function *fn,
 			double src_peak, double avg_pq, double nits)
 {
-	struct pl_tone_map_params p;
+	struct curve p;
 	curve_params(o, fn, src_peak, avg_pq, &p);
 	double y = curve_sample(o, &p, nits);
 	return fmin(1, fmax(0, y / o->display_peak));
@@ -1313,7 +1444,7 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
 		 * (each pixel's stops lost, log2 of its output over the level, summed
 		 * over the frame) is at most light_strength % of the frame x stops.
 		 * A few bright pixels may lose a lot; a large bright area is kept. */
-		struct pl_tone_map_params p;
+		struct curve p;
 		double y[VP_TM_BINS], total = 0;
 		curve_params(o, fn, src_peak, avg_pq, &p);
 		for (int i = 0; i < VP_TM_BINS; i++) {
@@ -1351,7 +1482,7 @@ static void frame_bins(FILE *j, const struct opts *o, const struct pl_tone_map_f
 		       double src_peak, double avg_pq, const struct vp_tm_frame *f)
 {
 	const uint32_t *h = hist_of(o, f);
-	struct pl_tone_map_params p;
+	struct curve p;
 	double total = 0;
 	int first = 1;
 	if (o->light_bins <= 0 || !fn)
@@ -1374,7 +1505,7 @@ static void frame_bins(FILE *j, const struct opts *o, const struct pl_tone_map_f
 static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
 		       double src_peak, double avg_pq, uint32_t frame, struct vp_tm_curve *c)
 {
-	struct pl_tone_map_params p;
+	struct curve p;
 	curve_params(o, fn, src_peak, avg_pq, &p);
 
 	/* Brightness: the input scaled by 2^EV before the curve (curve_params). */
@@ -1900,6 +2031,10 @@ static int replay(const char *path, const struct opts *o)
 			f.master_max = (uint32_t)strtoul(m, NULL, 10);
 		if ((m = json_val(line, "dvmax")))
 			f.dv_max = (uint32_t)strtoul(m, NULL, 10);
+		if ((m = json_val(line, "dvmin")))
+			f.dv_min = (uint32_t)strtoul(m, NULL, 10);
+		if ((m = json_val(line, "dvavg")))
+			f.dv_avg = (uint32_t)strtoul(m, NULL, 10);
 		if ((m = json_val(line, "dvsm")))
 			f.dv_src_max = (uint32_t)strtoul(m, NULL, 10);
 		if ((m = json_val(line, "dvtr")) && *m == '[') {
@@ -2653,7 +2788,7 @@ static int dump_curve(const char *arg, const struct opts *o)
 		double x0 = x_nits[k] / 10000, x1 = x_nits[k + 1] / 10000;
 		double v = (oe[k] + (oe[k + 1] - oe[k]) * fmin(1, fmax(0, (ax - x0) / (x1 - x0)))) / 4095;
 		double l = disp_light(o, v);
-		struct pl_tone_map_params tp;
+		struct curve tp;
 		curve_params(&ob, fn, fmax(peak, pq_to_nits(peak_floor(o))), nits_to_pq(avg), &tp);
 		/* want: the curve itself, before the gain's whole number and ceiling */
 		printf("{\"x\":%.6g,\"gain\":%u,\"ax\":%.6f,\"v\":%.5f,\"nits\":%.5f,\"want\":%.5f}\n",
@@ -2748,7 +2883,7 @@ int main(int argc, char **argv)
 		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
 		.gain_min = VP_TM_GAIN_MIN,
 		.knee_default = 0.4, .knee_min = 0.1, .knee_max = 0.8, .slope_tuning = 1.5,
-		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1, .hp_peak = 1, .hp_curve = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
+		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1, .hp_peak = 1, .hp_curve = 1, .dv_curve = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL, *dump_lut = NULL;
 	for (int a = 1; a < argc; a++) {
@@ -3013,6 +3148,7 @@ int main(int argc, char **argv)
 				memset(&f.hp, 0, sizeof(f.hp));
 			ok = engine_frame(&eng, &oc, fn, out_scale, &f, &c, &st);
 			film_now = ok && st.hpc[0] >= 1;
+			dolby_now = ok && !film_now && st.dvc[1] > 0;
 			f.hp = raw;
 			if (!ok)
 				continue;

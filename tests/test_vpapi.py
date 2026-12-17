@@ -129,6 +129,14 @@ class StoreTest(unittest.TestCase):
         s.change(lambda d: d['profiles'][0].update(dv_curve='curve'))
         self.assertEqual(engine(self.run)['dv_curve'], '0')
 
+    def test_hdr10plus_curve_reaches_the_engine(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        self.assertEqual(engine(self.run)['hp_curve'], '2', 'HDR10+ Throughout by default')
+        s.change(lambda d: d['profiles'][0].update(hdr10plus_curve='film'))
+        self.assertEqual(engine(self.run)['hp_curve'], '1')
+        s.change(lambda d: d['profiles'][0].update(hdr10plus_curve='curve'))
+        self.assertEqual(engine(self.run)['hp_curve'], '0')
+
     def test_lldv_target_reaches_the_engine_only_for_an_lldv_input(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         s.change(lambda d: d['processor'].update(lldv_mode='shared'))

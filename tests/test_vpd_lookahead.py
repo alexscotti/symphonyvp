@@ -260,6 +260,24 @@ class LookaheadTest(unittest.TestCase):
             for k in (6, 8):
                 for i in (30 * k, 30 * k + 15, 30 * k + 29):
                     self.assertAlmostEqual(got[i]['c50'], off[i]['c50'], delta=1e-4, msg=f'{name}: shot {k} sends none')
+        # hp_curve 2 (the default): a shot of the film that sends no curve gets one of the same form
+        # (the curve ST 2094-40 makes itself), whatever curve the settings name; a shot with its own
+        # keeps its own
+        s = dict(display_peak=140, hp_peak=1)
+        form = self.replay(12, frames, hp_curve=1, curve='st2094-40', **s)
+        film = self.replay(12, frames, hp_curve=1, curve='bt2390', **s)
+        both = self.replay(12, frames, curve='bt2390', **s)
+        for k in (6, 8):
+            for i in (30 * k, 30 * k + 15, 30 * k + 29):
+                self.assertAlmostEqual(both[i]['c50'], form[i]['c50'], delta=1e-4, msg=f'shot {k}: the form')
+                self.assertGreater(abs(both[i]['c50'] - film[i]['c50']), 0.005, f'shot {k}: not the settings\' curve')
+        for k in (5, 7, 9):
+            for i in (30 * k, 30 * k + 29):
+                self.assertAlmostEqual(both[i]['c50'], film[i]['c50'], delta=1e-4, msg=f'shot {k}: its own')
+        # a film that is not HDR10+ keeps the settings' curve
+        plain = [{k: v for k, v in x.items() if k != 'hp'} for x in frames[:60]]
+        a, b = self.replay(12, plain, curve='bt2390', **s), self.replay(12, plain, curve='bt2390', hp_curve=0, **s)
+        self.assertEqual([a[i]['c50'] for i in sorted(a)], [b[i]['c50'] for i in sorted(b)])
         film = self.replay(12, frames, hp_curve=1, curve='st2094-40', display_peak=140, hp_peak=1)
         self.assertAlmostEqual(got[30 * 7 + 10]['c50'], film[30 * 7 + 10]['c50'], delta=1e-4, msg='the same curve under either setting')
 

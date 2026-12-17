@@ -65,6 +65,10 @@
  * and Bezier anchors for a display of a named peak) is mapped with it, through
  * libplacebo's ST 2094-40, adapted to this display, whatever --curve names;
  * 0, or a scene without one: the settings' curve, as for HDR10.
+ * --hp-curve 2: as 1, and an HDR10+ scene without a curve of its own is
+ * mapped with a curve of the same form (a knee and a Bezier roll-off, as
+ * libplacebo's ST 2094-40 makes one from the scene's peak and average) in
+ * place of --curve too, so the film has one family of curve throughout.
  * --dv-trim 1: such a picture's trims (its metadata's level 2) are applied:
  * slope, offset and power to the curve's output, saturation gain to the
  * picture's saturation (frame_trim); 0 (the default): not.
@@ -329,7 +333,9 @@ struct opts {
 	double dvc[3];		/* the frame's level 1 min, max, avg (12-bit PQ codes; max 0: none), set
 				 * per frame (not a setting; frame_dvc) */
 	double hp_peak;		/* an HDR10+ input: 1 its scene's own peak is the peak, 0 the measured one */
-	double hp_curve;	/* ... 1: the film's own curve for the scene when it sends one, in place of `curve` */
+	double hp_curve;	/* ... 1: the film's own curve for the scene when it sends one, in place of `curve`;
+				 * 2: and a curve of the same form for a scene that sends none */
+	double hp_plain;	/* the frame is such a scene (not a setting; set per frame, or by hand for --dump-curve) */
 	double hp_room_hand;	/* for --dump-curve: the room an HDR10+ film's other scenes hold (0: none) */
 	double hpc[HPC_N];	/* the frame's own curve, set per frame (not a setting; frame_hpc): anchors (0: none),
 				 * the display peak it is for (nits), knee x, knee y (0-1), the anchors (0-1) */
@@ -419,7 +425,8 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "dv_peak", &o->dv_peak, 0, 1 },
 		{ "dv_trim", &o->dv_trim, 0, 1 },
 		{ "hp_peak", &o->hp_peak, 0, 1 },
-		{ "hp_curve", &o->hp_curve, 0, 1 },
+		{ "hp_curve", &o->hp_curve, 0, 2 },
+		{ "hp_plain", &o->hp_plain, 0, 1 },
 		{ "hp_room", &o->hp_room_hand, 0, 2 },
 		{ "dv_curve", &o->dv_curve, 0, 1 },
 		/* a shot's level 1 by hand, for --dump-curve (the engine sets its own per frame) */
@@ -702,6 +709,7 @@ static struct {
 static int la_active;		/* the look-ahead is making the curves now */
 static int film_now;		/* the frame shown is mapped with the film's own curve (status) */
 static int dolby_now;		/* ... with Dolby's own curve (dv_curve; status) */
+static int hp_shape_now;	/* ... with a curve of the HDR10+ form made for a scene that sends none (status) */
 
 /* The records the module dropped because its reader was slow, since it loaded. */
 static uint32_t module_dropped(void)
@@ -738,12 +746,12 @@ static void write_status(const char *path, const struct opts *o, const struct vp
 		"\"smoothed_peak_nits\":%.1f,\"source_peak_nits\":%.1f,\"picture_share\":%.3f,"
 		"\"curve\":\"%s\",\"display_peak\":%.1f,\"display_black\":%.4f,"
 		"\"output_curve\":\"%s\",\"output_scale\":%.3f,\"display_gamma\":\"%s\","
-		"\"lookahead\":%g,\"lookahead_active\":%d,\"curve_source\":\"%s\",\"film_curve\":%d,\"dolby_curve\":%d,\"dark_boost_ev\":%.3f,\"gamut\":\"%s\",\"gamut_map\":\"%s\",\"lldv_target\":%g,\"lldv_trusted\":%d,"
+		"\"lookahead\":%g,\"lookahead_active\":%d,\"curve_source\":\"%s\",\"film_curve\":%d,\"hdr10plus_shape\":%d,\"dolby_curve\":%d,\"dark_boost_ev\":%.3f,\"gamut\":\"%s\",\"gamut_map\":\"%s\",\"lldv_target\":%g,\"lldv_trusted\":%d,"
 		"\"light\":{\"on\":%d,\"wanted\":%.4f,\"applied\":%.4f,\"floor\":%.4f},\"hist\":[",
 		now.tv_sec + now.tv_nsec / 1e9, f->frame, fps, lost, cuts, applied,
 		pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak), src_peak, active,
 		o->curve, o->display_peak, o->display_black, out_scale > 1 ? "scaled" : "normal",
-		out_scale, o->gamma, o->lookahead, la_active, curve_source, film_now, dolby_now, boost_ev, o->gamut, o->gamut_map, o->lldv_target,
+		out_scale, o->gamma, o->lookahead, la_active, curve_source, film_now, hp_shape_now, dolby_now, boost_ev, o->gamut, o->gamut_map, o->lldv_target,
 		o->lldv_target > 0 && !lldv.dropped, light.on, light.wanted, light.applied, light.floor);
 	for (int i = 0; i < VP_TM_BINS; i++)
 		fprintf(j, "%s%u", i ? "," : "", f->hist[i]);
@@ -785,6 +793,7 @@ struct step {
 	int cut;
 	double trim[5];		/* the frame's trim for this display: slope, offset, power, saturation, chroma weight (1 0 1 1 0: none) */
 	double hpc[HPC_N];	/* the frame's own curve (frame_hpc; all 0: none) */
+	int hp_plain;		/* an HDR10+ scene without one, mapped with a curve of that form (hp_curve 2) */
 	double dvc[3];		/* the shot's level 1 for Dolby's curve (frame_dvc; all 0: none) */
 };
 
@@ -972,6 +981,7 @@ static void frame_dvc(const struct opts *o, const struct vp_tm_frame *f, double 
 static void opts_trim(struct opts *ob, const struct step *st)
 {
 	memcpy(ob->hpc, st->hpc, sizeof(ob->hpc));
+	ob->hp_plain = st->hp_plain;
 	memcpy(ob->dvc, st->dvc, sizeof(ob->dvc));
 	ob->trim_s = st->trim[0];
 	ob->trim_o = st->trim[1];
@@ -1135,6 +1145,9 @@ static int engine_frame(struct engine *e, const struct opts *o,
 				e->hpc[i] += k * (c[i] - e->hpc[i]);
 		}
 		memcpy(r->hpc, e->hpc, sizeof(r->hpc));
+		/* ... and a scene of an HDR10+ film that has none: a curve of the
+		 * same form (hp_curve 2), for as long as the film's figures come */
+		r->hp_plain = o->hp_curve >= 2 && e->hpc[0] < 1 && e->hp_scene != 0;
 	}
 	r->src_peak = fixed_of(o) > 0 ? fixed_of(o) : pq_to_nits(e->s_peak);
 	if (fn) {			/* NULL: measure and smooth only (look-ahead) */
@@ -1321,6 +1334,11 @@ static void curve_params(const struct opts *o, const struct pl_tone_map_function
 		p.hdr.ootf.num_anchors = (uint8_t)o->hpc[0];
 		for (int i = 0; i < (int)o->hpc[0] && i < 9; i++)
 			p.hdr.ootf.anchors[i] = (float)o->hpc[4 + i];
+	} else if (o->hp_plain > 0 && film_fn()) {
+		/* An HDR10+ scene that sends no curve (hp_curve 2): the same form,
+		 * the knee and roll-off libplacebo's ST 2094-40 makes from the
+		 * scene's peak and average, whatever curve the settings name. */
+		p.function = film_fn();
 	}
 	pl_tone_map_params_infer(&p);
 	memset(out, 0, sizeof(*out));
@@ -1361,6 +1379,7 @@ static void curve_room_set(const struct opts *o)
 	ob.brightness_ev = 0; ob.boost_ev = 0; ob.dark_boost = 0; ob.shadow_lift = 0;
 	ob.trim_s = 1; ob.trim_o = 0; ob.trim_p = 1;
 	memset(ob.hpc, 0, sizeof(ob.hpc));	/* a frame's own curve is not a setting */
+	ob.hp_plain = 0;
 	memset(ob.dvc, 0, sizeof(ob.dvc));
 	/* (an HDR10+ scene's own curve has its own room: hp_room_frame) */
 	curve_params(&ob, fn, 1000, nits_to_pq(10), &p);
@@ -1392,17 +1411,18 @@ static void curve_room_set(const struct opts *o)
  * black up (at least 0.01 nits), as the settings' curve's is found
  * (curve_room_set), in steps so curves that differ a little share one
  * output curve. 1: none. */
-static double hp_need(const struct opts *o, const double c[HPC_N], double peak)
+static double hp_need(const struct opts *o, const double c[HPC_N], int plain, double peak)
 {
 	struct curve p;
 	struct opts ob = *o;
 	double room = 1, from = fmax(10 * fmax(o->display_black, 0), 0.01);
 
-	if (c[0] < 1)
+	if (c[0] < 1 && !plain)
 		return 1;
 	ob.brightness_ev = 0; ob.boost_ev = 0; ob.dark_boost = 0; ob.shadow_lift = 0;
 	ob.trim_s = 1; ob.trim_o = 0; ob.trim_p = 1;
 	memcpy(ob.hpc, c, sizeof(ob.hpc));
+	ob.hp_plain = c[0] < 1;		/* a scene without a curve: the form made for it (an average of 10 nits) */
 	memset(ob.dvc, 0, sizeof(ob.dvc));
 	curve_params(&ob, pl_find_tone_map_function(o->curve), fmax(peak, pq_to_nits(peak_floor(o))), nits_to_pq(10), &p);
 	for (int i = 1; i < VP_TM_POINTS; i++)
@@ -1422,8 +1442,11 @@ static int hp_room_frame(const struct opts *o, const struct vp_tm_frame *f)
 	static unsigned idle;
 	double c[HPC_N], need;
 
+	int plain;
+
 	frame_hpc(o, f, c);
-	need = c[0] >= 1 ? hp_need(o, c, f->hp.peak) : 0;
+	plain = o->hp_curve >= 2 && c[0] < 1 && (f->hp.flags & VP_TM_HP_VALID);
+	need = c[0] >= 1 || plain ? hp_need(o, c, plain, f->hp.peak) : 0;
 	if (need > hp_room) {
 		hp_room = need;
 		idle = 0;
@@ -1655,11 +1678,12 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
 			/* An HDR10+ film sending its own curves: a scene with one is
 			 * held to what the gains reach with the room its curves need,
 			 * a scene without to the settings' curve's, whichever the
-			 * output scale was made for. So the settings' curve has no say
+			 * output scale was made for (a scene given a curve of the film's
+			 * form, hp_curve 2, counts as one with its own). So the settings' curve has no say
 			 * in the shadows of a scene it does not map, and a scene it
 			 * does map is the picture an HDR10 film gets. */
 			y = fmin(y, x_nits[i] * VP_TM_GAIN_MAX / VP_TM_GAIN_ONE *
-				    (o->hpc[0] >= 1 ? hp_own_scale : hp_set_scale) * o->display_peak / 10000);
+				    (o->hpc[0] >= 1 || o->hp_plain > 0 ? hp_own_scale : hp_set_scale) * o->display_peak / 10000);
 		if (trim_room > 1) {
 			/* Room kept for a trim (trim_room_frame) is the trim's alone:
 			 * the curve under it is held to what the gains reach without
@@ -2912,7 +2936,7 @@ static int dump_curve(const char *arg, const struct opts *o)
 	dv_input = o->dv_curve > 0 && o->dvc[1] > 0;	/* as dv_room_frame, for a level 1 given by hand */
 	/* as hp_room_frame, for a film's curve given by hand; hp_room by hand: the
 	 * room another scene of the film left in force */
-	hp_room = fmax(o->hpc[0] >= 1 ? hp_need(o, o->hpc, peak) : 0, o->hp_room_hand);
+	hp_room = fmax(o->hpc[0] >= 1 || o->hp_plain > 0 ? hp_need(o, o->hpc, o->hp_plain > 0, peak) : 0, o->hp_room_hand);
 	{
 		double t[4] = { o->trim_s, o->trim_o, o->trim_p, 1 };
 
@@ -3033,7 +3057,7 @@ int main(int argc, char **argv)
 		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
 		.gain_min = VP_TM_GAIN_MIN,
 		.knee_default = 0.4, .knee_min = 0.1, .knee_max = 0.8, .slope_tuning = 1.5,
-		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1, .hp_peak = 1, .hp_curve = 1, .dv_curve = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
+		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .dv_peak = 1, .hp_peak = 1, .hp_curve = 2, .dv_curve = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL, *dump_lut = NULL;
 	for (int a = 1; a < argc; a++) {
@@ -3318,6 +3342,7 @@ int main(int argc, char **argv)
 				memset(&f.hp, 0, sizeof(f.hp));
 			ok = engine_frame(&eng, &oc, fn, out_scale, &f, &c, &st);
 			film_now = ok && st.hpc[0] >= 1;
+			hp_shape_now = ok && st.hp_plain;
 			dolby_now = ok && !film_now && st.dvc[1] > 0;
 			f.hp = raw;
 			if (!ok)

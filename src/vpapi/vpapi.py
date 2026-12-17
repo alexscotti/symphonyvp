@@ -90,14 +90,18 @@ PROFILE_SCHEMA = [
     {'key': 'curve', 'group': 'PICTURE', 'label': 'Curve', 'type': 'choice',
      'choices': [list(c) for c in CURVES], 'default': 'spline'},
     {'key': 'hdr10plus_curve', 'group': 'PICTURE', 'label': 'HDR10+ Curve', 'type': 'choice',
-     'choices': [['film', "Film's Own"], ['curve', 'As Curve']], 'default': 'film',
+     'choices': [['hdr10plus', 'HDR10+ Throughout'], ['film', "Film's Own"], ['curve', 'As Curve']],
+     'default': 'hdr10plus',
      'help': "Some HDR10+ films send a tone curve of their own for each scene, made for a display "
              "of a named peak. Film's Own: those scenes are mapped with it, adapted to this "
              "display's peak, in place of Curve above (Scene Adaptation and Contrast shape that "
              'one, so they do nothing there); scenes without one, and every other input, are '
-             'mapped with Curve. It takes a Look-ahead of about half a second (the film\'s '
-             'figures reach the box after the picture and are put back on their own frames); '
-             'with less, Curve is used. As Curve: Curve for everything.'},
+             'mapped with Curve. HDR10+ Throughout: the same, and an HDR10+ scene that sends no '
+             "curve gets one of the same form (a knee and a roll-off made from the scene's peak "
+             'and average: the ST 2094-40 curve), so the film keeps one kind of curve from scene '
+             'to scene; Curve is then for other inputs. Both take a Look-ahead of about half a '
+             'second (the film\'s figures reach the box after the picture and are put back on '
+             'their own frames); with less, Curve is used. As Curve: Curve for everything.'},
     {'key': 'dv_curve', 'group': 'PICTURE', 'label': 'Dolby Vision Curve', 'type': 'choice',
      'choices': [['dolby', "Dolby's Own"], ['curve', 'As Curve']], 'default': 'dolby',
      'when': {'mode': 'dynamic'},
@@ -416,6 +420,7 @@ PROCESSOR_SCHEMA = [
 KNEE = {'low': 0.2, 'medium': 0.4, 'high': 0.7}
 KNEE_RANGE = {'narrow': (0.2, 0.7), 'normal': (0.1, 0.8), 'wide': (0.05, 0.9)}
 HIGHLIGHT = {'hue': (0, 1), 'balanced': (1, 0.5), 'luminance': (1, 0)}   # vpd index_luma, peak_mix
+HP_CURVE = {'hdr10plus': 2, 'film': 1, 'curve': 0}    # the engine's hp_curve
 PEAK_LIMIT = {'off': 0, 'maxcll': 1, 'mastering': 2}
 DARK_BOOST = {'off': 0, 'low': 0.25, 'medium': 0.5, 'high': 0.75}   # share of the stops below Display Peak (at most 2)
 COMPARE_S = 30
@@ -690,7 +695,7 @@ class Store:
                  f"peak_mix={HIGHLIGHT[p['highlight_colour']][1]}",
                  f"peak_limit={PEAK_LIMIT[p['peak_limit']]}", f"la_cut={p['lookahead_cut']}",
                  f"dv_trim={1 if p.get('dv_trims') == 'on' else 0}",
-                 f"hp_curve={1 if p.get('hdr10plus_curve', 'film') == 'film' else 0}",
+                 f"hp_curve={HP_CURVE[p.get('hdr10plus_curve', 'hdr10plus')]}",
                  f"dv_curve={1 if p.get('dv_curve', 'dolby') == 'dolby' else 0}",
                  f"light_min={self.data['processor'].get('light_min', 0) / 100}",
                  f"light={1 if self.data['processor'].get('light_mode') == 'on' else 0}",

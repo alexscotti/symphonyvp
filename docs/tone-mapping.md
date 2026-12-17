@@ -12,10 +12,10 @@ Each frame goes through the same steps:
 
 1. **Capture.** The HDMI input receives the frame; the EDID the box shows the player decides which HDR form arrives.
 2. **Measure.** A 128-bin histogram of max(R,G,B) in PQ gives the frame's peak and average, with black bars left out.
-3. **Metadata.** Dolby Vision or HDR10+ figures, when present, replace the measured peak with the shot's own and mark cuts.
+3. **Metadata.** Dolby Vision or HDR10+ figures, when present, replace the measured peak with the shot's own and mark cuts. Dolby Vision's also give Dolby's own curve its shot figures and carry the colourist's trims; HDR10+ can carry the film's own curve.
 4. **Smooth and cut.** The peak and average move slowly within a scene and jump at a cut.
 5. **Look-ahead.** With frames held back, the curve prepares for highlights before they arrive and switches on the cut frame itself.
-6. **Curve.** libplacebo's tone-mapping function maps [black, scene peak] onto [display black, display peak], shaped by the Picture and Curve Shape settings.
+6. **Curve.** libplacebo's tone-mapping function maps [black, scene peak] onto [display black, display peak], shaped by the Picture and Curve Shape settings. A standard Dolby Vision shot is mapped with Dolby's own curve instead (Dolby Vision Curve), and an HDR10+ scene with the film's own curve or one of its form (HDR10+ Curve).
 7. **Apply.** The curve becomes a 149-point gain table in the SoC's HDR block, multiplying each pixel in linear light. Then gamut mapping and output encoding.
 
 Three parts share the work:
@@ -23,7 +23,7 @@ Three parts share the work:
 | Part | Where it runs | Job |
 |---|---|---|
 | `tonemap.ko` (`src/tonemap/`) | Kernel module | Holds frames for Look-ahead, measures each frame, reads Dolby Vision and HDR10+ metadata, loads each curve in the vsync that shows its frame |
-| `vpd` (`src/vpd/`) | C daemon | Turns measurements into a peak and an average, smooths them, finds scene cuts, builds the curve with libplacebo |
+| `vpd` (`src/vpd/`) | C daemon | Turns measurements into a peak and an average, smooths them, finds scene cuts, builds the curve (libplacebo's, Dolby's own or the film's own) |
 | `vpapi` (`src/vpapi/`) | Python service, port 80 | Settings, web page, on-screen menu, EDID; writes the active profile to `vpd` |
 
 If `vpd` stops, `tonemap.ko` falls back to a fixed curve within 2 seconds, so the picture continues.

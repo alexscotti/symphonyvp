@@ -61,26 +61,32 @@ The player sends the unmapped 12-bit master picture (I/P/T, packed in an 8-bit c
 - **Cuts:** a change of L1 max is a scene cut. These are the colourist's own shot boundaries.
 - **Bars:** L5 names them; they are left out of the measurement.
 - **Curve:** with **Dolby Vision Curve** on Dolby's Own (default, Dynamic mode), each shot is mapped with the curve Dolby's own mapping makes from its L1 figures for this display, instead of **Curve** (below).
-- **Trims:** with **Dolby Vision Trims** on (default), the colourist's slope, offset and power for a display of a given peak are applied to the curve's output, fully for a display at the trim's peak and less for a brighter one. Saturation gain and chroma weight are applied too. The trims were made against Dolby's own mapping, so with Dolby Vision Curve on As Curve they land on a different curve: judge them by eye there.
+- **Trims:** with **Dolby Vision Trims** on (default), the colourist's slope, offset and power for a display of a given peak are applied to the curve's output, fully for a display at the trim's peak and less for a brighter one. Saturation gain and chroma weight are applied too. The trims are meant for Dolby's own mapping, which Dolby's Own follows; with Dolby Vision Curve on As Curve they land on a different curve: judge them by eye there.
 
 ### Dolby's own curve
 
 The curve follows content mapping version 2.9, the version the box's trims follow.
 
-The curve passes through three points, the shot's L1 min, average and max (in PQ), and is smooth between them:
+The curve passes through three points, the shot's L1 min, average and max (in PQ), used as the film gives them, and is smooth between them:
 
 | Point | Source | Display |
 |---|---|---|
-| Black | The shot's min, at most PQ 0.003 | Display Black |
-| Mid | The shot's average, at least PQ 0.2 (about 2.4 nits) | The average, lowered by Dolby's mid-tone offset |
-| Top | The shot's max, at least PQ 0.508 (about 100 nits) | Display Peak |
+| Mid | The shot's average | The average, moved by the two offsets below |
+| Top | The shot's max | As far above the mid point as in the shot, at most Display Peak |
+| Black | The shot's min | As far below the mid point as in the shot, at least Display Black |
 
-The mid-tone offset grows with the shot's average and with how far its max is above Display Peak, and is never more than that distance. The box looks it up in a table and interpolates. A shot no brighter than Display Peak is shown as it is.
+Two offsets move the mid point, each looked up in a table and interpolated:
+
+- **The highlights' pull** lowers it. It grows with the shot's average and with how far the shot's max is above Display Peak, and is never more than that distance. It is nothing for a shot whose average is within about PQ 0.1 of Display Black.
+- **The lift of a dark shot** raises it, when the shot's min is below Display Black: by up to the difference, less the brighter the average, and nothing from about PQ 0.1 above Display Black.
+
+So a shot that fits between Display Black and Display Peak is shown as it is, and a shot whose darkest part is well above black keeps its contrast below the average.
 
 Limits:
 
-- **Dim displays.** The table reaches down to about 25 nits. Below that it is extended in a straight line.
-- **Content mapping version 4.0.** Its films put the average's floor at PQ 0.3 (about 10 nits), not 0.2. The box does not know a film's version, so it uses 2.9's floor for every film.
+- **Dim displays.** For a Display Peak below about 94 nits the curve is an extension of the brighter displays', down to about 25 nits, and a straight line on from there. It has no reference to be checked against.
+- **Display Black** above 0.1 nits is treated as 0.1 for the lift.
+- **Content mapping version 4.0.** A film made with it also carries the 2.9 figures and trims. The box uses those, as a 2.9 display does; the picture can differ from a 4.0 display's.
 
 Brightness and Dark Scene Boost scale the shot's figures as they scale the other curves' peak and average. Shadow Lift and the trims apply on top of it. Scene Adaptation, Contrast and the Curve Shape settings do nothing to it. Static mode uses Curve.
 

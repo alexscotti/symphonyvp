@@ -1180,36 +1180,61 @@ static double dv_mid_offset(double a, double e, double c)
 	return fmin(fmax((v[0] + (v[1] - v[0]) * wc) / DVC_Q, 0), e);
 }
 
+/* The lift of a dark shot's mid-tone anchor (dv_curve), 12-bit PQ codes, on
+ * a display whose black is above the shot's min: `a` the shot's average
+ * above the display's black, `u` the black above the shot's min (none at 0
+ * or below), `c` the display's peak above its black. Interpolated in its
+ * table (dvcurve_table.h), held at the table's ends, at most `u`. */
+static double dv_lift(double a, double u, double c)
+{
+	if (u <= 0)
+		return 0;
+	double fa = fmin(fmax((a - DVC_LA0) / DVC_LAS, 0), DVC_NLA - 1);
+	double fu = fmin(fmax(u / DVC_LUS, 0), DVC_NLU - 1);
+	double fc = fmin(fmax((c - DVC_LC0) / DVC_LCS, 0), DVC_NLC - 1);
+	int i = (int)fmin(fa, DVC_NLA - 2), j = (int)fmin(fu, DVC_NLU - 2), k = (int)fmin(fc, DVC_NLC - 2);
+	double wa = fa - i, wu = fu - j, wc = fc - k, v[2];
+
+	for (int n = 0; n < 2; n++) {
+		const uint16_t *r0 = DVC_L[k + n][j], *r1 = DVC_L[k + n][j + 1];
+		double d0 = r0[i] + (r0[i + 1] - r0[i]) * wa, d1 = r1[i] + (r1[i + 1] - r1[i]) * wa;
+
+		v[n] = d0 + (d1 - d0) * wu;
+	}
+	return fmin(fmax((v[0] + (v[1] - v[0]) * wc) / DVC_Q, 0), u);
+}
+
 /* Dolby's own curve for a standard Dolby Vision shot (CM v2.9). Three anchors in
  * PQ (a 12-bit code / 4096), joined by two Hermite segments, straight
  * beyond them:
- *   x1 = the shot's min, at most 12; x2 = its average, at least 819; x3 = its
- *   max, at least 2081 (each from the shot's level 1);
- *   y1 = the display's black, y3 = its peak; y2 = x2 less Dolby's mid-tone
- *   offset (dv_mid_offset, at most x3 - y3);
+ *   x1, x2, x3 = the shot's min, average and max (its level 1), as they are;
+ *   y2 = x2 less the mid-tone offset (dv_mid_offset: the highlights' pull, at
+ *   most what x3 is above the display's peak) plus the lift of a dark shot
+ *   (dv_lift);
+ *   y3 = y2 + (x3 - x2), at most the display's peak;
+ *   y1 = y2 - (x2 - x1), at least the display's black;
  *   slopes ((y2 - y1) / (x2 - x1))^2, 1 - (x2 - y2), ((y3 - y2) / (x3 - x2))^2.
- * A shot no brighter than the display is shown as it is. Brightness and Dark
+ * So a shot inside the display's range is shown as it is. Brightness and Dark
  * Scene Boost scale the anchors as they scale libplacebo's peak and average:
  * kx for the min and average, kmax for the max. */
 static void dv_curve(const struct opts *o, double kx, double kmax, struct curve *cv)
 {
 	double *x = cv->x, *y = cv->y, *s = cv->s;
+	double black = nits_to_pq(fmax(o->display_black, 0)), top = nits_to_pq(o->display_peak);
 
-	x[0] = nits_to_pq(pq_to_nits(fmin(o->dvc[0], 12) / 4096) * kx);
-	x[1] = nits_to_pq(pq_to_nits(fmax(o->dvc[2], 819) / 4096) * kx);
-	x[2] = nits_to_pq(fmin(pq_to_nits(fmax(o->dvc[1], 2081) / 4096) * kmax, 10000));
-	x[1] = fmin(fmax(x[1], x[0] + 1e-4), x[2] - 1e-4);
-	y[0] = nits_to_pq(fmax(o->display_black, 0));
-	y[2] = cv->top = nits_to_pq(o->display_peak);
+	x[2] = nits_to_pq(fmin(pq_to_nits(o->dvc[1] / 4096) * kmax, 10000));
+	x[1] = nits_to_pq(pq_to_nits(o->dvc[2] / 4096) * kx);
+	x[0] = nits_to_pq(pq_to_nits(o->dvc[0] / 4096) * kx);
+	/* figures out of order (not seen from a film): kept apart */
+	x[2] = fmax(x[2], 3e-4);
+	x[1] = fmin(fmax(x[1], 2e-4), x[2] - 1e-4);
+	x[0] = fmin(fmax(x[0], 0), x[1] - 1e-4);
+	cv->top = top;
 	cv->dv = 1;
-	if (x[2] <= y[2]) {
-		for (int i = 0; i < 3; i++) {
-			y[i] = x[i];
-			s[i] = 1;
-		}
-		return;
-	}
-	y[1] = x[1] - dv_mid_offset((x[1] - y[0]) * 4096, (x[2] - y[2]) * 4096, (y[2] - y[0]) * 4096) / 4096;
+	y[1] = x[1] - dv_mid_offset((x[1] - black) * 4096, (x[2] - top) * 4096, (top - black) * 4096) / 4096
+		    + dv_lift((x[1] - black) * 4096, (black - x[0]) * 4096, (top - black) * 4096) / 4096;
+	y[2] = fmin(y[1] + (x[2] - x[1]), top);
+	y[0] = fmax(y[1] - (x[1] - x[0]), black);
 	s[0] = pow((y[1] - y[0]) / (x[1] - x[0]), 2);
 	s[1] = 1 - (x[1] - y[1]);
 	s[2] = pow((y[2] - y[1]) / (x[2] - x[1]), 2);

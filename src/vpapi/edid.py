@@ -296,6 +296,12 @@ def load(edid, sysfs='/sys/class/hdmirx/hdmirx0/edid_with_port', dev='/dev/hdmir
     source, which then reads the new EDID)."""
     with open(sysfs, 'wb') as f:
         f.write(port_file(edid))
+    reannounce(dev)
+
+
+def reannounce(dev='/dev/hdmirx0'):
+    """Re-announce the input with the EDID it already holds: hot-plug low, the
+    receiver restarted, and the source handshakes again (it reads the EDID)."""
     fd = os.open(dev, os.O_RDWR)
     try:
         fcntl.ioctl(fd, HDMI_IOC_EDID_UPDATE_WITH_PORT, bytes([1]))

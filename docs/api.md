@@ -82,6 +82,7 @@ controller can browse for that service instead of using the name.
 | `GET /api/support` | a support bundle (.tar.gz): settings, status, logs, kernel messages, versions, the input signal, the input EDID, the previous boot's journal, every boot's reason (`boots.txt`) and the newest 5 restarts the box made by itself (`crash/<id>/`: the kernel's crash store, a panic's log in `dmesg-ramoops-*`, and the journal of the boot that ended) |
 | `GET /api/restart` | the box restarting by itself (a watchdog reset or a kernel panic): `restart` (the newest one not dismissed, or null: `id`, `reason` (`watchdog_reboot`, `kernel_panic`, or another the bootloader reports), `time` (Unix time of the last log line before it, or null), `why`, `message` (text to show), `panic_log` (a panic's log was kept)), `saved` (how many are kept, at most 20), `email` (where users send a support bundle) |
 | `POST /api/restart/dismiss` | `{"id"}`: the restart was dealt with; `restart` is null until the next one. Answers `GET /api/restart` |
+| `POST /api/hotplug` | a hot-plug pulse on the input: it is re-announced with the EDID it already presents, so the source handshakes again (as after an unplug). For a controller that switched sources upstream, or a source that lost the picture. Answers `{"hotplug": true}`; 500 when the input could not be re-announced |
 | `POST /api/reboot` | restart the box (202) |
 | `POST /api/factory-reset` | every profile and processor setting to its default (a new store), the picture position, the uploaded EDID and the on-screen message areas removed; the network and the remote's pairing are kept. Answers the new `/api/settings` |
 | `DELETE /api/edid/custom` | remove the uploaded EDID. Answers the new `/api/edid` |
@@ -293,8 +294,8 @@ table it measures (the light at each value over the light at full) and rounds
 up, never giving less light than wanted.
 
 When what the input presents changes, the box re-announces it (a hot-plug
-pulse), and the source reads the new EDID; otherwise it never does, not even
-when vpapi restarts.
+pulse), and the source reads the new EDID; otherwise it never does by itself,
+not even when vpapi restarts (`POST /api/hotplug` asks for one).
 
 The schema is the authority: settings appear there when the engine does them.
 

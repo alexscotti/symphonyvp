@@ -326,7 +326,9 @@ class EdidApiTest(unittest.TestCase):
         self.srv.store.change(lambda d: d['processor'].update(edid_dv='edid', edid_hdr10plus='edid'))   # exact copies
         self.loads = []
         self.srv.edid = vpapi.InputEdid(self.srv.store, d, os.path.join(d, 'builtin.bin'),
-                                        read_display=lambda: SAMSUNG, loader=self.loads.append)
+                                        read_display=lambda: SAMSUNG, loader=self.loads.append,
+                                        reannouncer=lambda: self.pulses.append(1))
+        self.pulses = []
         self.srv.store.on_change = self.srv.edid.refresh
         self.srv.edid.refresh()
         self.srv.live = vpapi.Live(os.path.join(d, 'run'), 'test')
@@ -349,6 +351,18 @@ class EdidApiTest(unittest.TestCase):
                 return r.status, json.loads(b) if b.startswith(b'{') else b
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
+
+    def test_hotplug(self):
+        loads = len(self.loads)
+        self.assertEqual(self.call('POST', '/api/hotplug', {}), (200, {'hotplug': True}))
+        self.assertEqual(self.pulses, [1])
+        self.assertEqual(len(self.loads), loads, 'the EDID is not loaded again')
+        def fail():
+            raise OSError('no receiver')
+        self.srv.edid.reannouncer = fail
+        code, e = self.call('POST', '/api/hotplug', {})
+        self.assertEqual(code, 500)
+        self.assertIn('no receiver', json.dumps(e))
 
     def test_edid_endpoints(self):
         code, v = self.call('GET', '/api/edid')

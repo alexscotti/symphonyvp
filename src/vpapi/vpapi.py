@@ -1188,10 +1188,11 @@ class InputEdid:
     the source) only when what it presents changes."""
 
     def __init__(self, store, settings_dir, builtin_path, read_display=edidlib.read_display,
-                 loader=edidlib.load, poll=2.0):
+                 loader=edidlib.load, poll=2.0, reannouncer=edidlib.reannounce):
         self.store, self.dir, self.builtin_path = store, settings_dir, builtin_path
         self.no422 = False
         self.read_display, self.loader, self.poll = read_display, loader, poll
+        self.reannouncer = reannouncer
         self.lock = threading.RLock()
         self.custom_path = os.path.join(settings_dir, 'edid_custom.bin')
         self.display_path = os.path.join(settings_dir, 'edid_display.bin')
@@ -1313,6 +1314,14 @@ class InputEdid:
                           'no_ycbcr422_for_3d': self.no422}
         self.store.follow_served(self.dv_target())     # outside our lock: the store's is taken
         return loaded
+
+    def hotplug(self):
+        """A hot-plug pulse on request (POST /api/hotplug): the input
+        re-announced with the EDID it has, so the source handshakes again.
+        Under the lock, so it never lands in the middle of an EDID load."""
+        with self.lock:
+            self.reannouncer()
+        print('vpapi: input re-announced (hot-plug on request)', flush=True)
 
     def run(self):
         while True:
@@ -2955,6 +2964,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(self.server.restarts.dismiss(self.body().get('id')))
             except (ValueError, AttributeError, json.JSONDecodeError) as e:
                 return self.fail(400, str(e))
+        if path == '/api/hotplug':
+            try:
+                self.server.edid.hotplug()
+            except OSError as e:
+                return self.fail(500, f'The input could not be re-announced: {e}')
+            return self.send_json({'hotplug': True})
         if path == '/api/reboot':
             self.send_json({'rebooting': True}, 202)
             threading.Timer(1.0, lambda: subprocess.run(['systemctl', 'reboot'])).start()
@@ -3398,7 +3413,8 @@ def main():
                 print(f'vpapi: kernel settings: {e!r}', flush=True)
     threading.Thread(target=keep_kernel, daemon=True, name='kernel').start()
     srv.edid = InputEdid(srv.store, os.path.dirname(a.settings), a.builtin_edid,
-                         **({'loader': lambda e: None, 'read_display': lambda: None} if a.no_edid else {}))
+                         **({'loader': lambda e: None, 'read_display': lambda: None,
+                            'reannouncer': lambda: None} if a.no_edid else {}))
     srv.store.on_change = lambda: (srv.edid.refresh(), srv.screen.refresh() if hasattr(srv, 'screen') else None)
     threading.Thread(target=srv.edid.run, daemon=True, name='edid').start()
     srv.live = Live(a.run_dir, version)

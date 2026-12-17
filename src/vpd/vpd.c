@@ -3185,6 +3185,8 @@ int main(int argc, char **argv)
 				trim_room = trim_need(&o, trim_last);
 				if (o.lookahead <= 0 || o.hp_curve <= 0)
 					hp_room = 0;	/* no film's own curve without them */
+				if (o.dv_curve <= 0 || fixed_of(&o) > 0)
+					dv_input = 0;	/* Dolby's own curve switched off: its room goes with it, at once */
 				out_scale = light_out_scale(&o);
 				if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
 					printf("vpd: cannot set the output curve: %s\n", strerror(errno));

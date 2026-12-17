@@ -52,13 +52,13 @@ box(LX + iw + GAP, TOPY, iw, TOPH, "LLDV", "mapped by the player")
 # Top row, right: inputs carrying dynamic metadata.
 rw = (RW - GAP) / 2
 box(RX, TOPY, rw, TOPH, "HDR10+", "scene figures, curve")
-box(RX + rw + GAP, TOPY, rw, TOPH, "Dolby Vision", "L1 peak, trims, bars")
+box(RX + rw + GAP, TOPY, rw, TOPH, "Dolby Vision", "L1 shot figures, trims, bars")
 
 # Main column.
 STEPS = [
     ("1 Measure", "128-bin max(R,G,B) histogram gives peak and average", {}),
     ("2 Smooth and cut", "Low-pass over Smoothing frames, reset at a scene cut", {}),
-    ("3 Look-ahead (optional)", "Prepares for highlights, switches on the cut frame",
+    ("3 Look-ahead (default 50 ms, can be off)", "Prepares for highlights, switches on the cut frame",
      {"dash": True}),
     ("4 Curve", "libplacebo, Dolby's own or the film's own, onto Display Peak",
      {"fill": "#e6eef8", "stroke": "#2f74d0", "sw": 2}),
@@ -92,6 +92,10 @@ for cx in rc:
 line(rc[0], bus, rc[1], bus)
 arrow(rc[0], bus, c2 + 1, bus)
 arrow(RX, ys[1] + SH / 2, LX + LW + 1, ys[1] + SH / 2)
+# ... and its curve and trims into the Curve step.
+mx, cy = RX + RW / 2, ys[3] + SH / 2
+line(mx, my + mh, mx, cy)
+arrow(mx, cy, LX + LW + 2, cy)
 
 svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"

@@ -62,6 +62,16 @@ the remote when you hold Home for 10 seconds, the remote is still paired from
 before the unlock: hold **Left, Menu and Back** together for 12 seconds, wait
 a minute, then hold **Home** for 10 seconds again, close to the Cube.
 
+The unlock blocks Fire OS updates, so the setup cannot get past its update
+step on its own: it stops at "Checking for updates" or shows "Unable to update
+your Fire TV Cube". To get past it, once "Checking for updates" is on the
+screen, hold **Back and Menu** together for 5 seconds. VoiceView (the screen
+reader) starts. Press **Back** to turn VoiceView off, and the setup goes on to
+signing in to your Amazon account. If "Unable to update your Fire TV Cube" is
+already showing, unplug the Cube's power and plug it back in (with no USB
+stick), go through the setup to "Checking for updates" again, and do this
+there.
+
 ## 3. Write the USB stick
 
 1. Download `symphonyvp-cube-<version>-usb.img.gz` and its `.sha256` file
@@ -170,6 +180,7 @@ hold Home for the full 10 seconds.
 | What you see | What to do |
 |---|---|
 | Fire OS starts instead of SymphonyVP | Either the Cube did not find the stick or the unlock did not take. Plug the stick straight into the Cube's USB port with nothing else plugged in, and unplug the Cube's power and plug it back in. If it still starts Fire OS, write the stick again. If that does not help, the unlock did not take: get through Fire OS's setup (pair the remote as in section 2, resetting it first if it is not found), turn ADB on again and run the unlock again, watching for TWRP on the TV. |
+| Fire OS's setup stops at "Checking for updates" or "Unable to update your Fire TV Cube" | The unlock blocks updates. At "Checking for updates", hold Back and Menu together for 5 seconds (VoiceView starts), then press Back: the setup goes on to sign-in. See section 2. |
 | Fire OS's "Searching for remote" screen never finds the remote | The remote is still paired from before the unlock. Hold Left, Menu and Back together for 12 seconds, wait a minute, then hold Home for 10 seconds close to the Cube. Try fresh batteries if it still is not found. |
 | The Cube's logo keeps coming back, or the screen stays black after it | Switch off, write the stick again with Etcher (validation on), and start again. |
 | The remote does nothing, by infrared or Bluetooth | It still counts itself paired with a box that no longer has it. Reset it: hold Left, Menu and Back together for 12 seconds. It then works by infrared, and you can pair it again. |

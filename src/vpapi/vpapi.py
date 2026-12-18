@@ -56,11 +56,16 @@ LOOKAHEAD_MAX_FRAMES = 24
 LOOKAHEAD_SPARE_BUFFERS = 5
 LOOKAHEAD_MS = (0, 50, 100, 150)
 # The picture leaves the box its look-ahead plus this many output frames after
-# it starts arriving (capture and display). Measured 2026-12-07 with the video
-# driver's own latency trace, first vdin stamp to toggle, every frame: 202 ms
-# at 60 Hz with 150 ms of look-ahead, 290 ms at 23.976 with 4 frames: 3 frames
-# on top of the look-ahead at either rate.
-PICTURE_BOX_FRAMES = 3
+# it starts arriving (capture and display), for a rate not being played. The
+# delay of the input playing is measured, not worked out: tonemap.ko's
+# taken_us, a frame's arrival starting (vdin's stamp) to the video layer
+# taking it, which matched the picture's arrival at a second box downstream
+# within 1 ms (2026-12-18, 6 starts at 23.976 and 60). It is 3 frames and a
+# part of one, the output's phase to the input, new at every start: 3.0 to
+# 4.0 frames measured (139-164 ms at 23.976 without look-ahead).
+PICTURE_BOX_FRAMES = 3.5
+# the measured delay is taken up when it moves this much (it wavers by 1 ms)
+PICTURE_LIVE_STEP_MS = 2
 LOOKAHEAD_RATE = 24                    # the rate assumed before any input is seen
 
 # ---- the settings model ------------------------------------------------------
@@ -601,6 +606,7 @@ class Store:
         self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
         self.sdr = False                 # the input is SDR: nothing to look ahead for (follow_eotf)
         self.sdr_seen = 0                # readings in a row that differ from self.sdr
+        self.picture_live = None         # the picture's delay measured now, ms (follow_picture)
         self.lldv_served = None          # the target in the EDID the input presents (None: not known yet)
         self.data = self._load()
         if not os.path.exists(self.path):
@@ -805,9 +811,25 @@ class Store:
     def compare_left(self):
         return max(0.0, self.compare_until - time.monotonic())
 
+    def follow_picture(self, taken_us):
+        """The picture's delay measured by the kernel (taken_us; None: no
+        frames going through). The sound follows it."""
+        ms = round(taken_us / 1000) if taken_us and 0 < taken_us < 5000000 else None
+        with self.lock:
+            if ms is None and self.picture_live is None:
+                return
+            if (ms is None or self.picture_live is None or
+                    abs(ms - self.picture_live) >= PICTURE_LIVE_STEP_MS):
+                self.picture_live = ms
+                self.write_audio()
+
     def picture_delay_ms(self, rate=None):
-        """How long after a frame starts arriving it is shown: the look-ahead
-        and the box's own frames, at this rate (none seen yet: LOOKAHEAD_RATE)."""
+        """How long after a frame starts arriving it is shown: measured for
+        the input playing (follow_picture), else the look-ahead and the box's
+        own frames at this rate (none seen yet: LOOKAHEAD_RATE)."""
+        if self.picture_live is not None and (
+                rate is None or not self.rate or abs(rate - self.rate) < 0.05):
+            return self.picture_live
         rate = rate or self.rate or LOOKAHEAD_RATE
         return round((self.lookahead_frames(rate) + PICTURE_BOX_FRAMES) * 1000 / rate)
 
@@ -1178,7 +1200,9 @@ class Live:
             out['low_latency_s'] = round(self.store.low_latency_left(), 1)
             # the sound: what vpaudio is doing (audio.json) and the delays it is given
             audio = {'setting': self.store.data['processor'].get('audio', 'on'),
-                     'picture_ms': self.store.picture_delay_ms(rate), 'delay_ms': self.store.audio_delay_ms(rate)}
+                     'picture_ms': self.store.picture_delay_ms(rate),
+                     'picture_measured': self.store.picture_live is not None,
+                     'delay_ms': self.store.audio_delay_ms(rate)}
             try:
                 with open(os.path.join(os.path.dirname(self.status_path), 'audio.json')) as f:
                     live = json.load(f)
@@ -3464,12 +3488,20 @@ def main():
         # parameters back to defaults: write the settings again whenever they
         # differ (write_kernel only writes what differs).
         n = 0
+        last_out = None
         while True:
             time.sleep(1)
             n += 1
             try:
                 sig = input_signal()
                 srv.store.follow_rate(sig.get('rate'))   # look-ahead in time
+                # the picture's delay, measured while frames go through the hold
+                m = re.search(r'\bout (\d+)', read_text(os.path.join(TONEMAP_PARAMS, 'hold_state')) or '')
+                out = m and m.group(1)
+                taken = (read_text(os.path.join(TONEMAP_PARAMS, 'taken_us')) or '').strip()
+                flowing = bool(sig.get('present') and out and out != last_out and taken.isdigit())
+                last_out = out
+                srv.store.follow_picture(int(taken) if flowing else None)
                 srv.store.follow_buffers(read_text(os.path.join(a.run_dir, 'vdin_buffers')))
                 srv.store.follow_lldv(sig.get('lldv'))
                 srv.store.follow_eotf(sig.get('eotf'), sig.get('dolby_vision'))

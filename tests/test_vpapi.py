@@ -269,29 +269,55 @@ class StoreTest(unittest.TestCase):
             with open(os.path.join(self.run, 'audio.conf')) as f:
                 d = dict(l.strip().split('=', 1) for l in f)
             return int(d['enabled']), int(d['delay_ms'])
-        self.assertEqual(audio(), (1, 167), "on by default; no input seen yet: the default 50 ms "
-                         "look-ahead (1 frame) and the box's 3 frames at 24 Hz")
+        self.assertEqual(audio(), (1, 188), "on by default; no input seen yet: the default 50 ms "
+                         "look-ahead (1 frame) and the box's 3.5 frames at 24 Hz")
         s.follow_rate(60)
-        self.assertEqual(audio(), (1, 100), '3 frames of look-ahead and 3 of the box at 60 Hz')
+        self.assertEqual(audio(), (1, 108), '3 frames of look-ahead and 3.5 of the box at 60 Hz')
         s.change(lambda d: d['processor'].update(lookahead_ms=0))
-        self.assertEqual(audio(), (1, 50), 'the 3 frames at 60 Hz')
+        self.assertEqual(audio(), (1, 58), 'the 3.5 frames at 60 Hz')
         s.change(lambda d: d['processor'].update(lookahead_ms=150))
-        self.assertEqual(audio(), (1, 200), '9 frames of look-ahead and 3 of the box at 60 Hz')
-        self.assertEqual(s.picture_delay_ms(60), 200)
+        self.assertEqual(audio(), (1, 208), '9 frames of look-ahead and 3.5 of the box at 60 Hz')
+        self.assertEqual(s.picture_delay_ms(60), 208)
         s.low_latency({'seconds': 60})
-        self.assertEqual(audio(), (1, 50), 'no look-ahead: the sound is not held for it either')
+        self.assertEqual(audio(), (1, 58), 'no look-ahead: the sound is not held for it either')
         s.low_latency({'seconds': 0})
-        self.assertEqual(audio(), (1, 200))
+        self.assertEqual(audio(), (1, 208))
         s.change(lambda d: d['processor'].update(audio_offset=20))
-        self.assertEqual(audio(), (1, 220))
+        self.assertEqual(audio(), (1, 228))
         s.change(lambda d: d['processor'].update(audio_offset=-200, lookahead_ms=0))
         self.assertEqual(audio(), (1, 0), 'never negative (vpaudio holds its least)')
         s.change(lambda d: d['processor'].update(audio='off', audio_offset=0))
-        self.assertEqual(audio(), (0, 50))
+        self.assertEqual(audio(), (0, 58))
         path = os.path.join(self.run, 'audio.conf')
         ino = os.stat(path).st_ino
         s.change(lambda d: d['processor'].update(osd_timeout=20))
         self.assertEqual(os.stat(path).st_ino, ino, 'not rewritten when nothing in it changed')
+
+    def test_audio_delay_follows_the_measured_picture(self):
+        tm = os.path.join(self.tmp.name, 'tonemap')
+        os.makedirs(tm)
+        with open(os.path.join(tm, 'lookahead'), 'w') as f:
+            f.write('0\n')
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
+        s.change(lambda d: d['processor'].update(lookahead_ms=0))
+        s.follow_rate(23.976)
+
+        def audio():
+            with open(os.path.join(self.run, 'audio.conf')) as f:
+                return int(dict(l.strip().split('=', 1) for l in f)['delay_ms'])
+        self.assertEqual(audio(), 146, 'not measured yet: 3.5 frames at 23.976')
+        s.follow_picture(159412)
+        self.assertEqual((audio(), s.picture_delay_ms(), s.picture_delay_ms(23.976)), (159, 159, 159),
+                         'the delay measured for the input playing')
+        self.assertEqual(s.picture_delay_ms(60), 58, 'another rate: worked out')
+        s.follow_picture(160300)
+        self.assertEqual(audio(), 159, 'a 1 ms waver is not followed')
+        s.follow_picture(138900)
+        self.assertEqual(audio(), 139, 'a new start, a new phase')
+        s.change(lambda d: d['processor'].update(audio_offset=-20))
+        self.assertEqual(audio(), 119, 'the offset on top')
+        s.follow_picture(None)
+        self.assertEqual(audio(), 126, 'no frames going through: worked out again')
 
     def test_no_lookahead_for_an_sdr_input_or_bypass(self):
         tm = os.path.join(self.tmp.name, 'tonemap')
@@ -307,11 +333,11 @@ class StoreTest(unittest.TestCase):
         def audio():
             with open(os.path.join(self.run, 'audio.conf')) as f:
                 return int(dict(l.strip().split('=', 1) for l in f)['delay_ms'])
-        self.assertEqual((held(), audio()), (('24', '24'), 1125), 'the input not known yet: as set')
+        self.assertEqual((held(), audio()), (('24', '24'), 1146), 'the input not known yet: as set')
         s.follow_eotf('SDR')
         self.assertEqual(held(), ('24', '24'), 'one reading is not enough')
         s.follow_eotf('SDR')
-        self.assertEqual((held(), audio()), (('0', '0'), 125), 'SDR: nothing held, the sound follows')
+        self.assertEqual((held(), audio()), (('0', '0'), 146), 'SDR: nothing held, the sound follows')
         self.assertEqual(s.lookahead_frames(24), 0, 'what the status reports')
         s.follow_eotf(None)
         self.assertEqual(held(), ('0', '0'), 'no signal: the last one kept')
@@ -320,7 +346,7 @@ class StoreTest(unittest.TestCase):
         s.follow_eotf('PQ')
         self.assertEqual(held(), ('0', '0'), 'not two in a row')
         s.follow_eotf('PQ')
-        self.assertEqual((held(), audio()), (('24', '24'), 1125), 'HDR again: as set')
+        self.assertEqual((held(), audio()), (('24', '24'), 1146), 'HDR again: as set')
         s.follow_eotf('HLG')
         s.follow_eotf('HLG')
         self.assertEqual(held(), ('24', '24'), 'HLG is tone mapped too')
@@ -334,7 +360,7 @@ class StoreTest(unittest.TestCase):
         s.follow_eotf('SDR', True)
         self.assertEqual(held(), ('24', '24'))
         s.change(lambda d: d['processor'].update(processing='bypass'))
-        self.assertEqual((held(), audio()), (('0', '0'), 125), 'Bypass: nothing held')
+        self.assertEqual((held(), audio()), (('0', '0'), 146), 'Bypass: nothing held')
         s.change(lambda d: d['processor'].update(processing='on'))
         self.assertEqual(held(), ('24', '24'))
         s.compare({'seconds': 30})

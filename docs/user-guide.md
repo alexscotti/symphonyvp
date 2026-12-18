@@ -221,9 +221,10 @@ Use the deepest Look-ahead your installation allows: the more frames the box
 sees ahead, the better the curve follows the film. The limits are the box's
 memory for the picture it is getting (below) and keeping the sound in step.
 The default, 50 ms, keeps the picture's whole delay (the look-ahead and the
-box's own 3 frames) at 167 ms or less at every frame rate, within the lip
-sync range of an AVR that reaches 200 ms; when the sound goes through the box,
-or the AVR reaches further, a longer one is better.
+box's own 3 to 4 frames) at about 210 ms or less at every frame rate, within
+the lip sync range of an AVR that reaches 250 ms; when the sound goes through
+the box, or the AVR reaches further, a longer one is better. The box measures
+the delay of what it is playing and the Dashboard shows it.
 
 In Time, the picture is delayed by about that time at every frame rate (the
 box holds the frames that make that time: 150 ms is 4 frames at 24 fps and

@@ -196,7 +196,7 @@ int main(void)
 		}
 		CHECK("dvfix_first_at_2s", at >= 2.0 && at < 2.3 && b.tries >= 1, "at %.1f, tries %d", at, b.tries);
 		/* the usual course: each re-announce drops the signal for 6 s, the next
-		 * start is damaged again: three tries, then it is said once and left */
+		 * start is damaged again: DVFIX_TRIES tries, then it is said once and left */
 		struct dvfix c = { 0 };
 		int ann = 0, gave = 0, good = 0;
 		double t = 1000;
@@ -210,7 +210,7 @@ int main(void)
 			for (int i = 0; i < 30; i++, t += 0.2)		/* 6 s without a capture */
 				dvfix_step(&c, 0, 0, 0, 0, t);
 		}
-		CHECK("dvfix_three_then_said_once", ann == 3 && gave == 1 && good == 0, "%d re-announces, said %d, good %d", ann, gave, good);
+		CHECK("dvfix_tries_then_said_once", ann == DVFIX_TRIES && gave == 1 && good == 0, "%d re-announces, said %d, good %d", ann, gave, good);
 		/* the second start comes whole: said once, counted from nothing again */
 		struct dvfix g = { 0 };
 		ann = gave = good = 0;
@@ -229,13 +229,37 @@ int main(void)
 		for (int i = 0; i < 100; i++)
 			n += dvfix_step(&e, 1, 1, i < 3 ? 0 : (i - 3) * 5, i < 3 ? i * 5 : 10, 1000 + i * 0.2) != DVFIX_NONE;
 		CHECK("dvfix_slow_start", n == 0, "%d", n);
-		/* given up, then another kind of input, then damaged again: tried again */
+		/* given up, then another kind of input, then damaged again: left alone
+		 * (a disc alternating clips without metadata with other ones) */
 		ann = 0;
 		for (int i = 0; i < 10; i++, t += 0.2)
 			dvfix_step(&c, 1, 0, 0, 0, t);
 		for (int i = 0; i < 30; i++, t += 0.2)
-			ann += dvfix_step(&c, 1, 1, 0, i * 5, t) == DVFIX_REANNOUNCE;
-		CHECK("dvfix_again_after_other_input", ann >= 1, "%d", ann);
+			ann += dvfix_step(&c, 1, 1, 0, i * 5, t) != DVFIX_NONE;
+		CHECK("dvfix_left_after_other_input", ann == 0, "%d", ann);
+		/* given up, then a whole clip, then a damaged one: still left alone */
+		ann = 0;
+		for (int i = 0; i < 30; i++, t += 0.2)
+			ann += dvfix_step(&c, 1, 1, 1 + i * 5, 0, t) != DVFIX_NONE;
+		for (int i = 0; i < 30; i++, t += 0.2)
+			dvfix_step(&c, 0, 0, 0, 0, t);		/* 6 s between clips */
+		for (int i = 0; i < 30; i++, t += 0.2)
+			ann += dvfix_step(&c, 1, 1, 0, i * 5, t) != DVFIX_NONE;
+		CHECK("dvfix_left_after_whole_clip", ann == 0, "%d", ann);
+		/* the try made, an SDR clip, then damaged again: given up, no second try */
+		struct dvfix h = { 0 };
+		ann = gave = 0;
+		t = 1000;
+		for (int i = 0; i < 30; i++, t += 0.2)
+			if (dvfix_step(&h, 1, 1, 0, i * 5, t) == DVFIX_REANNOUNCE) { ann++; break; }
+		for (int i = 0; i < 30; i++, t += 0.2)
+			dvfix_step(&h, 1, 0, 0, 0, t);
+		for (int i = 0; i < 30; i++, t += 0.2)
+			switch (dvfix_step(&h, 1, 1, 0, i * 5, t)) {
+			case DVFIX_REANNOUNCE: ann++; break;
+			case DVFIX_GAVE_UP: gave++; break;
+			}
+		CHECK("dvfix_one_try_across_other_input", ann == 1 && gave == 1, "%d re-announces, said %d", ann, gave);
 		/* given up, the source away for 20 s (off, or another one), damaged again: tried again */
 		struct dvfix f = { .tries = DVFIX_TRIES, .gave_up = 1 };
 		ann = 0;

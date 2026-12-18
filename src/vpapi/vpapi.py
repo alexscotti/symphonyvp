@@ -301,51 +301,43 @@ PROCESSOR_SCHEMA = [
              'everything the input takes (up to 4K60, HDR10, HLG). Custom: an uploaded EDID. '
              'Dolby Vision and HDR10+ below decide what each one offers of those.'},
     {'key': 'screen_mode', 'group': 'SCREEN', 'label': 'Screen', 'type': 'choice',
-     'choices': [['off', 'Off'], ['ratio', 'Screen Ratio'], ['shift', 'Image Shift'],
-                 ['anamorphic', 'Anamorphic Lens']], 'default': 'off',
+     'choices': [['off', 'Off'], ['ratio', 'Screen Ratio'], ['anamorphic', 'Anamorphic Lens']],
+     'default': 'off',
      'help': "Fits the picture to the screen, from the picture's aspect ratio: the one a "
              'controller sets (API: /api/screen), else the one the box finds from the black bars '
-             '(none: 16:9). Screen Ratio: a screen wider than 16:9 filled by zooming the projector, '
-             'a picture narrower than the screen shown as Narrower Pictures says. Image Shift: for a '
-             "screen where every picture's lower (or upper) edge sits at one height, e.g. a "
-             'constant-height screen with a top mask. Anamorphic Lens: the black bars cropped and '
-             'the picture stretched taller for an anamorphic lens.'},
+             '(none: 16:9). Off: the picture as it comes (or as a controller places it). Screen '
+             'Ratio: a screen of the ratio below, filled by zooming the projector. Anamorphic Lens: '
+             'the black bars cropped and the picture stretched taller for an anamorphic lens.'},
     {'key': 'screen_ratio', 'group': 'SCREEN', 'label': 'Screen Ratio', 'type': 'choice',
      'choices': [[r, f'{r:.2f}:1'] for r in SCREEN_RATIOS], 'default': 1.78,
      'when': {'screen_mode': 'ratio'},
-     'help': "Your screen's aspect ratio. Wider than 16:9: the projector zoomed so a picture of "
-             'this ratio, centred in the 16:9 frame, fills the screen.'},
-    {'key': 'screen_narrower', 'group': 'SCREEN', 'label': 'Narrower Pictures', 'type': 'choice',
-     'choices': [['pillarbox', 'Pillarbox'], ['stretch', 'Stretch'], ['panorama', 'Panorama'],
-                 ['zoom', 'Zoom to Fill']], 'default': 'pillarbox',
-     'when': {'screen_mode': ['ratio', 'anamorphic']},
-     'help': 'A picture narrower than the screen (16:9 on a 2.40 screen, 4:3 on 16:9). Pillarbox: '
-             'the screen\'s full height, black at the sides. Stretch: stretched evenly to the '
-             'full width. Panorama: the same, keeping the middle as it is and stretching the sides. '
-             'Zoom to Fill: enlarged to the full width, its top and bottom cut off.'},
-    {'key': 'screen_wider', 'group': 'SCREEN', 'label': 'Wider Pictures', 'type': 'choice',
-     'choices': [['centre', 'Centre'], ['bottom', 'Bottom']], 'default': 'centre',
-     'when': {'screen_mode': ['ratio', 'anamorphic']},
-     'help': 'A picture wider than the screen (2.76 on a 2.40 screen), shown across its full '
-             "width. Centre: black above and below. Bottom: its lower edge on the screen's, all "
-             'the black above, e.g. for a top mask.'},
-    {'key': 'screen_reference', 'group': 'SCREEN', 'label': 'Reference', 'type': 'choice',
-     'choices': [[r, f'{r:.2f}'] for r in (1.78, 1.85, 1.9, 2.0, 2.2, 2.35, 2.39)], 'default': 1.78,
-     'when': {'screen_mode': 'shift'},
-     'help': 'The aspect ratio whose picture edge every picture lines up with: the picture '
-             'your projector\'s lens position is set for.'},
-    {'key': 'screen_align', 'group': 'SCREEN', 'label': 'Align', 'type': 'choice',
-     'choices': [['bottom', 'Bottom edge'], ['top', 'Top edge']], 'default': 'bottom',
-     'when': {'screen_mode': 'shift'}},
+     'help': "Your screen's aspect ratio: the projector zoomed so a picture of this ratio, "
+             'centred in the 16:9 frame, fills the screen.'},
     {'key': 'screen_lens', 'group': 'SCREEN', 'label': 'Lens Factor', 'type': 'number', 'unit': 'x',
      'min': 1.1, 'max': 2.0, 'step': 0.01, 'default': 1.33, 'when': {'screen_mode': 'anamorphic'},
      'help': 'How much the anamorphic lens widens the picture (1.33 for most; 1.25 for some).'},
+    {'key': 'screen_narrower', 'group': 'SCREEN', 'label': 'Narrower Pictures', 'type': 'choice',
+     'choices': [['pillarbox', 'Pillarbox'], ['stretch', 'Stretch'], ['panorama', 'Panorama'],
+                 ['zoom', 'Zoom to Fill'], ['full', 'Full Size']], 'default': 'pillarbox',
+     'when': {'screen_mode': ['ratio', 'anamorphic']},
+     'help': 'A picture narrower than the screen (16:9 on a 2.40 screen, 4:3 on 16:9). Pillarbox: '
+             "the screen's full height, black at the sides. Stretch: stretched evenly to the "
+             'full width. Panorama: the same, keeping the middle as it is and stretching the sides. '
+             'Zoom to Fill: enlarged to the full width, its top and bottom cut off. Full Size: as '
+             'large as a film of the screen\'s ratio, reaching past the screen (onto a mask).'},
+    {'key': 'screen_shift', 'group': 'SCREEN', 'label': 'Image Shift', 'type': 'choice',
+     'choices': [['off', 'Off'], ['bottom', 'Bottom'], ['top', 'Top']], 'default': 'off',
+     'when': {'screen_mode': ['ratio', 'anamorphic']},
+     'help': "A picture not the screen's height has its lower (Bottom) or upper (Top) edge on "
+             "the screen's: a wider film with all its black above (or below), a Full Size one "
+             'reaching past the other edge. Off: centred.'},
     {'key': 'screen_trim', 'group': 'SCREEN', 'label': 'Trim', 'type': 'number', 'unit': '%',
-     'min': -5, 'max': 5, 'step': 0.1, 'default': 0, 'when': {'screen_mode': ['shift', 'anamorphic']},
+     'min': -5, 'max': 5, 'step': 0.1, 'default': 0, 'when': {'screen_mode': ['ratio', 'anamorphic']},
      'help': 'Moves the picture a little further (positive: down), as a share of the picture height.'},
     {'key': 'screen_zoom', 'group': 'SCREEN', 'label': 'Zoom', 'type': 'number', 'unit': '%',
-     'min': 85, 'max': 100, 'step': 0.5, 'default': 100, 'when': {'screen_mode': ['shift', 'anamorphic']},
-     'help': 'Shrinks the picture about its centre, e.g. to fit a wider picture on a narrower screen.'},
+     'min': 85, 'max': 100, 'step': 0.5, 'default': 100, 'when': {'screen_mode': ['ratio', 'anamorphic']},
+     'help': 'Shrinks the screen the picture is fitted to about its centre, e.g. for a screen a '
+             'little smaller than the projected picture.'},
     {'key': 'scaling', 'group': 'SCALING', 'label': 'Scaling Filter', 'type': 'choice',
      'choices': [['auto', 'Automatic'], ['lanczos', 'Lanczos (sharp)'], ['bicubic', 'Bicubic'],
                  ['mitchell', 'Mitchell'], ['soft', 'Soft (B-spline)'], ['bilinear', 'Bilinear']],
@@ -2513,67 +2505,63 @@ def bar_crop(share):
     return round((1 - share) / 2, 5)
 
 
-def screen_geometry(picture_ratio, reference, align, trim_pct, zoom_pct):
-    """(shift, zoom) that puts the picture's lower (align bottom) or upper edge,
-    after the zoom, on the reference picture's, plus the trim (a share of the
-    picture height)."""
-    z = zoom_pct / 100
-    hp = picture_height(picture_ratio) * z
-    edge = (picture_height(reference) - hp) / 2
-    shift = edge if align == 'bottom' else -edge
-    return shift + trim_pct / 100 * hp, z
-
-
-def fit_to_screen(ratio, rect, screen_ratio, narrower, zoom=1.0, trim=0.0, wider='centre'):
+def fit_to_screen(ratio, rect, screen_ratio, narrower, zoom=1.0, trim=0.0, shift='off'):
     """The placement of a picture of `ratio` (its black bars cropped) on a
     screen: `rect` (x, y, w, h; fractions of the output) whose real aspect
-    ratio is `screen_ratio`. A picture as wide or wider fills the width; a
-    narrower one is shown as `narrower` says: pillarbox (the full height),
-    stretch / panorama (the whole rect: evenly / the sides more), zoom (the
-    full width, its top and bottom cut off). A wider one is centred, or with
-    `wider` bottom has its lower edge on the rect's (the picture moved down by
-    (screen height - its height) / 2, as Image Shift and a controller's shift
-    to a base picture). Then shrunk about the rect's centre by `zoom` and
-    moved down by `trim` of its height."""
+    ratio is `screen_ratio`; the picture fitted to it shrunk by `zoom`.
+
+    A picture as wide or wider fills the width. A narrower one is shown as
+    `narrower` says: pillarbox (the full height), stretch / panorama (the
+    whole screen: evenly / the sides more), zoom (the full width, its top and
+    bottom cut off), full (the size a picture of the screen's ratio has: past
+    the screen's top and bottom; what goes past the output is cut off).
+
+    Then `shift`: off centres the picture on the screen, bottom / top puts
+    its lower / upper edge on the screen's own edge, whatever the zoom (moved
+    by half the difference of the heights: a controller's shift to a base
+    picture of the screen's ratio); and `trim` moves it down by that share
+    of its height."""
     cv, ch = bar_crop(picture_height(ratio)), bar_crop(picture_width(ratio))
     hp, wp = 1 - 2 * cv, 1 - 2 * ch
     r = wp / hp * FRAME_RATIO                  # the picture's ratio as the bars leave it
-    x, y, w, h = rect
-    stretch = 1
+    x, y, sw, sh0 = rect
+    cx, cy = x + sw / 2, y + sh0 / 2
+    sw, sh = sw * zoom, sh0 * zoom             # the screen fitted to
+    w, h, stretch = sw, sh, 1
     if r >= screen_ratio * 0.995:              # as wide or wider: the full width
-        h = h * screen_ratio / r
+        h = sh * screen_ratio / r
     elif narrower == 'pillarbox':
-        w = w * r / screen_ratio
+        w = sw * r / screen_ratio
     elif narrower == 'zoom':                   # the picture's middle of the screen's ratio
         cv += (hp - wp * FRAME_RATIO / screen_ratio) / 2
     elif narrower == 'panorama':
         stretch = 4
-    cx, cy = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
-    w, h = w * zoom, h * zoom
-    if wider == 'bottom' and r > screen_ratio * 1.005:
-        cy = rect[1] + rect[3] * (1 + zoom) / 2 - h / 2  # the zoomed screen's lower edge
-    return placement((cv, ch, cv, ch), (cx - w / 2, cy - h / 2 + trim * h, w, h), stretch=stretch)
+    elif narrower == 'full':                   # the width a screen-filling picture's height gives it
+        w = sw * wp
+        h = sh * screen_ratio / r * wp
+    if shift == 'bottom':                      # on the screen's own edge, zoomed or not
+        cy += (sh0 - h) / 2
+    elif shift == 'top':
+        cy -= (sh0 - h) / 2
+    cy += trim * h
+    return placement((cv, ch, cv, ch), (cx - w / 2, cy - h / 2, w, h), stretch=stretch)
 
 
 def screen_placement(mode, ratio, proc):
     """The placement for the Screen's mode and a picture of `ratio` (None: off)."""
-    if mode == 'shift':
-        shift, zoom = screen_geometry(ratio, proc['screen_reference'], proc['screen_align'],
-                                      proc['screen_trim'], proc['screen_zoom'])
-        return placement(window=window_for(shift, zoom))
     if mode == 'ratio':
         # The projector zoomed so a centred picture of the screen's ratio fills
         # it: the screen is that band of the 16:9 output.
         hb = picture_height(proc['screen_ratio'])
-        return fit_to_screen(ratio, (0, (1 - hb) / 2, 1, hb), FRAME_RATIO / hb, proc['screen_narrower'],
-                             wider=proc['screen_wider'])
-    if mode == 'anamorphic':
+        rect, s = (0, (1 - hb) / 2, 1, hb), FRAME_RATIO / hb
+    elif mode == 'anamorphic':
         # The lens widens the whole output by L: the screen is all of it, of
         # real ratio 16:9 L.
-        return fit_to_screen(ratio, (0, 0, 1, 1), FRAME_RATIO * proc['screen_lens'],
-                             proc['screen_narrower'], proc['screen_zoom'] / 100, proc['screen_trim'] / 100,
-                             proc['screen_wider'])
-    return None
+        rect, s = (0, 0, 1, 1), FRAME_RATIO * proc['screen_lens']
+    else:
+        return None
+    return fit_to_screen(ratio, rect, s, proc['screen_narrower'], proc['screen_zoom'] / 100,
+                         proc['screen_trim'] / 100, proc['screen_shift'])
 
 
 KNOWN_RATIOS = (1.33, 1.37, 1.66, 1.78, 1.85, 1.9, 2.0, 2.2, 2.35, 2.39, 2.4, 2.55, 2.76)
@@ -2818,9 +2806,7 @@ class Screen:
         mode = proc.get('screen_mode', 'off')
         return {'mode': mode, 'picture_ratio': round(ratio, 3), 'source': source,
                 'screen_ratio': proc.get('screen_ratio'), 'narrower': proc.get('screen_narrower'),
-                'wider': proc.get('screen_wider'),
-                'reference': proc.get('screen_reference'), 'align': proc.get('screen_align'),
-                'lens': proc.get('screen_lens'), 'placement': screen_placement(mode, ratio, proc)}
+                'shift': proc.get('screen_shift'), 'lens': proc.get('screen_lens'), 'placement': screen_placement(mode, ratio, proc)}
 
     def refresh(self):
         st = self.state()

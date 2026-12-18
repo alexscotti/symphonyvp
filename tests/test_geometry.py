@@ -110,23 +110,38 @@ class ScreenTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def mode(self, mode='shift', **kw):
+    def mode(self, mode='ratio', **kw):
         self.store.change(lambda d: d['processor'].update(screen_mode=mode, **kw))
 
     def shift(self, st):
         x, y, w, h = st['placement']['window']
         return y + h / 2 - 0.5
 
-    def test_formula(self):
-        h = lambda r: (16 / 9) / r
-        shift, zoom = vpapi.screen_geometry(2.39, 1.9, 'bottom', 0, 100)
-        self.assertAlmostEqual(shift, (h(1.9) - h(2.39)) / 2)
-        self.assertAlmostEqual(vpapi.screen_geometry(2.39, 1.78, 'top', 0, 100)[0], -(1 - h(2.39)) / 2)
-        self.assertAlmostEqual(vpapi.screen_geometry(1.78, 1.78, 'bottom', 0, 100)[0], 0)
-        shift, zoom = vpapi.screen_geometry(1.78, 1.78, 'bottom', 0, 97)
-        self.assertAlmostEqual((shift, zoom), ((1 - 0.97) / 2, 0.97), msg='zoomed: the lower edge stays put')
+    def old_shift(self, picture, reference, align, trim_pct=0, zoom_pct=100):
+        """The old Image Shift mode's shift: the picture's lower (upper) edge,
+        zoomed, on the reference picture's, plus the trim."""
+        h = lambda r: 1.0 if abs(r / (16 / 9) - 1) < 0.01 else min(1.0, (16 / 9) / r)
+        hp = h(picture) * zoom_pct / 100
+        edge = (h(reference) - hp) / 2
+        return (edge if align == 'bottom' else -edge) + trim_pct / 100 * hp
+
+    def test_shift_is_the_old_image_shift(self):
+        for picture, ref, align, trim, zoom in ((2.39, 1.9, 'bottom', 0, 100), (2.39, 1.78, 'top', 0, 100),
+                                                (1.78, 1.78, 'bottom', 0, 100), (1.78, 1.78, 'bottom', 0, 97),
+                                                (2.39, 1.9, 'bottom', 0.5, 100), (1.78, 2.39, 'bottom', 0, 100),
+                                                (2.76, 2.39, 'top', -1, 95)):
+            self.mode(screen_ratio=ref, screen_shift=align, screen_narrower='full',
+                      screen_trim=trim, screen_zoom=zoom)
+            self.screen.set_client({'picture_ratio': picture})
+            st = self.screen.state()
+            self.assertAlmostEqual(self.shift(st), self.old_shift(picture, ref, align, trim, zoom), places=4,
+                                   msg=f'{picture} on {ref} {align} trim {trim} zoom {zoom}')
+            x, y, w, h = st['placement']['window']
+            self.assertAlmostEqual(w * (16 / 9) / h, max(picture, 16 / 9) if picture > 1.8 else 16 / 9,
+                                   places=2, msg='never distorted')
 
     def test_off_leaves_the_manual_geometry(self):
+        self.mode('off', screen_shift='bottom', screen_zoom=95)         # a controller's own placement
         self.screen.set_client({'picture_ratio': 2.39})
         self.assertIsNone(self.screen.state()['placement'])
         self.assertEqual(self.geo.view()['source'], 'manual')
@@ -137,11 +152,10 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual((st['source'], self.shift(st)), ('frame', 0.0))
 
     def test_controller_ratio(self):
-        self.mode(screen_reference=1.9, screen_trim=0.5)
+        self.mode(screen_ratio=1.9, screen_shift='bottom')
         v = self.screen.set_client({'picture_ratio': 2.39})
         self.assertEqual(v['source'], 'controller')
-        hp = (16 / 9) / 2.39
-        self.assertAlmostEqual(v['geometry']['shift'], ((16 / 9) / 1.9 - hp) / 2 + 0.005 * hp, places=4)
+        self.assertAlmostEqual(v['geometry']['shift'], ((16 / 9) / 1.9 - (16 / 9) / 2.39) / 2, places=4)
         with self.assertRaises(ValueError):
             self.screen.set_client({'picture_ratio': 7})
         self.assertEqual(self.screen.set_client({'picture_ratio': None})['source'], 'frame')
@@ -215,9 +229,9 @@ class ScreenTest(unittest.TestCase):
         kept_w, kept_h = 1 - 2 * pl['crop'][1], 1 - 2 * pl['crop'][0]
         self.assertAlmostEqual(kept_w / kept_h * 16 / 9, 2.4, places=3)
 
-    def test_wider_to_the_bottom(self):
+    def test_shift_bottom_on_a_ratio_screen(self):
         y0, hb = self.band(2.4)
-        self.mode('ratio', screen_ratio=2.4, screen_wider='bottom')
+        self.mode('ratio', screen_ratio=2.4, screen_shift='bottom')
         self.screen.set_client({'picture_ratio': 2.76})
         st = self.screen.state()
         x, y, w, h = st['placement']['window']
@@ -225,16 +239,16 @@ class ScreenTest(unittest.TestCase):
         hp = (16 / 9) / 2.76                                             # the controller's own shift
         self.assertAlmostEqual(self.shift(st), (hb - hp) / 2, places=4)  # to a 2.40 base picture
         self.assertEqual(w, 1.0)
-        for r in (2.4, 2.39, 16 / 9):                                    # not wider: as before
-            self.screen.set_client({'picture_ratio': r})
+        for r in (2.4, 2.39, 16 / 9, 4 / 3):                             # the screen's height or near it,
+            self.screen.set_client({'picture_ratio': r})                 # pillarboxed: on the edge too
             x, y, w, h = self.screen.state()['placement']['window']
-            self.assertAlmostEqual(y + h / 2, 0.5, places=4)
-        self.mode('ratio', screen_wider='centre')
+            self.assertAlmostEqual(y + h, y0 + hb, places=4, msg=r)
+        self.mode('ratio', screen_shift='off')
         self.screen.set_client({'picture_ratio': 2.76})
         self.assertAlmostEqual(self.shift(self.screen.state()), 0, places=4)
-        self.mode('anamorphic', screen_lens=1.33, screen_wider='bottom', screen_zoom=97)
+        self.mode('anamorphic', screen_lens=1.33, screen_shift='bottom', screen_zoom=97)
         x, y, w, h = self.screen.state()['placement']['window']
-        self.assertAlmostEqual(y + h, 0.5 + 0.97 / 2, places=4)          # the zoomed screen's lower edge
+        self.assertAlmostEqual(y + h, 1.0, places=4)                     # the screen's own lower edge
         self.assertAlmostEqual(w, 0.97, places=4)
 
     def test_anamorphic_narrower(self):

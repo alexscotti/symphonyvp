@@ -34,7 +34,7 @@ controller can browse for that service instead of using the name.
 | `GET /api/update` | the software: `version` (running), `running_slot`, `next_slot`, `slots` (`A`/`B`: `version`, `kernel`, `layers` (it can be gone back to), `running`, `next`), `trial` (a newly installed slot not yet confirmed), `last_result` (`result`: `installed`, `ok`, `failed`, `went_back`, `layers_restored`; `version`, `message`, `time`), `progress` (`phase`: `idle`, `receiving`, `checking`, `writing`, `rebooting`, `failed`; `message`, `received`/`total` bytes) |
 | `GET /api/geometry` | the picture's placement in effect: `crop` (`top`/`left`/`bottom`/`right`: shares of the input left out), `window` (`x`, `y`, `width`, `height`: where the rest goes, as shares of the output; it may reach past the screen), `stretch` (`linear` or `non-linear`), `shift` and `zoom` (the window's centre offset and height), `source` (`manual` or `screen`), and `manual` (the manual values) |
 | `GET /api/aspect` | the picture's aspect ratio as the box finds it from the black bars, for a controller to read, and the Screen's ratio when no controller has set one with `PUT /api/screen` (kept while `cropped`, dropped while `searching` or `unavailable`). The bars are found on the input, for any input (SDR, HDR, any format), whatever the box does with the picture; for a standard (TV-led) Dolby Vision input they are the ones the tone mapping finds (or the picture names). `state`: `detected` (`ratio`: the standard film ratio the bars make, 1.33 to 2.76, taken once it has held 3 s; a reading that is no standard ratio, a black frame or a new search keeps it), `searching` (none taken yet for this input), `cropped` (standard Dolby Vision only: a crop on both sides of the picture hides how far it goes), `unavailable` (no input). The bars at the top and bottom need not be the same (a source that moves the picture down sends all the black on top); left and right bars count only when both are there. Each reading (one a second) that is within 1.2 % of a standard ratio is a vote, and the ratio is the one with 60 % of the last 10 s of votes (5 at least; a reading within 0.6 % of the ratio taken votes for it, so 2.39 and 2.40, a row apart, do not take turns): a subtitle in a bar or a dark scene reaching into the bars makes readings that match no standard ratio and are not counted, and a change of ratio (a film opening up) is taken in about 6 s. `ratio` (null unless `detected`), `measured` (the ratio the bars make now, before it is matched to a standard one), `bars` (`top`, `bottom`, `left`, `right` in frame pixels, the last reading), `frame` (`width`, `height`), `source` (`input` or `tonemap`), `since_s` (how long the ratio has been the one taken). Sent as an `aspect` event when `state` or `ratio` changes |
-| `GET /api/screen` | the Screen: `mode`, `picture_ratio` and its `source` (`controller`; `detected`: none set, the one found from the black bars, as `GET /api/aspect`; `frame`: neither, the whole 16:9 frame), `screen_ratio`, `narrower`, `wider`, `reference`, `align`, `lens`, and `geometry` (as `GET /api/geometry`) |
+| `GET /api/screen` | the Screen: `mode`, `picture_ratio` and its `source` (`controller`; `detected`: none set, the one found from the black bars, as `GET /api/aspect`; `frame`: neither, the whole 16:9 frame), `screen_ratio`, `narrower`, `shift`, `lens`, and `geometry` (as `GET /api/geometry`) |
 | `GET /api/edid/{advertised,display,custom,builtin}.json` | that EDID for the editor: `json` (edidjson's JSON, byte-exact both ways; `_derived` values are read-only), `features` (`hdr10`, `hlg`, `bt2020`, `hdr10plus`, `dolbyvision`, `threed`, and `cta`/`hdmi`: the blocks that carry them), `dv` (the Dolby Vision v2 block in people's units, or null), `bytes`, `summary` |
 | `GET /api/edid/{advertised,display,custom,builtin}.bin` | that EDID, as raw bytes (404 when there is none) |
 
@@ -176,31 +176,29 @@ a controller that sets the AVR's delay for each film from `audio.picture_ms`, or
 s): the on-screen menu closes after this long with no key.
 
 SCREEN fits the picture to the screen from its aspect ratio. `screen_mode`:
-`off` (the default), `ratio` (a screen of aspect ratio `screen_ratio`, 1.78,
-the default, 1.85, 1.9, 2.0, 2.2, 2.35, 2.37, 2.39 or 2.4, with the projector
-zoomed so a picture of that ratio centred in the 16:9 frame fills it: a
-picture as wide or wider fills its width), `shift` (for a screen where every
-picture's lower or upper edge sits at one height, a constant-height screen
-with a top mask or a projector lens set for one picture: `screen_reference`,
-the aspect ratio whose edge everything lines up with, 1.78 to 2.39, and
-`screen_align`, `bottom` or `top`), `anamorphic` (an anamorphic lens: the
-black bars cropped and the picture stretched taller by `screen_lens`, 1.1 to
-2.0, 1.33 by default, so a wide film fills the screen of ratio 16:9 times
-the lens factor). `screen_narrower`, for `ratio` and `anamorphic`: a picture
-narrower than the screen is shown `pillarbox` (the default: the screen's
-full height, black at the sides), `stretch` (stretched evenly to the whole
-screen), `panorama` (the same, keeping its middle and stretching the sides)
-or `zoom` (enlarged to the screen's width, its top and bottom cut off).
-`screen_wider`, for `ratio` and `anamorphic`: a picture wider than the
-screen is `centre`d (the default) or moved to the `bottom`, its lower edge on
-the screen's (moved down by half the difference of the two heights, as
-`shift` does with the screen's ratio as `screen_reference`).
-`screen_trim` (-5 to 5 % of the picture height, positive: down) and
-`screen_zoom` (85 to 100 %) apply to `shift` and `anamorphic`. The picture's
-aspect ratio is the one a controller set (`PUT /api/screen`), else the one
-the box finds from the black bars (`GET /api/aspect`), else the whole 16:9
-frame. A controller that changes the projector's lens (say, to
-another lens memory) sets `screen_reference` with `PATCH /api/processor`.
+`off` (the default: the box leaves the placement to `PUT /api/geometry`),
+`ratio` (a screen of aspect ratio `screen_ratio`, 1.78, the default, 1.85,
+1.9, 2.0, 2.2, 2.35, 2.37, 2.39 or 2.4, with the projector zoomed so a
+picture of that ratio centred in the 16:9 frame fills it) or `anamorphic`
+(an anamorphic lens: the black bars cropped and the picture stretched taller
+by `screen_lens`, 1.1 to 2.0, 1.33 by default; the screen is 16:9 times the
+lens factor). With either, a picture as wide as the screen or wider fills its
+width, and: `screen_narrower`, for a narrower picture: `pillarbox` (the
+default: the screen's full height, black at the sides), `stretch` (stretched
+evenly to the whole screen), `panorama` (the same, keeping its middle and
+stretching the sides), `zoom` (enlarged to the screen's width, its top and
+bottom cut off) or `full` (as large as a picture of the screen's ratio,
+reaching past the screen's top and bottom); `screen_shift`, `off` (the
+default: centred), `bottom` or `top` (a picture not the screen's height has
+its lower or upper edge on the screen's: moved by half the difference of the
+two heights, the shift a controller makes to a base picture of the screen's
+ratio); `screen_trim` (-5 to 5 % of the picture height, positive: down) and
+`screen_zoom` (85 to 100 %: the picture shrunk; `screen_shift` keeps it on
+the screen's edge). The picture's aspect ratio is the one a controller set
+(`PUT /api/screen`), else the one the box finds from the black bars (`GET
+/api/aspect`), else the whole 16:9 frame. A controller that changes the
+projector's lens (say, to another lens memory) sets `screen_ratio` with
+`PATCH /api/processor`.
 
 SCALING: `scaling`, the video scaler's filter: `auto` (the default: chosen
 for each resize), `lanczos`, `bicubic`, `mitchell`, `soft` (B-spline) or

@@ -14,9 +14,14 @@
  * BT.2020 picture into the display's gamut. It applies to everything the
  * output shows, so it is kept on only while frames are being tone mapped
  * (the hook is being called): for SDR passed through, the box's menu over
- * SDR, or Bypass, it is off. The load follows the kernel's sequence: the
- * table off, one frame's wait, the RAM written through its address and data
- * ports (per point: Cb and Cr in one word, then Y'), the table on.
+ * SDR, or Bypass, it is off. The RAM is written through its address and
+ * data ports (per point: Cb and Cr in one word, then Y'). Turned on, the
+ * first table follows the kernel's sequence (the table off, one frame's
+ * wait, the RAM written, the table on); while it is on, a new table is
+ * written between two frames with the table left on (lut3d_hot, below):
+ * the kernel's sequence there showed 3-4 frames without the table and more
+ * with parts of both (measured 2026-12-18, the picture captured on a
+ * second box).
  *
  * A table for a frame to come (VP_TM_LUT3D_SEQ: a shot's chroma weight)
  * waits here; the hook says which frame is shown (lut3d_shown, the vsync
@@ -28,6 +33,14 @@
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/io.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/rcupdate.h>
+#include <linux/hrtimer.h>
+#include <linux/atomic.h>
+#include <linux/wait.h>
+#include <linux/timekeeping.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
@@ -64,6 +77,20 @@ static int n_waiting;
 static u32 next_seq;		/* waiting[0].seq, for the hook */
 static bool have_next;
 static u32 shown_now;
+static uint lut3d_write_us;
+module_param(lut3d_write_us, uint, 0444);
+static uint lut3d_hot = 1;
+module_param(lut3d_hot, uint, 0644);
+MODULE_PARM_DESC(lut3d_hot, "1 (default): a new table is written while the table stays on, in the vsync path; 0: the kernel's way (table off a frame)");
+/* A table to write from the vsync path: vs_pending 1 while it waits, 2 once
+ * the hook has timed its write (vs_timer), 0 when written. Written between
+ * two frames (see lut3d_lead_us) no frame is shown with part old, part new
+ * table, and the table stays on. */
+static u16 *vs_table, *vs_table_mem;
+static atomic_t vs_pending = ATOMIC_INIT(0);
+static DECLARE_WAIT_QUEUE_HEAD(vs_wait);
+static unsigned long n_vsync_loads;
+module_param(n_vsync_loads, ulong, 0444);
 static unsigned long lut3d_timed;	/* tables loaded at their frame */
 module_param(lut3d_timed, ulong, 0444);
 static char lut3d_state[64] = "none";
@@ -80,23 +107,84 @@ static void hw_off(void)
 	ours_on = false;
 }
 
-/* lut_lock held; may sleep. */
+/* The video registers mapped here too (the device tree's codec_io "vcbus",
+ * as the kernel's register_map.c maps them), for the table's 9826 writes
+ * without a barrier each: aml_write_vcbus is writel (68 ns a write
+ * measured, 670 us a table, which ran 2-3 lines into the picture from the
+ * vsync path); checked against aml_read_vcbus before use. */
+static void __iomem *vcbus;
+
+static void vcbus_map(void)
+{
+	struct device_node *np = of_find_node_by_path("/codec_io");
+	struct resource res;
+	int i;
+
+	if (!np)
+		return;
+	i = of_property_match_string(np, "reg-names", "vcbus");
+	if (i >= 0 && !of_address_to_resource(np, i, &res) && res.start)
+		vcbus = ioremap(res.start, resource_size(&res));
+	of_node_put(np);
+	if (vcbus && readl(vcbus + (VPP_LUT3D_CTRL << 2)) != (u32)aml_read_vcbus(VPP_LUT3D_CTRL)) {
+		pr_warn("tonemap: video registers not where expected, tables written the slow way\n");
+		iounmap(vcbus);
+		vcbus = NULL;
+	}
+}
+
+static void ram_write(const u16 *t)
+{
+	u64 t0 = ktime_get_ns();
+	int i;
+
+	aml_write_vcbus(VPP_LUT3D_CBUS2RAM_CTRL, 1);
+	aml_write_vcbus(VPP_LUT3D_RAM_ADDR, 0);
+	if (vcbus) {
+		void __iomem *data = vcbus + (VPP_LUT3D_RAM_DATA << 2);
+
+		for (i = 0; i < VP_TM_LUT3D_POINTS; i++) {
+			writel_relaxed(((u32)(t[i * 3 + 1] & 0xfff) << 16) | (t[i * 3 + 2] & 0xfff), data);
+			writel_relaxed(t[i * 3] & 0xfff, data);
+		}
+		wmb();		/* all of it in before the RAM is handed back */
+	} else {
+		for (i = 0; i < VP_TM_LUT3D_POINTS; i++) {
+			aml_write_vcbus(VPP_LUT3D_RAM_DATA,
+					((u32)(t[i * 3 + 1] & 0xfff) << 16) | (t[i * 3 + 2] & 0xfff));
+			aml_write_vcbus(VPP_LUT3D_RAM_DATA, t[i * 3] & 0xfff);
+		}
+	}
+	aml_write_vcbus(VPP_LUT3D_CBUS2RAM_CTRL, 0);
+	lut3d_write_us = (ktime_get_ns() - t0) / 1000;
+}
+
+/* lut_lock held (may sleep). */
 static void hw_load_and_on(void)
 {
 	u32 ctl = aml_read_vcbus(VPP_LUT3D_CTRL);
-	int i;
 
 	if (!loaded) {
-		aml_write_vcbus(VPP_LUT3D_CTRL, ctl & ~1u);
-		usleep_range(16000, 17000);
-		aml_write_vcbus(VPP_LUT3D_CBUS2RAM_CTRL, 1);
-		aml_write_vcbus(VPP_LUT3D_RAM_ADDR, 0);
-		for (i = 0; i < VP_TM_LUT3D_POINTS; i++) {
-			aml_write_vcbus(VPP_LUT3D_RAM_DATA,
-					((u32)(table[i * 3 + 1] & 0xfff) << 16) | (table[i * 3 + 2] & 0xfff));
-			aml_write_vcbus(VPP_LUT3D_RAM_DATA, table[i * 3] & 0xfff);
+		bool done = false;
+
+		if (READ_ONCE(lut3d_hot) && (ctl & 1) && vs_table) {
+			/* on already: the new table from the vsync path */
+			memcpy(vs_table, table, sizeof(u16) * VP_TM_LUT3D_POINTS * 3);
+			atomic_set(&vs_pending, 1);
+			done = wait_event_timeout(vs_wait, !atomic_read(&vs_pending),
+						  msecs_to_jiffies(250)) > 0;
+			/* no vsync in time (nothing shown): written here */
+			if (!done && atomic_cmpxchg(&vs_pending, 1, 0) != 1) {
+				/* the hook took it after all: its timer writes it */
+				wait_event(vs_wait, !atomic_read(&vs_pending));
+				done = true;
+			}
 		}
-		aml_write_vcbus(VPP_LUT3D_CBUS2RAM_CTRL, 0);
+		if (!done) {
+			aml_write_vcbus(VPP_LUT3D_CTRL, ctl & ~1u);
+			usleep_range(16000, 17000);
+			ram_write(table);
+		}
 		loaded = true;
 		n_loads++;
 	}
@@ -158,9 +246,91 @@ static void load_fn(struct work_struct *w)
 }
 static DECLARE_WORK(load_work, load_fn);
 
+/* The output encoder's line now, read as video_hw_cut.c get_cur_enc_line
+ * does on T7 (ENCP: VPU_VENCP_STAT bits 28:16, offset by the VENC mux). */
+static u32 enc_line(void)
+{
+	static const u32 off[4] = { 0, 0x600, 0x800, 0 };
+
+	return (aml_read_vcbus(0x1ced + off[aml_read_vcbus(0x271a) & 3]) >> 16) & 0x1fff;
+}
+static uint lut3d_line_start, lut3d_line_end;
+module_param(lut3d_line_start, uint, 0444);
+MODULE_PARM_DESC(lut3d_line_start, "Encoder line when the last vsync-path table write began");
+module_param(lut3d_line_end, uint, 0444);
+MODULE_PARM_DESC(lut3d_line_end, "Encoder line when it ended");
+
+/* When the vsync-path table is written. The RAM is read by the VPP as it
+ * makes the picture, not by the encoder as it sends it: measured 2026-12-18
+ * on vp0 (1080p, 1125 lines, the picture on lines 42-1121) with the table
+ * swapped every few seconds and the picture captured on vp1, the VPP was
+ * still on the frame's last lines until 260 us (24p) / 310 us (60p) before
+ * the encoder's frame ends, and on the next frame's first lines 160 us
+ * (60p) / 550 us (24p) after. The write (240 us) goes in that gap: from the
+ * hook one frame earlier a timer starts it lut3d_lead_us before the frame
+ * ends. 0: in the hook itself (it runs 2-8 lines into the frame, which the
+ * VPP is on by then: lines 0-3 came out wrong at 60p every time). */
+static uint lut3d_lead_us = 170;
+module_param(lut3d_lead_us, uint, 0644);
+MODULE_PARM_DESC(lut3d_lead_us, "Vsync-path table write: microseconds before the frame's end it begins (0: at the hook)");
+#define ENCP_VIDEO_MAX_LNCNT	0x1bae
+static struct hrtimer vs_timer;
+static u64 hook_ns, frame_ns;
+static u32 vs_at;		/* the line the timer's write begins on */
+
+static void vs_write(const u16 *t)
+{
+	lut3d_line_start = enc_line();
+	ram_write(t);
+	lut3d_line_end = enc_line();
+	n_vsync_loads++;
+	atomic_set(&vs_pending, 0);
+	wake_up(&vs_wait);
+}
+
+static enum hrtimer_restart vs_timer_fn(struct hrtimer *t)
+{
+	u32 total = (aml_read_vcbus(ENCP_VIDEO_MAX_LNCNT) & 0x1fff) + 1;
+	u32 at = READ_ONCE(vs_at);
+	u64 until = ktime_get_ns() + 500000;
+	const u16 *vt = READ_ONCE(vs_table);
+	u32 l;
+
+	/* fired a little early on purpose: the last lines to `at` waited here */
+	while ((l = enc_line()) < at && l > total / 2 && ktime_get_ns() < until)
+		cpu_relax();
+	if (vt)
+		vs_write(vt);
+	return HRTIMER_NORESTART;
+}
+
 /* tonemap_main.c, the hook (the vsync path): the captured frame shown now. */
 void lut3d_shown(u32 seq)
 {
+	u64 now = ktime_get_ns();
+	const u16 *vt = READ_ONCE(vs_table);
+
+	if (hook_ns && now - hook_ns > 5000000 && now - hook_ns < 70000000)
+		frame_ns = frame_ns ? (frame_ns * 7 + (now - hook_ns)) / 8 : now - hook_ns;
+	hook_ns = now;
+	if (vt && atomic_read(&vs_pending) &&
+	    atomic_cmpxchg(&vs_pending, 1, 2) == 1) {
+		u32 lead_us = READ_ONCE(lut3d_lead_us);
+		u32 total = (aml_read_vcbus(ENCP_VIDEO_MAX_LNCNT) & 0x1fff) + 1;
+		u32 cur = enc_line();
+
+		if (lead_us && frame_ns && cur < total / 2) {
+			u64 line_ns = div_u64(frame_ns, total);
+			u32 lead = min_t(u64, div_u64((u64)lead_us * 1000, line_ns), total / 2);
+
+			WRITE_ONCE(vs_at, total - lead);
+			/* 3 lines early, the rest spun in the timer */
+			hrtimer_start(&vs_timer, ns_to_ktime((total - lead - 3 - cur) * line_ns),
+				      HRTIMER_MODE_REL_HARD);
+		} else {
+			vs_write(vt);
+		}
+	}
 	WRITE_ONCE(shown_now, seq);
 	if (seq && READ_ONCE(have_next) && (s32)(seq - READ_ONCE(next_seq)) >= 0)
 		schedule_work(&load_work);
@@ -222,6 +392,16 @@ void lut3d_tick(bool tone_mapping)
 	mutex_unlock(&lut_lock);
 }
 
+int lut3d_init(void)
+{
+	hrtimer_init(&vs_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL_HARD);
+	vs_timer.function = vs_timer_fn;
+	vcbus_map();
+	vs_table_mem = kcalloc(VP_TM_LUT3D_POINTS * 3, sizeof(u16), GFP_KERNEL);
+	WRITE_ONCE(vs_table, vs_table_mem);
+	return vs_table_mem ? 0 : -ENOMEM;
+}
+
 void lut3d_exit(void)
 {
 	WRITE_ONCE(have_next, false);
@@ -234,4 +414,12 @@ void lut3d_exit(void)
 	table = NULL;
 	want = false;
 	mutex_unlock(&lut_lock);
+	atomic_set(&vs_pending, 0);
+	WRITE_ONCE(vs_table, NULL);
+	synchronize_rcu();	/* a vsync still in lut3d_shown finishes */
+	hrtimer_cancel(&vs_timer);	/* and a write it timed */
+	kfree(vs_table_mem);
+	if (vcbus)
+		iounmap(vcbus);
+	vcbus = NULL;
 }

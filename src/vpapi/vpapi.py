@@ -247,6 +247,10 @@ PROFILE_SCHEMA = [
              'BT.709 and cut off outside; the table is approximate for the most saturated colours '
              '(17 points an axis).'},
 ]
+
+# A screen's aspect ratio (Screen Ratio): 16:9 and the wider ones screens are sold in.
+SCREEN_RATIOS = (1.78, 1.85, 1.9, 2.0, 2.2, 2.35, 2.37, 2.39, 2.4)
+
 PROCESSOR_SCHEMA = [
     {'key': 'processing', 'group': 'PROCESSING', 'label': 'Processing', 'type': 'choice',
      'choices': [['on', 'On'], ['bypass', 'Bypass']], 'default': 'on',
@@ -297,14 +301,28 @@ PROCESSOR_SCHEMA = [
              'everything the input takes (up to 4K60, HDR10, HLG). Custom: an uploaded EDID. '
              'Dolby Vision and HDR10+ below decide what each one offers of those.'},
     {'key': 'screen_mode', 'group': 'SCREEN', 'label': 'Screen', 'type': 'choice',
-     'choices': [['off', 'Off'], ['shift', 'Image Shift'], ['anamorphic', 'Anamorphic Lens'],
-                 ['stretch', 'Stretch'], ['panorama', 'Panorama']], 'default': 'off',
-     'help': "Fits the picture to the screen, from the picture's aspect ratio, which a "
-             'controller sets (API: /api/screen; none set: 16:9). Image Shift: for a screen where '
-             "every picture's lower (or upper) edge sits at one height, e.g. a constant-height "
-             'screen with a top mask. Anamorphic Lens: the black bars cropped and the picture '
-             'stretched taller for an anamorphic lens. Stretch / Panorama: a picture narrower '
-             'than 16:9 (4:3) stretched to the full width, evenly / keeping its middle.'},
+     'choices': [['off', 'Off'], ['ratio', 'Screen Ratio'], ['shift', 'Image Shift'],
+                 ['anamorphic', 'Anamorphic Lens']], 'default': 'off',
+     'help': "Fits the picture to the screen, from the picture's aspect ratio: the one a "
+             'controller sets (API: /api/screen), else the one the box finds from the black bars '
+             '(none: 16:9). Screen Ratio: a screen wider than 16:9 filled by zooming the projector, '
+             'a picture narrower than the screen shown as Narrower Pictures says. Image Shift: for a '
+             "screen where every picture's lower (or upper) edge sits at one height, e.g. a "
+             'constant-height screen with a top mask. Anamorphic Lens: the black bars cropped and '
+             'the picture stretched taller for an anamorphic lens.'},
+    {'key': 'screen_ratio', 'group': 'SCREEN', 'label': 'Screen Ratio', 'type': 'choice',
+     'choices': [[r, f'{r:.2f}:1'] for r in SCREEN_RATIOS], 'default': 1.78,
+     'when': {'screen_mode': 'ratio'},
+     'help': "Your screen's aspect ratio. Wider than 16:9: the projector zoomed so a picture of "
+             'this ratio, centred in the 16:9 frame, fills the screen.'},
+    {'key': 'screen_narrower', 'group': 'SCREEN', 'label': 'Narrower Pictures', 'type': 'choice',
+     'choices': [['pillarbox', 'Pillarbox'], ['stretch', 'Stretch'], ['panorama', 'Panorama'],
+                 ['zoom', 'Zoom to Fill']], 'default': 'pillarbox',
+     'when': {'screen_mode': ['ratio', 'anamorphic']},
+     'help': 'A picture narrower than the screen (16:9 on a 2.40 screen, 4:3 on 16:9). Pillarbox: '
+             'the screen\'s full height, black at the sides. Stretch: stretched evenly to the '
+             'full width. Panorama: the same, keeping the middle as it is and stretching the sides. '
+             'Zoom to Fill: enlarged to the full width, its top and bottom cut off.'},
     {'key': 'screen_reference', 'group': 'SCREEN', 'label': 'Reference', 'type': 'choice',
      'choices': [[r, f'{r:.2f}'] for r in (1.78, 1.85, 1.9, 2.0, 2.2, 2.35, 2.39)], 'default': 1.78,
      'when': {'screen_mode': 'shift'},
@@ -2500,27 +2518,48 @@ def screen_geometry(picture_ratio, reference, align, trim_pct, zoom_pct):
     return shift + trim_pct / 100 * hp, z
 
 
+def fit_to_screen(ratio, rect, screen_ratio, narrower, zoom=1.0, trim=0.0):
+    """The placement of a picture of `ratio` (its black bars cropped) on a
+    screen: `rect` (x, y, w, h; fractions of the output) whose real aspect
+    ratio is `screen_ratio`. A picture as wide or wider fills the width; a
+    narrower one is shown as `narrower` says: pillarbox (the full height),
+    stretch / panorama (the whole rect: evenly / the sides more), zoom (the
+    full width, its top and bottom cut off). Then shrunk about the rect's
+    centre by `zoom` and moved down by `trim` of its height."""
+    cv, ch = bar_crop(picture_height(ratio)), bar_crop(picture_width(ratio))
+    hp, wp = 1 - 2 * cv, 1 - 2 * ch
+    r = wp / hp * FRAME_RATIO                  # the picture's ratio as the bars leave it
+    x, y, w, h = rect
+    stretch = 1
+    if r >= screen_ratio * 0.995:              # as wide or wider: the full width
+        h = h * screen_ratio / r
+    elif narrower == 'pillarbox':
+        w = w * r / screen_ratio
+    elif narrower == 'zoom':                   # the picture's middle of the screen's ratio
+        cv += (hp - wp * FRAME_RATIO / screen_ratio) / 2
+    elif narrower == 'panorama':
+        stretch = 4
+    cx, cy = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
+    w, h = w * zoom, h * zoom
+    return placement((cv, ch, cv, ch), (cx - w / 2, cy - h / 2 + trim * h, w, h), stretch=stretch)
+
+
 def screen_placement(mode, ratio, proc):
     """The placement for the Screen's mode and a picture of `ratio` (None: off)."""
     if mode == 'shift':
         shift, zoom = screen_geometry(ratio, proc['screen_reference'], proc['screen_align'],
                                       proc['screen_trim'], proc['screen_zoom'])
         return placement(window=window_for(shift, zoom))
+    if mode == 'ratio':
+        # The projector zoomed so a centred picture of the screen's ratio fills
+        # it: the screen is that band of the 16:9 output.
+        hb = picture_height(proc['screen_ratio'])
+        return fit_to_screen(ratio, (0, (1 - hb) / 2, 1, hb), FRAME_RATIO / hb, proc['screen_narrower'])
     if mode == 'anamorphic':
-        # The lens widens the output by L: the input less its bars (height hc
-        # of the frame, real ratio 16:9 / hc) goes in a window whose width over
-        # height, in output fractions, is 1 / (L hc), as large as fits.
-        c = bar_crop(picture_height(ratio))
-        hc = 1 - 2 * c
-        k = 1 / (proc['screen_lens'] * hc)
-        w, h = (1.0, 1 / k) if k >= 1 else (k, 1.0)
-        z = proc['screen_zoom'] / 100
-        w, h = w * z, h * z
-        y = (1 - h) / 2 + proc['screen_trim'] / 100 * h
-        return placement((c, 0, c, 0), ((1 - w) / 2, y, w, h))
-    if mode in ('stretch', 'panorama'):
-        c = bar_crop(picture_width(ratio))
-        return placement((0, c, 0, c), stretch=4 if mode == 'panorama' else 1)
+        # The lens widens the whole output by L: the screen is all of it, of
+        # real ratio 16:9 L.
+        return fit_to_screen(ratio, (0, 0, 1, 1), FRAME_RATIO * proc['screen_lens'],
+                             proc['screen_narrower'], proc['screen_zoom'] / 100, proc['screen_trim'] / 100)
     return None
 
 
@@ -2546,9 +2585,9 @@ def _ints(text, n):
 
 
 class Aspect:
-    """The picture's aspect ratio, found from its black bars: reported only
-    (GET /api/aspect, the `aspect` event). Nothing on the box acts on it; the
-    Screen works from the ratio a controller sets.
+    """The picture's aspect ratio, found from its black bars: reported (GET
+    /api/aspect, the `aspect` event), and the Screen's ratio when no
+    controller has set one.
 
     The bars: tonemap.ko's input bar search (in_bars: the capture side's luma
     histogram, for every input, SDR or HDR, before any crop), except for a
@@ -2736,23 +2775,36 @@ class Aspect:
 
 
 class Screen:
-    """The Screen: while its mode is on, the placement that fits a picture of
-    the aspect ratio a controller set (PUT /api/screen {"picture_ratio": r};
-    null, or none set: the whole 16:9 frame) to the screen."""
+    """The Screen: while its mode is on, the placement that fits the picture
+    to the screen, for the picture's aspect ratio: the one a controller set
+    (PUT /api/screen {"picture_ratio": r}), else the one the box found from
+    the black bars (Aspect, followed with follow_aspect), else the whole 16:9
+    frame.
+
+    A detected ratio is kept while the bars cannot be seen for the Screen's
+    own crop (Aspect's `cropped`: a standard Dolby Vision input, whose bars
+    are measured on the shown picture) and dropped when the search starts
+    again (another input or mode) or the input goes."""
 
     def __init__(self, store, geometry):
         self.store, self.geometry = store, geometry
         self.client_ratio = None
+        self.detected_ratio = None
         self.lock = threading.Lock()
 
     def state(self):
         proc = self.store.data['processor']
         with self.lock:
-            ratio = self.client_ratio
-        source = 'controller' if ratio is not None else 'frame'
-        ratio = ratio if ratio is not None else FRAME_RATIO
+            client, detected = self.client_ratio, self.detected_ratio
+        if client is not None:
+            ratio, source = client, 'controller'
+        elif detected is not None:
+            ratio, source = detected, 'detected'
+        else:
+            ratio, source = FRAME_RATIO, 'frame'
         mode = proc.get('screen_mode', 'off')
         return {'mode': mode, 'picture_ratio': round(ratio, 3), 'source': source,
+                'screen_ratio': proc.get('screen_ratio'), 'narrower': proc.get('screen_narrower'),
                 'reference': proc.get('screen_reference'), 'align': proc.get('screen_align'),
                 'lens': proc.get('screen_lens'), 'placement': screen_placement(mode, ratio, proc)}
 
@@ -2760,6 +2812,21 @@ class Screen:
         st = self.state()
         self.geometry.set_auto(st['placement'])
         return st
+
+    def follow_aspect(self, aspect):
+        """The ratio found from the bars (GET /api/aspect's view)."""
+        state = (aspect or {}).get('state')
+        if state == 'detected':
+            ratio = aspect.get('ratio')
+        elif state == 'cropped':
+            return
+        else:
+            ratio = None
+        with self.lock:
+            if ratio == self.detected_ratio:
+                return
+            self.detected_ratio = ratio
+        self.refresh()
 
     def set_client(self, body):
         if not isinstance(body, dict) or 'picture_ratio' not in body:
@@ -3418,6 +3485,7 @@ def main():
                                             srv.store.active().get('output_mode', 'sdr2020'),
                                             sig)
                 aspect = srv.aspect.update()
+                srv.screen.follow_aspect(aspect)
                 if getattr(srv, 'menus', None):
                     srv.menus.follow_aspect(aspect)
                 if n % 5 == 0:

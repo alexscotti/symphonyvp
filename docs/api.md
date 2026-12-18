@@ -33,8 +33,8 @@ controller can browse for that service instead of using the name.
 | `GET /api/edid` | the input EDID: `mode` (the `edid_mode` setting), `source` (`follow`, `builtin` or `custom`: what is in use, which differs from `mode` when it falls back), `note` (why, if it does), `display_connected`, `no_ycbcr422_for_3d` (true while a frame packed 3D input that arrived as 4:2:2 has YCbCr 4:2:2 withdrawn from the input EDID, so the source sends 4:4:4), and a summary of each EDID: `advertised` (what the input presents now), `display` (the display's, the last one seen), `custom` (the uploaded one), `builtin`. A summary: `valid`, `manufacturer`, `name`, `blocks`, `modes` (`[{mode: "3840x2160p", rates: [24, 25, ...]}]`), `hdr` (`SDR`, `HDR10`, `HLG`, `Dolby Vision`, `HDR10+`), `bt2020`, `ycbcr`, `max_tmds_mhz`, `frl` |
 | `GET /api/update` | the software: `version` (running), `running_slot`, `next_slot`, `slots` (`A`/`B`: `version`, `kernel`, `layers` (it can be gone back to), `running`, `next`), `trial` (a newly installed slot not yet confirmed), `last_result` (`result`: `installed`, `ok`, `failed`, `went_back`, `layers_restored`; `version`, `message`, `time`), `progress` (`phase`: `idle`, `receiving`, `checking`, `writing`, `rebooting`, `failed`; `message`, `received`/`total` bytes) |
 | `GET /api/geometry` | the picture's placement in effect: `crop` (`top`/`left`/`bottom`/`right`: shares of the input left out), `window` (`x`, `y`, `width`, `height`: where the rest goes, as shares of the output; it may reach past the screen), `stretch` (`linear` or `non-linear`), `shift` and `zoom` (the window's centre offset and height), `source` (`manual` or `screen`), and `manual` (the manual values) |
-| `GET /api/aspect` | the picture's aspect ratio as the box finds it from the black bars, for a controller to read; the box itself does nothing with it (the Screen uses the ratio set with `PUT /api/screen`). The bars are found on the input, for any input (SDR, HDR, any format), whatever the box does with the picture; for a standard (TV-led) Dolby Vision input they are the ones the tone mapping finds (or the picture names). `state`: `detected` (`ratio`: the standard film ratio the bars make, 1.33 to 2.76, taken once it has held 3 s; a reading that is no standard ratio, a black frame or a new search keeps it), `searching` (none taken yet for this input), `cropped` (standard Dolby Vision only: a crop on both sides of the picture hides how far it goes), `unavailable` (no input). The bars at the top and bottom need not be the same (a source that moves the picture down sends all the black on top); left and right bars count only when both are there. Each reading (one a second) that is within 1.2 % of a standard ratio is a vote, and the ratio is the one with 60 % of the last 10 s of votes (5 at least; a reading within 0.6 % of the ratio taken votes for it, so 2.39 and 2.40, a row apart, do not take turns): a subtitle in a bar or a dark scene reaching into the bars makes readings that match no standard ratio and are not counted, and a change of ratio (a film opening up) is taken in about 6 s. `ratio` (null unless `detected`), `measured` (the ratio the bars make now, before it is matched to a standard one), `bars` (`top`, `bottom`, `left`, `right` in frame pixels, the last reading), `frame` (`width`, `height`), `source` (`input` or `tonemap`), `since_s` (how long the ratio has been the one taken). Sent as an `aspect` event when `state` or `ratio` changes |
-| `GET /api/screen` | the Screen: `mode`, `picture_ratio` and its `source` (`controller`, or `frame`: none set, the whole 16:9 frame), `reference`, `align`, `lens`, and `geometry` (as `GET /api/geometry`) |
+| `GET /api/aspect` | the picture's aspect ratio as the box finds it from the black bars, for a controller to read, and the Screen's ratio when no controller has set one with `PUT /api/screen` (kept while `cropped`, dropped while `searching` or `unavailable`). The bars are found on the input, for any input (SDR, HDR, any format), whatever the box does with the picture; for a standard (TV-led) Dolby Vision input they are the ones the tone mapping finds (or the picture names). `state`: `detected` (`ratio`: the standard film ratio the bars make, 1.33 to 2.76, taken once it has held 3 s; a reading that is no standard ratio, a black frame or a new search keeps it), `searching` (none taken yet for this input), `cropped` (standard Dolby Vision only: a crop on both sides of the picture hides how far it goes), `unavailable` (no input). The bars at the top and bottom need not be the same (a source that moves the picture down sends all the black on top); left and right bars count only when both are there. Each reading (one a second) that is within 1.2 % of a standard ratio is a vote, and the ratio is the one with 60 % of the last 10 s of votes (5 at least; a reading within 0.6 % of the ratio taken votes for it, so 2.39 and 2.40, a row apart, do not take turns): a subtitle in a bar or a dark scene reaching into the bars makes readings that match no standard ratio and are not counted, and a change of ratio (a film opening up) is taken in about 6 s. `ratio` (null unless `detected`), `measured` (the ratio the bars make now, before it is matched to a standard one), `bars` (`top`, `bottom`, `left`, `right` in frame pixels, the last reading), `frame` (`width`, `height`), `source` (`input` or `tonemap`), `since_s` (how long the ratio has been the one taken). Sent as an `aspect` event when `state` or `ratio` changes |
+| `GET /api/screen` | the Screen: `mode`, `picture_ratio` and its `source` (`controller`; `detected`: none set, the one found from the black bars, as `GET /api/aspect`; `frame`: neither, the whole 16:9 frame), `screen_ratio`, `narrower`, `reference`, `align`, `lens`, and `geometry` (as `GET /api/geometry`) |
 | `GET /api/edid/{advertised,display,custom,builtin}.json` | that EDID for the editor: `json` (edidjson's JSON, byte-exact both ways; `_derived` values are read-only), `features` (`hdr10`, `hlg`, `bt2020`, `hdr10plus`, `dolbyvision`, `threed`, and `cta`/`hdmi`: the blocks that carry them), `dv` (the Dolby Vision v2 block in people's units, or null), `bytes`, `summary` |
 | `GET /api/edid/{advertised,display,custom,builtin}.bin` | that EDID, as raw bytes (404 when there is none) |
 
@@ -176,19 +176,26 @@ a controller that sets the AVR's delay for each film from `audio.picture_ms`, or
 s): the on-screen menu closes after this long with no key.
 
 SCREEN fits the picture to the screen from its aspect ratio. `screen_mode`:
-`off` (the default), `shift` (for a screen where every picture's lower or
-upper edge sits at one height, a constant-height screen with a top mask or a
-projector lens set for one picture: `screen_reference`, the aspect ratio
-whose edge everything lines up with, 1.78 to 2.39, and `screen_align`,
-`bottom` or `top`), `anamorphic` (an anamorphic lens: the black bars cropped
-and the picture stretched taller by `screen_lens`, 1.1 to 2.0, 1.33 by
-default; a 16:9 picture is shown narrower, so it fills the height of the
-wider screen), `stretch` and `panorama` (a picture narrower than 16:9, e.g.
-4:3, stretched to the full width: evenly, or keeping its middle and
-stretching the sides). `screen_trim` (-5 to 5 % of the picture height,
-positive: down) and `screen_zoom` (85 to 100 %) apply to `shift` and
-`anamorphic`. The picture's aspect ratio comes from a controller (`PUT
-/api/screen`); none set, it is the whole 16:9 frame. A controller that changes the projector's lens (say, to
+`off` (the default), `ratio` (a screen of aspect ratio `screen_ratio`, 1.78,
+the default, 1.85, 1.9, 2.0, 2.2, 2.35, 2.37, 2.39 or 2.4, with the projector
+zoomed so a picture of that ratio centred in the 16:9 frame fills it: a
+picture as wide or wider fills its width), `shift` (for a screen where every
+picture's lower or upper edge sits at one height, a constant-height screen
+with a top mask or a projector lens set for one picture: `screen_reference`,
+the aspect ratio whose edge everything lines up with, 1.78 to 2.39, and
+`screen_align`, `bottom` or `top`), `anamorphic` (an anamorphic lens: the
+black bars cropped and the picture stretched taller by `screen_lens`, 1.1 to
+2.0, 1.33 by default, so a wide film fills the screen of ratio 16:9 times
+the lens factor). `screen_narrower`, for `ratio` and `anamorphic`: a picture
+narrower than the screen is shown `pillarbox` (the default: the screen's
+full height, black at the sides), `stretch` (stretched evenly to the whole
+screen), `panorama` (the same, keeping its middle and stretching the sides)
+or `zoom` (enlarged to the screen's width, its top and bottom cut off).
+`screen_trim` (-5 to 5 % of the picture height, positive: down) and
+`screen_zoom` (85 to 100 %) apply to `shift` and `anamorphic`. The picture's
+aspect ratio is the one a controller set (`PUT /api/screen`), else the one
+the box finds from the black bars (`GET /api/aspect`), else the whole 16:9
+frame. A controller that changes the projector's lens (say, to
 another lens memory) sets `screen_reference` with `PATCH /api/processor`.
 
 SCALING: `scaling`, the video scaler's filter: `auto` (the default: chosen
@@ -492,7 +499,7 @@ Every event has `type`, `seq` and `time` (the box's clock, seconds):
 | `key` | `key` (`up`, `down`, `left`, `right`, `ok`, `back`, `menu`, `playpause`), `source` (`ir`, `bluetooth`): a key of the Cube's remote while the menu is closed. Menu and Play/Pause still do what they do on the box |
 | `delay` | `picture_ms`, `lookahead_ms`, `lookahead_frames`, `rate`, `audio` (the Audio setting: `on`, the box carries the sound and holds it back itself; `off`, it does not), `audio_offset` (the Audio Offset setting, ms): the picture's delay or one of these settings changed (a new film, frame rate or format, the Look-ahead setting, a low-latency hold, Audio, Audio Offset), once the new figures have held 2 s. With `audio` `off`, an AVR's lip sync is `picture_ms` plus `audio_offset` (no less than 0): what the box would have held the sound (`GET /api/status` `audio.delay_ms`). Only while an input is present |
 | `output` | `mode` (the HDMI output mode, e.g. `2160p23hz`), `colour_format`, `depth`, `signal` (the EOTF as the transmitter reports it: `SDR`, or the HDR one), `colorimetry`, `frame_packing` (as `GET /api/status` `output`), `output_mode` (the active profile's Target Colour Space setting), `input` (what the output is made from, as `GET /api/status` `input`: `present`, `eotf`, `dolby_vision`, `lldv`, `hdr10plus`, `frame_packed`, `max_cll`, `max_fall`, `mastering_peak`, `mastering_black`; null when not known or not sent, the rest null with no input, `present` false): one of these changed (a new film, frame rate or format, the Output Mode, Output Depth or Output Format setting, another profile) and has held 2 s. A box whose `GET /api/menu` has no `output` field does not send it |
-| `aspect` | `state`, `ratio` (as `GET /api/aspect`): the aspect ratio found from the black bars changed (a new film, one that changes ratio, an input on which none can be found) and has held 2 s. Reported only: the box does not act on it. A box whose `GET /api/menu` has no `aspect` field does not send it |
+| `aspect` | `state`, `ratio` (as `GET /api/aspect`): the aspect ratio found from the black bars changed (a new film, one that changes ratio, an input on which none can be found) and has held 2 s. The Screen uses it when no controller has set a ratio. A box whose `GET /api/menu` has no `aspect` field does not send it |
 
 `POST /api/menu/report` is how the box's menu itself reports these; it
 answers only the box (403 from anywhere else).

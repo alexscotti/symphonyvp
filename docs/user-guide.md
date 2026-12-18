@@ -302,19 +302,30 @@ Fits the picture to your screen. **Setup > Screen**, the Screen setting:
 | Choice | For |
 |---|---|
 | Off | The whole picture on the whole screen. |
+| Screen Ratio | A screen of a given aspect ratio (Screen Ratio: 1.78:1, the default, up to 2.40:1), with the projector zoomed so a picture of that ratio fills it. A picture as wide as the screen or wider fills its width; a narrower one is shown as Narrower Pictures says. |
 | Image Shift | A screen where every picture's lower edge must sit at the same height, such as a constant-height screen with a top mask, or a projector whose lens is set for one picture. The picture is moved so its lower (or upper) edge lines up with the Reference picture's. |
-| Anamorphic Lens | A projector with an anamorphic lens. The black bars are cropped and the picture stretched taller by the Lens Factor (1.33 for most lenses), so a wide film fills the screen; a 16:9 picture is shown narrower, filling the screen's height. |
-| Stretch | A picture narrower than 16:9 (4:3) stretched evenly to the full width. |
+| Anamorphic Lens | A projector with an anamorphic lens. The black bars are cropped and the picture stretched taller by the Lens Factor (1.33 for most lenses), so a wide film fills the screen; a narrower picture (16:9) is shown as Narrower Pictures says. |
+
+Narrower Pictures (Screen Ratio and Anamorphic Lens), for a picture narrower
+than the screen, such as 16:9 on a 2.40:1 screen or 4:3 on a 16:9 one:
+
+| Choice | Shown |
+|---|---|
+| Pillarbox | The screen's full height, black at the sides. The default. |
+| Stretch | Stretched evenly to the screen's full width and height. |
 | Panorama | The same, keeping the middle of the picture as it is and stretching the sides. |
+| Zoom to Fill | Enlarged to the screen's full width; its top and bottom are cut off. |
 
 Image Shift also has Reference (the aspect ratio your lens and screen are set
 for) and Align (bottom or top edge). Trim moves the picture a little further,
 and Zoom shrinks it slightly, for Image Shift and Anamorphic Lens.
 
-The Screen works from the picture's aspect ratio, which a home-automation
+The Screen works from the picture's aspect ratio: the one a home-automation
 system that knows the film's aspect ratio tells the box (see the
-[API](api.md), `/api/screen`). With none set, the picture counts as the whole 16:9 frame.
-The page shows the ratio in use and how the picture is shown.
+[API](api.md), `/api/screen`), else the one the box finds from the picture's
+black bars (it takes a few seconds to settle on a new film), else the whole
+16:9 frame. The page shows the ratio in use, where it came from, and how the
+picture is shown.
 
 ## Scaling
 

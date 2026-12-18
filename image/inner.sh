@@ -211,7 +211,7 @@ P
 dd if="$FAT" of="$DISK" bs=512 seek=$FAT_START conv=notrunc 2>/dev/null
 dd if="$STORE" of="$DISK" bs=512 seek=$((FAT_START + FAT_MB*2048)) conv=notrunc 2>/dev/null
 name="symphonyvp-cube-$VERSION-usb.img.gz"
-pigz -c "$DISK" > "$OUT/$name.part"; mv "$OUT/$name.part" "$OUT/$name"
+pigz -n -c "$DISK" > "$OUT/$name.part"; mv "$OUT/$name.part" "$OUT/$name"
 ( cd "$OUT" && sha256sum "$name" > "$name.sha256" )
 # The slot bundle the deploy tool installs: what goes into a slot.
 B="$OUT/symphonyvp-cube-$VERSION-slot"; rm -rf "$B"; mkdir -p "$B"

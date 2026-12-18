@@ -1,31 +1,35 @@
-SymphonyVP: the graphics layers bypass the Dolby Vision graphics cores at boot
+SymphonyVP: the picture bypasses the Dolby Vision cores powered off at boot
 
-When Dolby Vision was off in the bootloader, the Dolby Vision driver powers its
-cores off at boot but leaves MALI_AFBCD_TOP_CTRL bit 14 (OSD1 through core2a)
-as the bootloader set it. A Fire TV Cube 3rd gen bootloader can leave it clear
-(seen 2026-12-18 on a second Cube; the first had it set). With it clear, OSD1
-feeds a powered-off core: the VPP output FIFO stops (VPP_FIFO_STATUS stuck at
-0x8000000) and the output is all zeros (black over RGB/4:4:4, green over
-4:2:2) whenever a graphics layer is on, so the on-screen menu's layer blanks
-the whole picture. Setting bit 14 by hand brought the picture back at once.
-Nothing else in this kernel sets it unless a Dolby Vision picture is shown and
-switched off again. The bypass is set here, with core2c's (MALI_AFBCD1_TOP_CTRL
-bit 19), as the cores are powered off (the STB-mode path, the one a Cube takes).
+When Dolby Vision was off in the bootloader, the Dolby Vision driver (STB
+mode, the path a Cube takes) powers its cores off at boot but leaves the
+routing as the bootloader set it. A Fire TV Cube 3rd gen bootloader can leave
+OSD1 routed through core2a (MALI_AFBCD_TOP_CTRL bit 14 clear) and core3
+enabled (VPP_AMDV_CTRL bit 3 set): seen 2026-12-18 on a second Cube
+(0x80175 / 0xF0D8; the first Cube read 0x84175 / 0xF0D0). With both so, the
+VPP output FIFO stops (VPP_FIFO_STATUS stuck at 0x8000000) and the output is
+all zeros (black over RGB/4:4:4, green over 4:2:2) whenever a graphics layer
+is on, so the on-screen menu's layer blanks the whole picture. Setting bit 14
+and clearing bit 3 by hand brought the picture back at once (either alone did
+not). Nothing else in this kernel touches them unless a Dolby Vision picture
+is shown and switched off again. Both are set here, with core2c's bypass
+(MALI_AFBCD1_TOP_CTRL bit 19), as the cores are powered off.
 
 --- a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv.c
 +++ b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv.c
-@@ -16978,6 +16978,18 @@
+@@ -16978,6 +16978,20 @@
  				WRITE_VPP_DV_REG
  					(AMDV_TV_CLKGATE_CTRL,
  					0x55555555);
 +			}
-+			/* SymphonyVP: the graphics layers around the graphics
-+			 * cores just powered off. A bootloader can leave OSD1
-+			 * routed through core2a; nothing else sets its bypass,
++			/* SymphonyVP: the picture around the cores just powered
++			 * off. A bootloader can leave OSD1 routed through
++			 * core2a and core3 enabled; nothing else bypasses them,
 +			 * and the display stalls (all black) whenever a
 +			 * graphics layer is on.
 +			 */
 +			if (is_aml_t7_stbmode()) {
++				WRITE_VPP_DV_REG_BITS(VPP_AMDV_CTRL,
++						      0, 3, 1); /* core3 bypass */
 +				WRITE_VPP_DV_REG_BITS(MALI_AFBCD_TOP_CTRL,
 +						      1, 14, 1); /* core2a bypass */
 +				WRITE_VPP_DV_REG_BITS(MALI_AFBCD1_TOP_CTRL,

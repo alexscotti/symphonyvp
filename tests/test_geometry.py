@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for the picture placement (crop, window, stretch): vpapi's Geometry,
-/api/geometry, the Screen (/api/screen: image shift, anamorphic lens,
-stretch, panorama, for the aspect ratio a controller sets) and the scaling and 3D settings' kernel writes. vpin
+/api/geometry, the Screen (/api/screen: screen ratio, image shift, anamorphic
+lens, for the aspect ratio a controller sets or the box detects) and the scaling and 3D settings' kernel writes. vpin
 applies the placement (the video layer); that part is checked on the box.
 
   python3 tests/test_geometry.py
@@ -162,16 +162,83 @@ class ScreenTest(unittest.TestCase):
         self.assertAlmostEqual(w, 1 / 1.33, places=4)               # 16:9 on a 2.37 screen: pillarboxed
         self.assertAlmostEqual(h, 1.0, places=4)
 
-    def test_stretch_and_panorama(self):
-        self.mode('stretch')
+    def test_ratio_16x9_screen_stretch_and_panorama(self):
+        self.mode('ratio', screen_ratio=1.78, screen_narrower='stretch')
         self.screen.set_client({'picture_ratio': 4 / 3})
         pl = self.screen.state()['placement']
         self.assertAlmostEqual(pl['crop'][1], (1 - 0.75) / 2, places=4)
         self.assertEqual((pl['window'], pl['stretch']), ([0, 0, 1, 1], 1))
-        self.mode('panorama')
+        self.mode('ratio', screen_narrower='panorama')
         self.assertEqual(self.screen.state()['placement']['stretch'], 4)
-        self.screen.set_client({'picture_ratio': 2.39})                 # letterbox: nothing to stretch
-        self.assertEqual(self.screen.state()['placement']['crop'], [0, 0, 0, 0])
+        self.mode('ratio', screen_narrower='pillarbox')
+        pl = self.screen.state()['placement']
+        self.assertEqual(pl['window'], [0.125, 0, 0.75, 1])         # as it came
+        self.screen.set_client({'picture_ratio': 2.39})                 # letterbox: as it came
+        pl = self.screen.state()['placement']
+        c = (1 - (16 / 9) / 2.39) / 2
+        self.assertAlmostEqual(pl['window'][1], c, places=4)
+        self.assertAlmostEqual(pl['crop'][0], c, places=4)
+
+    def band(self, s):
+        hb = (16 / 9) / s
+        return (1 - hb) / 2, hb
+
+    def test_ratio_wide_screen(self):
+        y0, hb = self.band(2.4)
+        self.mode('ratio', screen_ratio=2.4)                            # pillarbox, the default
+        pl = self.screen.state()['placement']                           # no ratio: the 16:9 frame
+        x, y, w, h = pl['window']
+        self.assertEqual((pl['crop'], pl['stretch']), ([0, 0, 0, 0], 1))
+        self.assertAlmostEqual(y, y0, places=4)
+        self.assertAlmostEqual(h, hb, places=4)
+        self.assertAlmostEqual(w * (16 / 9) / h, 16 / 9, places=3)    # undistorted
+        self.assertAlmostEqual(x + w / 2, 0.5)
+        self.screen.set_client({'picture_ratio': 2.4})                  # the screen's: as it came
+        x, y, w, h = self.screen.state()['placement']['window']
+        self.assertEqual([round(v, 4) for v in (x, y, w, h)], [0, round(y0, 4), 1, round(hb, 4)])
+        self.screen.set_client({'picture_ratio': 2.76})                 # wider: letterboxed in the band
+        x, y, w, h = self.screen.state()['placement']['window']
+        self.assertAlmostEqual(h, (16 / 9) / 2.76, places=4)
+        self.assertAlmostEqual(y + h / 2, 0.5)
+        self.screen.set_client({'picture_ratio': 1.85})
+        self.mode('ratio', screen_narrower='stretch')
+        pl = self.screen.state()['placement']
+        self.assertEqual([round(v, 4) for v in pl['window']], [0, round(y0, 4), 1, round(hb, 4)])
+        self.assertAlmostEqual(pl['crop'][0], (1 - (16 / 9) / 1.85) / 2, places=4)
+        self.mode('ratio', screen_narrower='zoom')
+        pl = self.screen.state()['placement']
+        self.assertEqual([round(v, 4) for v in pl['window']], [0, round(y0, 4), 1, round(hb, 4)])
+        kept = 1 - pl['crop'][0] - pl['crop'][2]
+        self.assertAlmostEqual((16 / 9) / kept, 2.4, places=3)          # the middle 2.40 of it
+        self.screen.set_client({'picture_ratio': 4 / 3})
+        pl = self.screen.state()['placement']
+        kept_w, kept_h = 1 - 2 * pl['crop'][1], 1 - 2 * pl['crop'][0]
+        self.assertAlmostEqual(kept_w / kept_h * 16 / 9, 2.4, places=3)
+
+    def test_anamorphic_narrower(self):
+        self.mode('anamorphic', screen_lens=1.33, screen_narrower='stretch')
+        pl = self.screen.state()['placement']                           # 16:9 on a 2.37 screen
+        self.assertEqual(pl['window'], [0, 0, 1, 1])
+        self.mode('anamorphic', screen_narrower='zoom')
+        pl = self.screen.state()['placement']
+        kept = 1 - pl['crop'][0] - pl['crop'][2]
+        self.assertAlmostEqual(pl['window'][2], 1.0)
+        self.assertAlmostEqual(kept, 1 / 1.33, places=3)
+
+    def test_detected_ratio(self):
+        self.mode('ratio', screen_ratio=2.4, screen_narrower='stretch')
+        self.screen.follow_aspect({'state': 'detected', 'ratio': 1.85})
+        st = self.screen.state()
+        self.assertEqual((st['source'], st['picture_ratio']), ('detected', 1.85))
+        self.assertEqual(self.geo.view()['source'], 'screen')
+        self.assertGreater(self.geo.view()['crop']['top'], 0)
+        self.screen.follow_aspect({'state': 'cropped', 'ratio': None})   # the Screen's own crop: kept
+        self.assertEqual(self.screen.state()['source'], 'detected')
+        self.screen.set_client({'picture_ratio': 2.39})                  # a controller's wins
+        self.assertEqual(self.screen.state()['source'], 'controller')
+        self.screen.set_client({'picture_ratio': None})
+        self.screen.follow_aspect({'state': 'searching', 'ratio': None})
+        self.assertEqual(self.screen.state()['source'], 'frame')
 
     def test_measure_follows_the_profile_only(self):
         with open(os.path.join(self.tm, 'window_mode'), 'w') as f:

@@ -21,6 +21,7 @@ import fcntl
 import os
 
 BLOCK = 128
+HEADER = bytes([0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0])
 MAX_BLOCKS = 4
 HDMI_IOC_EDID_UPDATE_WITH_PORT = 0x40014813    # _IOW('H', 0x13, unsigned char)
 EDID_TYPE_512_PLUS_512 = 1
@@ -275,8 +276,33 @@ def summary(data):
 
 # ---- the box ---------------------------------------------------------------------
 
-def read_display(path='/sys/class/drm/card0-HDMI-A-1/edid'):
-    """The display's EDID as read (not validated), or None: no display, or not read yet."""
+HDMITX = '/sys/class/amhdmitx/amhdmitx0'
+
+
+def read_display(path='/sys/class/drm/card0-HDMI-A-1/edid', raw=HDMITX + '/rawedid',
+                 hpd=HDMITX + '/hpd_state'):
+    """The display's EDID as read (not validated), or None: no display, or not read yet.
+
+    The transmitter's own copy (rawedid, hex text) first: it is read again at
+    every plug-in. The DRM connector's copy is refreshed only when DRM probes
+    the connector, and on 2026-12-18 it kept a splitter's EDID after the
+    display behind the Cube was changed twice (HPD pulses of 1-5 s): the
+    input went on following a display that was no longer there until
+    `echo detect > .../status`. The DRM copy is the fallback where the
+    transmitter's is missing or not an EDID."""
+    try:
+        with open(hpd) as f:
+            if f.read().strip() == '0':
+                return None
+    except OSError:
+        pass
+    try:
+        with open(raw) as f:
+            data = bytes.fromhex(f.read().strip())
+        if len(data) >= BLOCK and data[:8] == HEADER:
+            return data
+    except (OSError, ValueError):
+        pass
     try:
         with open(path, 'rb') as f:
             return f.read() or None

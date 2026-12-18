@@ -251,6 +251,23 @@ int main(void)
 		memset(top, 0, sizeof(top));		/* a black picture that is not Dolby Vision */
 		n = dvm_extract(top, 11520, 3840, 4, DVM_M_RGB, pk, DVM_MAX_PKTS);
 		CHECK("dvm_black", dvm_assemble(pk, n, pay, sizeof(pay)) < 0, "metadata found in black");
+		/* rampecho, 1920x1080 RGB: the bits sent plain, not inverted; one packet */
+		snprintf(path, sizeof(path), "%s/tvled_top_plain_1080.bin", dir ? dir : ".");
+		f = fopen(path, "rb");
+		n = 0; r = -100;
+		if (f && fread(top, 1, 5760 * 4, f) == 5760 * 4) {
+			int inverted;
+
+			n = dvm_extract(top, 5760, 1920, 4, DVM_M_RGB, pk, DVM_MAX_PKTS);
+			inverted = dvm_assemble(pk, n, pay, sizeof(pay));
+			n = dvm_extract(top, 5760, 1920, 4, DVM_M_RGB | DVM_M_PLAIN, pk, DVM_MAX_PKTS);
+			r = dvm_assemble(pk, n, pay, sizeof(pay));
+			CHECK("dvm_plain_read_inverted", inverted < 0, "%d", inverted);
+		}
+		if (f) fclose(f);
+		CHECK("dvm_plain", n == 7 && r == 93, "%u packets, assemble %d", n, r);
+		CHECK("dvm_plain_bad", dvm_extract(top, 5760, 1920, 4, DVM_M_PLAIN | 3, pk, DVM_MAX_PKTS) == 0 &&
+		      dvm_extract(top, 5760, 1920, 4, 8, pk, DVM_MAX_PKTS) == 0, "a fourth byte or an unknown flag read");
 	}
 	{	/* a standard Dolby Vision picture's saturation in the input matrix */
 		/* I P T -> L' M' S' measured from a disc: 1024 100 210 / 1024 -117 136 / 1024 33 -693 */

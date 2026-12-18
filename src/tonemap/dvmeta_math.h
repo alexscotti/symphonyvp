@@ -17,6 +17,9 @@
  * The metadata is chroma's lowest bit (bit 4 of M) of each pixel from the top
  * left, line after line, inverted, the first bit the most significant:
  * 128-byte packets, each sent several times in a row (three, measured).
+ * Another source sends the bits as they are, not inverted: rampecho (a
+ * Raspberry Pi pattern generator, 1920x1080 8-bit RGB full range, measured
+ * 2026-12-18; one packet, sent once, CRC right only read plain).
  *
  *   byte 0       bits 7-6: 0x00 the only packet, 0x40 the first of several,
  *                0x80 one in the middle, 0xc0 the last
@@ -42,6 +45,7 @@
 #define DVM_NEXT_DATA 121		/* in a later one (from byte 3) */
 #define DVM_M_RGB 2			/* where M is in a pixel's three bytes: an RGB link */
 #define DVM_M_YCC 1			/* a YCbCr 4:4:4 link */
+#define DVM_M_PLAIN 4			/* or'ed in: the bits not inverted */
 
 #define DVM_TYPE(b) ((b) & 0xc0)
 #define DVM_SINGLE 0x00
@@ -88,7 +92,7 @@ static inline u32 dvm_extract(const u8 *base, u32 stride, u32 width, u32 lines, 
 {
 	u32 pkts, k, j;
 
-	if (!width || stride < width * 3 || (stride & 7) || mpos > 2)
+	if (!width || stride < width * 3 || (stride & 7) || (mpos & 3) > 2 || mpos > 7)
 		return 0;
 	pkts = (u32)(((u64)width * lines) / DVM_PKT_BITS);
 	if (pkts > max)
@@ -99,11 +103,11 @@ static inline u32 dvm_extract(const u8 *base, u32 stride, u32 width, u32 lines, 
 		for (j = 0; j < DVM_PKT_BITS; j++) {
 			u32 n = k * DVM_PKT_BITS + j;
 			const u8 *row = base + (size_t)(n / width) * stride;
-			u8 m = row[tun_at((n % width) * 3 + mpos)];
+			u8 m = row[tun_at((n % width) * 3 + (mpos & 3))];
 
 			if (!(j & 7))
 				o[j >> 3] = 0;
-			if (!(m & 0x10))		/* inverted */
+			if (!(m & 0x10) != !!(mpos & DVM_M_PLAIN))	/* inverted, unless plain */
 				o[j >> 3] |= 0x80 >> (j & 7);
 		}
 	}

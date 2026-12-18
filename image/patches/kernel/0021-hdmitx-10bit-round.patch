@@ -1,0 +1,25 @@
+SymphonyVP: 10-bit HDMI output rounded from the 12-bit pipeline, not truncated
+
+VPU_HDMI_FMT_CTRL bit 10 (hdmi_round_en: 12-b rounded to 10-b) was set for
+8-bit output only, so a 10-bit output dropped the low two bits: half a code
+darker on average. Measured 2026-12-18 through a second Cube reading the
+12-bit 4:2:2 output (tunnel): Cr 2171/4 = 542.75 went out at 10 bits as 542;
+with the bit written by hand (0x00800008 -> 0x00800408) it went out as 543.
+Set for 8 and 10-bit output on T7/S5.
+
+diff -ru a/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c b/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c
+--- a/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c	2026-12-18 16:55:47
++++ b/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c	2026-12-18 16:55:47
+@@ -4667,7 +4667,11 @@
+ 			  (0 << 4) |
+ 			  (0 << 5) |
+ 			  (0 << 6) |
+-			  (((para->cd == COLORDEPTH_24B) ? 1 : 0) << 10) |
++			  /* SymphonyVP: 12-b rounded (not truncated) to 10-b for
++			   * 10-bit output too (measured: 542.75 went out as 542)
++			   */
++			  (((para->cd == COLORDEPTH_24B ||
++			     para->cd == COLORDEPTH_30B) ? 1 : 0) << 10) |
+ 			  (0 << 11) |
+ 			  (0 << 12) |
+ 			  (2 << 22) |

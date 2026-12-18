@@ -1,0 +1,27 @@
+SymphonyVP: an HDMI input's max mastering luminance kept in the HDR InfoFrame
+
+amcsc divides the static metadata's max display mastering luminance by
+10000 before it goes into the output's DRM InfoFrame: a decoder hands it in
+0.0001 cd/m2. vdin hands an HDMI input's value as the DRM InfoFrame has it,
+in cd/m2, so 1000 went out as 0 (seen 2026-12-18 with the box in Bypass:
+rampecho's 1000 arrived at a second Cube as max 0, min 0.0050, MaxCLL 1000).
+Divide only a value above 10000 (no display peaks under 1 cd/m2). vdin's
+units stay as they are: tonemap.ko and vpapi read them in cd/m2.
+
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-18 16:51:37
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-18 16:51:37
+@@ -5233,7 +5233,12 @@
+ 			hdr_data->max_content = 0;
+ 			hdr_data->max_frame_average = 0;
+ 		}
+-		hdr_data->luminance[0] = hdr_data->luminance[0] / 10000;
++		/* SymphonyVP: a decoder's metadata is in 0.0001 cd/m2, an HDMI
++		 * input's (vdin, from the DRM InfoFrame) in cd/m2 already: 1000
++		 * became 0. No display's peak is under 1 cd/m2.
++		 */
++		if (hdr_data->luminance[0] > 10000)
++			hdr_data->luminance[0] = hdr_data->luminance[0] / 10000;
+ 		hdr_data->present_flag = 1;
+ 	} else {
+ 		memset(hdr_data->primaries, 0, sizeof(hdr_data->primaries));

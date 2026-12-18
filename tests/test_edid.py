@@ -315,6 +315,50 @@ class InputEdidTest(unittest.TestCase):
         self.assertEqual(x.state['source'], 'builtin')
 
 
+
+class ReadDisplayTest(unittest.TestCase):
+    """edid.read_display: the transmitter's copy first, gated by hot-plug."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.drm = os.path.join(self.dir, 'drm_edid')
+        self.raw = os.path.join(self.dir, 'rawedid')
+        self.hpd = os.path.join(self.dir, 'hpd_state')
+
+    def put(self, path, data, mode='w'):
+        with open(path, mode) as f:
+            f.write(data)
+
+    def read(self):
+        return E.read_display(self.drm, self.raw, self.hpd)
+
+    def test_raw_copy_wins_over_a_stale_drm_copy(self):
+        # 2026-12-18: the DRM node kept a splitter's EDID after the display changed
+        stale = SAMSUNG[:128]
+        self.put(self.drm, stale, 'wb')
+        self.put(self.raw, SAMSUNG.hex() + '\n')
+        self.put(self.hpd, '1\n')
+        self.assertEqual(self.read(), SAMSUNG)
+
+    def test_no_display_when_hot_plug_is_low(self):
+        self.put(self.drm, SAMSUNG, 'wb')
+        self.put(self.raw, SAMSUNG.hex())
+        self.put(self.hpd, '0\n')
+        self.assertIsNone(self.read())
+
+    def test_drm_copy_when_the_raw_one_is_not_an_edid(self):
+        self.put(self.drm, SAMSUNG, 'wb')
+        self.put(self.raw, '00' * 256)
+        self.put(self.hpd, '1')
+        self.assertEqual(self.read(), SAMSUNG)
+
+    def test_drm_copy_when_the_transmitter_has_no_files(self):
+        self.put(self.drm, SAMSUNG, 'wb')
+        self.assertEqual(self.read(), SAMSUNG)
+
+    def test_nothing_anywhere(self):
+        self.assertIsNone(self.read())
+
 class EdidApiTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

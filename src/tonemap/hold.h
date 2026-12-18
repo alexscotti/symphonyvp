@@ -27,6 +27,9 @@ struct vp_tm_frame;
 void capture_frame(struct vframe_s *vf, u32 seq);
 int capture_init(void);
 void capture_exit(void);
+void rec_frame(struct vframe_s *vf, u32 seq);
+int rec_init(void);
+void rec_exit(void);
 /* dvmeta.c: a standard Dolby Vision input's metadata, read from each captured
  * frame (interrupt context: hands it to a thread); the counts start again. */
 void dvmeta_frame(struct vframe_s *vf, u32 seq);
@@ -64,6 +67,7 @@ struct vp_tm_lut3d;
 int lut3d_set(const struct vp_tm_lut3d *l);
 void lut3d_tick(bool tone_mapping);
 void lut3d_shown(u32 seq);
+int lut3d_init(void);
 void lut3d_exit(void);
 
 #endif

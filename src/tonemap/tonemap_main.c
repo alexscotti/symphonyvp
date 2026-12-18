@@ -193,6 +193,7 @@ void hold_frame_in(struct vframe_s *vf, u32 seq)
 	in_bars_frame(vf);
 	hp_frame(vf, seq);
 	capture_frame(vf, seq);
+	rec_frame(vf, seq);
 	dvmeta_frame(vf, seq);
 	if (vf_described)
 		return;
@@ -867,6 +868,12 @@ static int __init tonemap_init(void)
 		misc_deregister(&tm_dev);
 		return ret;
 	}
+	/* without it a new 3D LUT is loaded the kernel's way (off a frame) */
+	if (lut3d_init())
+		pr_warn("tonemap: 3D LUT tables loaded the slow way\n");
+	/* the frame recorder is a test instrument: the box works without it */
+	if (rec_init())
+		pr_warn("tonemap: no frame recorder\n");
 	WRITE_ONCE(tmo->pre_hdr10_tmo_alg, vp_tone_curve);
 	schedule_delayed_work(&clip_work, 0);
 	pr_info("tonemap: hooked; " VP_TM_DEVICE " ready\n");
@@ -878,6 +885,7 @@ static void __exit tonemap_exit(void)
 	cancel_delayed_work_sync(&clip_work);
 	lut3d_exit();
 	hold_exit();
+	rec_exit();
 	fbars_exit();
 	dvmeta_exit();
 	capture_exit();

@@ -1,0 +1,94 @@
+SymphonyVP: limited-range BT.2020 RGB input converted with the BT.2020 matrix
+
+vdin turns an HDMI RGB input into YCbCr with a matrix chosen by the input's
+range. Full-range RGB with HDR gets RGB2020_YUV2020; limited-range RGB always
+got RGBS_YUV709, HDR or not, so an HDR10/HLG source sending limited RGB (a PC,
+a streamer set to RGB, rampecho) had its colours converted with BT.709's
+coefficients while the picture is BT.2020. Measured 2026-12-18 (rampecho ->
+Cube -> second Cube capturing, 1080p24 HDR10, Bypass): limited RGB
+512/300/800 arrived as Y 381 Cb 742 Cr 597 (the BT.709 conversion exactly);
+the same patch as YCbCr 4:4:4 or full-range RGB arrives as 385/737/600.
+
+- VDIN_MATRIX_RGBS_YUV2020: limited BT.2020 RGB -> limited BT.2020 YCbCr
+  (Kr 0.2627, Kb 0.0593; chroma 224/219), offsets as RGBS_YUV709's.
+- Chosen for limited-range HDMI RGB when vdin_hdr_flag is set (the same
+  condition the full-range branch uses for RGB2020_YUV2020), in both the
+  4:2:2 and 4:4:4 paths with color_range_mode 0.
+
+diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-18 16:48:19
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-18 16:48:19
+@@ -550,6 +550,12 @@
+ 	/* -128 0 0 0.878 128 */
+ 	{0x00000600, 0x00000600, 0x03700000, 0x00000000, 0x03830000, 0x00000000,
+ 		0x00000383, 0x00400200, 0x00000200,},
++	/* VDIN_MATRIX_RGBS_YUV2020 (SymphonyVP: limited-range BT.2020 RGB) */
++	/* -16	 0.262695  0.677734  0.059570	 16 */
++	/* -16	-0.142578 -0.369141  0.511719	128 */
++	/* -16	 0.511719 -0.470703 -0.041016	128 */
++	{0x07c007c0, 0x000007c0, 0x010d02b6, 0x003d1f6e, 0x1e86020c, 0x020c1e1e,
++		0x00001fd6, 0x00400200, 0x00000200,},
+ };
+ 
+ /***************************Local function**********************************/
+@@ -618,6 +624,7 @@
+ 	case VDIN_MATRIX_YUV601F_YUV709:
+ 	case VDIN_MATRIX_RGB_RGBS:
+ 	case VDIN_MATRIX_RGB2020_YUV2020:
++	case VDIN_MATRIX_RGBS_YUV2020:
+ 	default:
+ 		return 0;
+ 	}
+@@ -1764,7 +1771,13 @@
+ 						matrix_csc =
+ 						VDIN_MATRIX_RGB_YUV709;
+ 				} else {
+-					matrix_csc = VDIN_MATRIX_RGBS_YUV709;
++					/* SymphonyVP: HDR (BT.2020) limited RGB */
++					if (vdin_hdr_flag == 1)
++						matrix_csc =
++						VDIN_MATRIX_RGBS_YUV2020;
++					else
++						matrix_csc =
++						VDIN_MATRIX_RGBS_YUV709;
+ 				}
+ 			}
+ 		} else {
+@@ -1803,7 +1816,13 @@
+ 						matrix_csc =
+ 						VDIN_MATRIX_RGB_YUV709F;
+ 				} else {
+-					matrix_csc = VDIN_MATRIX_RGBS_YUV709;
++					/* SymphonyVP: HDR (BT.2020) limited RGB */
++					if (vdin_hdr_flag == 1)
++						matrix_csc =
++						VDIN_MATRIX_RGBS_YUV2020;
++					else
++						matrix_csc =
++						VDIN_MATRIX_RGBS_YUV709;
+ 				}
+ 			}
+ 		} else {
+diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_debug.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_debug.c
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_debug.c	2026-12-18 16:48:19
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_debug.c	2026-12-18 16:48:19
+@@ -1688,6 +1688,8 @@
+ 		return "VDIN_MATRIX_RGB2020_YUV2020";
+ 	case VDIN_MATRIX_YUV2020F_YUV2020:
+ 		return "VDIN_MATRIX_YUV2020F_YUV2020";
++	case VDIN_MATRIX_RGBS_YUV2020:
++		return "VDIN_MATRIX_RGBS_YUV2020";
+ 	default:
+ 		return "VDIN_MATRIX_NULL";
+ 	}
+diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.h b/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.h
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.h	2026-12-18 16:48:19
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.h	2026-12-18 16:48:19
+@@ -498,6 +498,7 @@
+ 	VDIN_MATRIX_RGB_RGBS,
+ 	VDIN_MATRIX_RGB2020_YUV2020,
+ 	VDIN_MATRIX_YUV2020F_YUV2020,
++	VDIN_MATRIX_RGBS_YUV2020,
+ 	VDIN_MATRIX_MAX,
+ };
+ 

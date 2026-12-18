@@ -33,6 +33,8 @@ unlock on Windows, macOS or Linux: it finds or downloads ADB, checks the
 Cube's model and firmware, and runs the unlock for you. Download
 `SymphonyVPSetup-windows.exe` or `SymphonyVPSetup-macos.zip` from the
 [latest release](https://github.com/alexscotti/symphonyvp/releases/latest).
+The tool is not code-signed, so Windows and macOS warn the first time you open
+it; the [tool's page](../tools/vpsetup/README.md) says how to open it anyway.
 You still need the `gazelle_unlock_v1.5.tar.gz` file from the
 [XDA thread](https://xdaforums.com/t/unlock-magisk-twrp-firetv-3nd-gen-cube-gazelle-ps7718.4800530/)
 (the attachment at the bottom of its first post).

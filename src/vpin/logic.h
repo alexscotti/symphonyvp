@@ -278,11 +278,21 @@ static inline int dv_matrices(const unsigned char *payload, int n, int in[9], in
  * lasts, and its next start may be right. So: DVFIX_WAIT_S into a capture
  * with DVFIX_BAD frames and not one whole, the input is re-announced (the
  * source starts its output again), DVFIX_TRIES times at most; then it is left
- * and said. A whole frame, another kind of input, or no capture for
- * DVFIX_FORGET_S starts the count again. */
+ * and said.
+ *
+ * A re-announce costs the viewer seconds of black (the source drops the link,
+ * then sets it up again), and a picture can carry no metadata for a reason no
+ * restart changes: 10 Cloverfield Lane's Dolby Vision menu clips, from an AM9
+ * (2026-12-18), read with none on every start. Three tries were half a minute
+ * of black, and as a disc alternates such clips with whole or other ones, the
+ * count started again at each and every play went black that long, and again
+ * later. So one try, and once it has failed the input is left alone until the
+ * source has been away for DVFIX_FORGET_S (off, or another one): whole frames
+ * and other kinds of input in between no longer start the count again. A
+ * whole frame before the try has failed does, as it always did. */
 #define DVFIX_WAIT_S 2.0
 #define DVFIX_BAD 24
-#define DVFIX_TRIES 3
+#define DVFIX_TRIES 1
 #define DVFIX_FORGET_S 20.0
 
 struct dvfix {
@@ -310,11 +320,12 @@ static inline int dvfix_step(struct dvfix *d, int started, int tvled, unsigned l
 	d->idle_since = 0;
 	if (!tvled) {
 		d->since = 0;
-		d->tries = d->gave_up = d->good = 0;
 		return DVFIX_NONE;
 	}
 	if (d->since == 0)
 		d->since = t;
+	if (d->gave_up)
+		return DVFIX_NONE;	/* left alone until the source has been away */
 	if (ok > 0) {
 		int was = d->tries;
 

@@ -1,0 +1,35 @@
+SymphonyVP: the graphics layers bypass the Dolby Vision graphics cores at boot
+
+When Dolby Vision was off in the bootloader, the Dolby Vision driver powers its
+cores off at boot but leaves MALI_AFBCD_TOP_CTRL bit 14 (OSD1 through core2a)
+as the bootloader set it. A Fire TV Cube 3rd gen bootloader can leave it clear
+(seen 2026-12-18 on a second Cube; the first had it set). With it clear, OSD1
+feeds a powered-off core: the VPP output FIFO stops (VPP_FIFO_STATUS stuck at
+0x8000000) and the output is all zeros (black over RGB/4:4:4, green over
+4:2:2) whenever a graphics layer is on, so the on-screen menu's layer blanks
+the whole picture. Setting bit 14 by hand brought the picture back at once.
+Nothing else in this kernel sets it unless a Dolby Vision picture is shown and
+switched off again. The bypass is set here, with core2c's (MALI_AFBCD1_TOP_CTRL
+bit 19), as the cores are powered off.
+
+--- a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv.c
++++ b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv.c
+@@ -16756,6 +16756,18 @@
+ 				WRITE_VPP_DV_REG
+ 					(AMDV_CORE3_CLKGATE_CTRL,
+ 					0x55555555);
++				/* SymphonyVP: the graphics layers around the
++				 * graphics cores just powered off. A bootloader
++				 * can leave OSD1 routed through core2a; nothing
++				 * else sets its bypass, and the display stalls
++				 * (all black) whenever a graphics layer is on.
++				 */
++				if (is_aml_t7_tvmode()) {
++					WRITE_VPP_DV_REG_BITS(MALI_AFBCD_TOP_CTRL,
++							      1, 14, 1); /* core2a bypass */
++					WRITE_VPP_DV_REG_BITS(MALI_AFBCD1_TOP_CTRL,
++							      1, 19, 1); /* core2c bypass */
++				}
+ 			}
+ 			dv_mem_power_off(VPU_DOLBY0);
+ 			/* tv core */

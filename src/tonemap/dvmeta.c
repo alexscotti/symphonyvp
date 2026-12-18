@@ -79,6 +79,7 @@ static struct task_struct *worker;
 static unsigned long n_ok, n_bad, n_run, n_other;	/* n_other: frames described another way */
 static u8 *pkts, *payload;
 static u32 m_pos = DVM_M_RGB;		/* where the last good frame had M (the thread's) */
+static const u32 m_ways[] = { DVM_M_RGB, DVM_M_YCC, DVM_M_RGB | DVM_M_PLAIN, DVM_M_YCC | DVM_M_PLAIN };
 
 /* hold.c, interrupt context: a captured frame. */
 void dvmeta_frame(struct vframe_s *vf, u32 seq)
@@ -155,7 +156,7 @@ void dvmeta_reset(void)
 
 static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq)
 {
-	u32 lines = dvm_lines(w, DVM_MAX_PKTS), n;
+	u32 lines = dvm_lines(w, DVM_MAX_PKTS), n, i;
 	u8 *base;
 	int r;
 
@@ -166,18 +167,20 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq)
 		return;
 	/* what vdin wrote, not what an earlier read of this buffer left in the cache */
 	codec_mm_dma_flush(base, stride * lines, DMA_FROM_DEVICE);
-	/* where M was last found first, then the other place (dvmeta_math.h) */
+	/* where M was last found and how its bits were sent first, then the
+	 * other ways (dvmeta_math.h) */
 	n = dvm_extract(base, stride, w, lines, m_pos, pkts, DVM_MAX_PKTS);
 	r = dvm_assemble(pkts, n, payload, DVM_MAX_PAYLOAD);
-	if (r < 0) {
-		u32 other = m_pos == DVM_M_RGB ? DVM_M_YCC : DVM_M_RGB;
+	for (i = 0; r < 0 && i < ARRAY_SIZE(m_ways); i++) {
 		int r2;
 
-		n = dvm_extract(base, stride, w, lines, other, pkts, DVM_MAX_PKTS);
+		if (m_ways[i] == m_pos)
+			continue;
+		n = dvm_extract(base, stride, w, lines, m_ways[i], pkts, DVM_MAX_PKTS);
 		r2 = dvm_assemble(pkts, n, payload, DVM_MAX_PAYLOAD);
 		if (r2 > 0) {
 			r = r2;
-			m_pos = other;
+			m_pos = m_ways[i];
 		}
 	}
 	/* still the same frame? (shown and given back, vdin may be writing the next into it) */

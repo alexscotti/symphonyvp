@@ -132,8 +132,8 @@ Work through these once, in this order.
    pumping, but it delays the picture. Set in Time (50 to 150 ms), the delay
    is about the same at every frame rate; set in Frames (up to 24), it looks
    further ahead (24 frames is 1 s at 24 fps) and the delay depends on the
-   frame rate. The Dashboard shows the picture's whole delay (the look-ahead
-   plus the box's own 3 frames). With Audio on (the default) the box holds
+   frame rate. The Dashboard shows the picture's whole delay as the box
+   measures it (the look-ahead plus the box's own 3 to 4 frames). With Audio on (the default) the box holds
    the sound back by the same delay and nothing else needs setting; if your
    sound does not go through the box, set your AV receiver's audio delay
    (lip sync) to the delay the Dashboard shows.

@@ -158,8 +158,11 @@ AUDIO: `audio`, `on` (the default: the input's sound goes out on HDMI OUT,
 held back as long as the picture) or `off` (the output carries no sound), and
 `audio_offset` (-200 to 500 ms in steps of 5, default 0: added to the sound's
 delay). `GET /api/status` reports `audio`: `setting`, `picture_ms` (how long
-after a frame starts arriving it is shown: the look-ahead and the box's own 3
-frames, at the input's rate; what an AVR's lip sync is set to when the sound
+after a frame starts arriving it is shown, measured by the box for the input
+playing: the look-ahead and the box's own 3 to 4 frames, which differ by up to
+a frame from one start of the input to the next; with no frames going through,
+worked out with 3.5 frames), `picture_measured` (true: `picture_ms` is
+measured), what an AVR's lip sync is set to when the sound
 does not go through the box, reported whether Audio is on or off, and sent as
 a `delay` event when it changes), `delay_ms` (what the sound is held: `picture_ms`
 and the offset), and from the audio service `state` (`running`, `starting`,

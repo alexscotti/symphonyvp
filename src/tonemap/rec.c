@@ -33,6 +33,7 @@
 #include <linux/kthread.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/sched/clock.h>
 #include <linux/moduleparam.h>
 #include <linux/proc_fs.h>
 #include <linux/sched.h>
@@ -65,6 +66,13 @@ MODULE_PARM_DESC(rec_step, "1: every pixel; 2: every other pixel of every other 
 static uint rec_dw_order = 2;
 module_param(rec_dw_order, uint, 0644);
 MODULE_PARM_DESC(rec_dw_order, "the 4K small copy's lanes: 0 YUYV, 1 UYVY, 2 VYUY, 3 YVYU");
+/* 1: <ns> is when vdin began writing the frame (its input vsync, the frame
+ * starting to arrive: vf->ready_clock[0], sched_clock, put on ktime's
+ * clock), so two boxes in a chain, their clocks lined up, give the first
+ * box's delay from input to output. 0: when the video layer took it. */
+static uint rec_tin;
+module_param(rec_tin, uint, 0644);
+MODULE_PARM_DESC(rec_tin, "the time recorded: 0 the video layer took the frame, 1 it began arriving");
 static char rec_state[96] = "off";
 module_param_string(rec_state, rec_state, sizeof(rec_state), 0444);
 
@@ -143,6 +151,8 @@ void rec_frame(struct vframe_s *vf, u32 seq)
 		p->fh = vf->compHeight ? vf->compHeight : vf->height;
 		p->seq = seq;
 		p->ns = ktime_get_ns();
+		if (READ_ONCE(rec_tin) && vf->ready_clock[0] > 0)
+			p->ns -= sched_clock() - vf->ready_clock[0];
 		p->kind = kind;
 		p_count++;
 	} else {

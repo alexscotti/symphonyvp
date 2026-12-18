@@ -168,7 +168,7 @@ Look-ahead holds each frame back before showing it, so the curve for each frame 
 
 **Recommendation: use the deepest Look-ahead your installation allows.** More frames ahead always give the algorithm more to work with: highlights are prepared for over more frames, cuts land exactly, and HDR10+ figures can be put back on their own frames. The limits are the box's memory for the incoming picture (the Dashboard shows the delay actually in use) and lip sync: the sound must be delayed to match, by the box or the AVR. Keep it Off only where delay matters, such as games.
 
-The 50 ms default is chosen so a simple setup works out of the box. With the box's own 3 frames, it keeps the picture's whole delay at 167 ms or less at every frame rate, so an AVR whose lip sync reaches 200 ms can match it.
+The 50 ms default is chosen so a simple setup works out of the box. With the box's own 3 to 4 frames, it keeps the picture's whole delay at about 210 ms or less at every frame rate, so an AVR whose lip sync reaches 250 ms can match it.
 
 | Setting | Choices (default) | Effect |
 |---|---|---|

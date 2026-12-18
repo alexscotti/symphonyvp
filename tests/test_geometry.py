@@ -215,6 +215,28 @@ class ScreenTest(unittest.TestCase):
         kept_w, kept_h = 1 - 2 * pl['crop'][1], 1 - 2 * pl['crop'][0]
         self.assertAlmostEqual(kept_w / kept_h * 16 / 9, 2.4, places=3)
 
+    def test_wider_to_the_bottom(self):
+        y0, hb = self.band(2.4)
+        self.mode('ratio', screen_ratio=2.4, screen_wider='bottom')
+        self.screen.set_client({'picture_ratio': 2.76})
+        st = self.screen.state()
+        x, y, w, h = st['placement']['window']
+        self.assertAlmostEqual(y + h, y0 + hb, places=4)                 # on the screen's lower edge
+        hp = (16 / 9) / 2.76                                             # the controller's own shift
+        self.assertAlmostEqual(self.shift(st), (hb - hp) / 2, places=4)  # to a 2.40 base picture
+        self.assertEqual(w, 1.0)
+        for r in (2.4, 2.39, 16 / 9):                                    # not wider: as before
+            self.screen.set_client({'picture_ratio': r})
+            x, y, w, h = self.screen.state()['placement']['window']
+            self.assertAlmostEqual(y + h / 2, 0.5, places=4)
+        self.mode('ratio', screen_wider='centre')
+        self.screen.set_client({'picture_ratio': 2.76})
+        self.assertAlmostEqual(self.shift(self.screen.state()), 0, places=4)
+        self.mode('anamorphic', screen_lens=1.33, screen_wider='bottom', screen_zoom=97)
+        x, y, w, h = self.screen.state()['placement']['window']
+        self.assertAlmostEqual(y + h, 0.5 + 0.97 / 2, places=4)          # the zoomed screen's lower edge
+        self.assertAlmostEqual(w, 0.97, places=4)
+
     def test_anamorphic_narrower(self):
         self.mode('anamorphic', screen_lens=1.33, screen_narrower='stretch')
         pl = self.screen.state()['placement']                           # 16:9 on a 2.37 screen

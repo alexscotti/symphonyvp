@@ -316,6 +316,11 @@ than the screen, such as 16:9 on a 2.40:1 screen or 4:3 on a 16:9 one:
 | Panorama | The same, keeping the middle of the picture as it is and stretching the sides. |
 | Zoom to Fill | Enlarged to the screen's full width; its top and bottom are cut off. |
 
+Wider Pictures (Screen Ratio and Anamorphic Lens), for a picture wider than
+the screen, such as 2.76:1 on a 2.40:1 screen: Centre (the default: black
+above and below) or Bottom (its lower edge on the screen's, all the black
+above, e.g. for a top mask).
+
 Image Shift also has Reference (the aspect ratio your lens and screen are set
 for) and Align (bottom or top edge). Trim moves the picture a little further,
 and Zoom shrinks it slightly, for Image Shift and Anamorphic Lens.

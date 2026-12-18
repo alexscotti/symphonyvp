@@ -323,6 +323,12 @@ PROCESSOR_SCHEMA = [
              'the screen\'s full height, black at the sides. Stretch: stretched evenly to the '
              'full width. Panorama: the same, keeping the middle as it is and stretching the sides. '
              'Zoom to Fill: enlarged to the full width, its top and bottom cut off.'},
+    {'key': 'screen_wider', 'group': 'SCREEN', 'label': 'Wider Pictures', 'type': 'choice',
+     'choices': [['centre', 'Centre'], ['bottom', 'Bottom']], 'default': 'centre',
+     'when': {'screen_mode': ['ratio', 'anamorphic']},
+     'help': 'A picture wider than the screen (2.76 on a 2.40 screen), shown across its full '
+             "width. Centre: black above and below. Bottom: its lower edge on the screen's, all "
+             'the black above, e.g. for a top mask.'},
     {'key': 'screen_reference', 'group': 'SCREEN', 'label': 'Reference', 'type': 'choice',
      'choices': [[r, f'{r:.2f}'] for r in (1.78, 1.85, 1.9, 2.0, 2.2, 2.35, 2.39)], 'default': 1.78,
      'when': {'screen_mode': 'shift'},
@@ -2518,14 +2524,17 @@ def screen_geometry(picture_ratio, reference, align, trim_pct, zoom_pct):
     return shift + trim_pct / 100 * hp, z
 
 
-def fit_to_screen(ratio, rect, screen_ratio, narrower, zoom=1.0, trim=0.0):
+def fit_to_screen(ratio, rect, screen_ratio, narrower, zoom=1.0, trim=0.0, wider='centre'):
     """The placement of a picture of `ratio` (its black bars cropped) on a
     screen: `rect` (x, y, w, h; fractions of the output) whose real aspect
     ratio is `screen_ratio`. A picture as wide or wider fills the width; a
     narrower one is shown as `narrower` says: pillarbox (the full height),
     stretch / panorama (the whole rect: evenly / the sides more), zoom (the
-    full width, its top and bottom cut off). Then shrunk about the rect's
-    centre by `zoom` and moved down by `trim` of its height."""
+    full width, its top and bottom cut off). A wider one is centred, or with
+    `wider` bottom has its lower edge on the rect's (the picture moved down by
+    (screen height - its height) / 2, as Image Shift and a controller's shift
+    to a base picture). Then shrunk about the rect's centre by `zoom` and
+    moved down by `trim` of its height."""
     cv, ch = bar_crop(picture_height(ratio)), bar_crop(picture_width(ratio))
     hp, wp = 1 - 2 * cv, 1 - 2 * ch
     r = wp / hp * FRAME_RATIO                  # the picture's ratio as the bars leave it
@@ -2541,6 +2550,8 @@ def fit_to_screen(ratio, rect, screen_ratio, narrower, zoom=1.0, trim=0.0):
         stretch = 4
     cx, cy = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
     w, h = w * zoom, h * zoom
+    if wider == 'bottom' and r > screen_ratio * 1.005:
+        cy = rect[1] + rect[3] * (1 + zoom) / 2 - h / 2  # the zoomed screen's lower edge
     return placement((cv, ch, cv, ch), (cx - w / 2, cy - h / 2 + trim * h, w, h), stretch=stretch)
 
 
@@ -2554,12 +2565,14 @@ def screen_placement(mode, ratio, proc):
         # The projector zoomed so a centred picture of the screen's ratio fills
         # it: the screen is that band of the 16:9 output.
         hb = picture_height(proc['screen_ratio'])
-        return fit_to_screen(ratio, (0, (1 - hb) / 2, 1, hb), FRAME_RATIO / hb, proc['screen_narrower'])
+        return fit_to_screen(ratio, (0, (1 - hb) / 2, 1, hb), FRAME_RATIO / hb, proc['screen_narrower'],
+                             wider=proc['screen_wider'])
     if mode == 'anamorphic':
         # The lens widens the whole output by L: the screen is all of it, of
         # real ratio 16:9 L.
         return fit_to_screen(ratio, (0, 0, 1, 1), FRAME_RATIO * proc['screen_lens'],
-                             proc['screen_narrower'], proc['screen_zoom'] / 100, proc['screen_trim'] / 100)
+                             proc['screen_narrower'], proc['screen_zoom'] / 100, proc['screen_trim'] / 100,
+                             proc['screen_wider'])
     return None
 
 
@@ -2805,6 +2818,7 @@ class Screen:
         mode = proc.get('screen_mode', 'off')
         return {'mode': mode, 'picture_ratio': round(ratio, 3), 'source': source,
                 'screen_ratio': proc.get('screen_ratio'), 'narrower': proc.get('screen_narrower'),
+                'wider': proc.get('screen_wider'),
                 'reference': proc.get('screen_reference'), 'align': proc.get('screen_align'),
                 'lens': proc.get('screen_lens'), 'placement': screen_placement(mode, ratio, proc)}
 

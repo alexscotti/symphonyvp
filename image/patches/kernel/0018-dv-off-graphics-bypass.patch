@@ -10,26 +10,26 @@ feeds a powered-off core: the VPP output FIFO stops (VPP_FIFO_STATUS stuck at
 the whole picture. Setting bit 14 by hand brought the picture back at once.
 Nothing else in this kernel sets it unless a Dolby Vision picture is shown and
 switched off again. The bypass is set here, with core2c's (MALI_AFBCD1_TOP_CTRL
-bit 19), as the cores are powered off.
+bit 19), as the cores are powered off (the STB-mode path, the one a Cube takes).
 
 --- a/common_drivers/drivers/media/enhancement/amdolby_vision/amdv.c
 +++ b/common_drivers/drivers/media/enhancement/amdolby_vision/amdv.c
-@@ -16756,6 +16756,18 @@
+@@ -16978,6 +16978,18 @@
  				WRITE_VPP_DV_REG
- 					(AMDV_CORE3_CLKGATE_CTRL,
+ 					(AMDV_TV_CLKGATE_CTRL,
  					0x55555555);
-+				/* SymphonyVP: the graphics layers around the
-+				 * graphics cores just powered off. A bootloader
-+				 * can leave OSD1 routed through core2a; nothing
-+				 * else sets its bypass, and the display stalls
-+				 * (all black) whenever a graphics layer is on.
-+				 */
-+				if (is_aml_t7_tvmode()) {
-+					WRITE_VPP_DV_REG_BITS(MALI_AFBCD_TOP_CTRL,
-+							      1, 14, 1); /* core2a bypass */
-+					WRITE_VPP_DV_REG_BITS(MALI_AFBCD1_TOP_CTRL,
-+							      1, 19, 1); /* core2c bypass */
-+				}
++			}
++			/* SymphonyVP: the graphics layers around the graphics
++			 * cores just powered off. A bootloader can leave OSD1
++			 * routed through core2a; nothing else sets its bypass,
++			 * and the display stalls (all black) whenever a
++			 * graphics layer is on.
++			 */
++			if (is_aml_t7_stbmode()) {
++				WRITE_VPP_DV_REG_BITS(MALI_AFBCD_TOP_CTRL,
++						      1, 14, 1); /* core2a bypass */
++				WRITE_VPP_DV_REG_BITS(MALI_AFBCD1_TOP_CTRL,
++						      1, 19, 1); /* core2c bypass */
  			}
- 			dv_mem_power_off(VPU_DOLBY0);
- 			/* tv core */
+ 			pr_info("dovi disable in uboot\n");
+ 		}

@@ -301,29 +301,24 @@ Fits the picture to your screen. **Setup > Screen**, the Screen setting:
 
 | Choice | For |
 |---|---|
-| Off | The whole picture on the whole screen. |
-| Screen Ratio | A screen of a given aspect ratio (Screen Ratio: 1.78:1, the default, up to 2.40:1), with the projector zoomed so a picture of that ratio fills it. A picture as wide as the screen or wider fills its width; a narrower one is shown as Narrower Pictures says. |
-| Image Shift | A screen where every picture's lower edge must sit at the same height, such as a constant-height screen with a top mask, or a projector whose lens is set for one picture. The picture is moved so its lower (or upper) edge lines up with the Reference picture's. |
-| Anamorphic Lens | A projector with an anamorphic lens. The black bars are cropped and the picture stretched taller by the Lens Factor (1.33 for most lenses), so a wide film fills the screen; a narrower picture (16:9) is shown as Narrower Pictures says. |
+| Off | The picture as it comes (or as a home-automation system places it). |
+| Screen Ratio | A screen of a given aspect ratio (Screen Ratio: 1.78:1, the default, up to 2.40:1), with the projector zoomed so a picture of that ratio fills it. |
+| Anamorphic Lens | A projector with an anamorphic lens. The black bars are cropped and the picture stretched taller by the Lens Factor (1.33 for most lenses), so a wide film fills the screen. |
 
-Narrower Pictures (Screen Ratio and Anamorphic Lens), for a picture narrower
-than the screen, such as 16:9 on a 2.40:1 screen or 4:3 on a 16:9 one:
+With Screen Ratio or Anamorphic Lens, a picture as wide as the screen or wider
+fills its width, and these settings add to it:
 
-| Choice | Shown |
+| Setting | What it does |
 |---|---|
-| Pillarbox | The screen's full height, black at the sides. The default. |
-| Stretch | Stretched evenly to the screen's full width and height. |
-| Panorama | The same, keeping the middle of the picture as it is and stretching the sides. |
-| Zoom to Fill | Enlarged to the screen's full width; its top and bottom are cut off. |
+| Narrower Pictures | A picture narrower than the screen, such as 16:9 on a 2.40:1 screen or 4:3 on a 16:9 one. Pillarbox (the default): the screen's full height, black at the sides. Stretch: stretched evenly to the whole screen. Panorama: the same, keeping the middle as it is and stretching the sides. Zoom to Fill: enlarged to the screen's width, its top and bottom cut off. Full Size: as large as a film of the screen's ratio, reaching past the screen's top and bottom (onto a mask). |
+| Image Shift | Off (the default): every picture centred on the screen. Bottom: every picture not the screen's height has its lower edge on the screen's, so a wider film has all its black above (for a top mask) and a Full Size one reaches up past the screen. Top: the same with the upper edge. |
+| Trim | Moves the picture a little further (positive: down), as a share of its height. |
+| Zoom | Shrinks the picture, for a screen a little smaller than the projected picture; Image Shift keeps it on the screen's edge. |
 
-Wider Pictures (Screen Ratio and Anamorphic Lens), for a picture wider than
-the screen, such as 2.76:1 on a 2.40:1 screen: Centre (the default: black
-above and below) or Bottom (its lower edge on the screen's, all the black
-above, e.g. for a top mask).
-
-Image Shift also has Reference (the aspect ratio your lens and screen are set
-for) and Align (bottom or top edge). Trim moves the picture a little further,
-and Zoom shrinks it slightly, for Image Shift and Anamorphic Lens.
+For a constant-height screen with a top mask, or a projector whose lens is set
+for one picture: Screen Ratio set to that picture's ratio, Image Shift Bottom,
+and Narrower Pictures Full Size (every picture keeps its size, its lower edge
+on one line) or Pillarbox (taller pictures shrunk to the screen).
 
 The Screen works from the picture's aspect ratio: the one a home-automation
 system that knows the film's aspect ratio tells the box (see the

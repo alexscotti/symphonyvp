@@ -29,8 +29,11 @@ first time you open one:
 
 - **Windows:** SmartScreen says "Windows protected your PC". Click "More
   info", then "Run anyway".
-- **macOS:** Gatekeeper says the app "cannot be opened". Right-click (or
-  Control-click) the app, choose "Open", then "Open" again.
+- **macOS:** Gatekeeper says "Apple could not verify SymphonyVPSetup is
+  free of malware". Click "Done" (not "Move to Trash"). Open System Settings >
+  Privacy & Security, scroll to the bottom, and next to "SymphonyVPSetup was
+  blocked" click "Open Anyway". Enter your password, then click "Open Anyway"
+  again when the app starts. This is needed only the first time.
 
 Or run from source (needs Python 3 with Tkinter, which ships with the standard
 python.org and most system Python builds):

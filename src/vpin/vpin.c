@@ -1341,10 +1341,14 @@ int main(int argc, char **argv)
 			}
 			if (ioctl(fd, TVIN_IOC_START_DEC, &parm) < 0) {
 				logf_("vpin: TVIN_IOC_START_DEC: %s", strerror(errno));
-				/* not 5 times a second for ever: every 2 s, and after 10
-				 * an exit, so systemd opens the device again */
-				next_start = now_s() + 2;
-				if (++start_fails >= 10) {
+				/* Refused when the receiver lost the signal again just
+				 * after it was read stable (an HDR to SDR change: two
+				 * restarts in 0.5 s, measured 2026-12-18): tried again
+				 * in 0.2 s, 5 times (with 2 s there the picture was
+				 * gone 2.9 s), then every 2 s, and after 15 an exit, so
+				 * systemd opens the device again */
+				next_start = now_s() + (start_fails < 5 ? 0.2 : 2);
+				if (++start_fails >= 15) {
 					logf_("vpin: capture does not start; exiting");
 					break;
 				}

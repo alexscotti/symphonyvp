@@ -41,12 +41,12 @@ You still need the `gazelle_unlock_v1.5.tar.gz` file from the
 If you would rather do the unlock by hand, follow the thread's instructions
 directly; the tool is only a convenience.
 
-Before you start, read the thread's first post:
-
-- The unlock works only up to a certain Fire OS version (the thread's title
-  gives it). Check your Cube's version (Settings > My Fire TV > About) and do
-  not let the Cube update itself before you unlock it: the thread says how.
-- The unlock resets the Cube to its factory settings.
+Before you run it, set the Cube up in Fire OS as normal: connect Ethernet,
+sign in with your Amazon account and let it install any update it offers.
+Then turn on ADB: open Settings > My Fire TV > About, select "Fire TV Cube"
+seven times, then turn on Developer Options > ADB Debugging. The tool checks
+the Cube's firmware before unlocking. The unlock resets the Cube to its
+factory settings.
 
 After the unlock, the Cube looks for a USB stick every time it is switched
 on, and starts Fire OS when there is none.

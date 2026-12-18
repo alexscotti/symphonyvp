@@ -845,10 +845,12 @@ class SetupApp:
                         "\n========================================\n"
                         " UNLOCK COMPLETE. This tool is done with the Cube.\n"
                         "========================================\n\n"
-                        "The Cube is now rebooting itself (to TWRP, then into "
-                        "Fire OS). You do NOT need to touch the TV: ignore the "
-                        "Fire OS first-time setup, and you do NOT need to pair "
-                        "the remote or sign in to Amazon.\n\n"
+                        "The Cube is now rebooting itself, to TWRP (a "
+                        "recovery screen with large buttons) and then into "
+                        "Fire OS's first-time setup. SymphonyVP does not need "
+                        "that setup finished, but keep the remote working: if "
+                        "the Cube does not start from the stick, you need it "
+                        "to get back into Fire OS. If the setup's remote search never finds the remote, hold Left + Menu + Back together for 12 seconds, wait a minute, then hold Home for 10 seconds next to the Cube.\n\n"
                         "Click Next for the last step: writing the SymphonyVP "
                         "USB stick."))
                 else:
@@ -869,14 +871,16 @@ class SetupApp:
                 # Only the final step rebooting the Cube is an expected
                 # timeout; earlier phases are real failures.
                 if phase.startswith("running gazl_ghostlock"):
-                    self.unlock_ran = True
+                    # A timeout is not proof: the script never reported
+                    # success. Only TWRP on the TV shows the unlock finished.
+                    self.unlock_ran = None
                     self._log(log,
-                        "\n========================================\n"
-                        " UNLOCK COMPLETE (the Cube rebooted itself).\n"
-                        "========================================\n\n"
-                        "Ignore the Fire OS setup on the TV -- you do not need "
-                        "the remote or an Amazon sign-in. Click Next to write "
-                        "the SymphonyVP USB stick.")
+                        "\nThe Cube stopped answering without the unlock "
+                        "reporting success. Look at the TV: if TWRP (a "
+                        "recovery screen with large buttons) appeared, the "
+                        "unlock finished. If it did not, the unlock did NOT "
+                        "run: get through Fire OS's setup, turn ADB on again "
+                        "and run the unlock once more. If the setup's remote search never finds the remote, hold Left + Menu + Back together for 12 seconds, wait a minute, then hold Home for 10 seconds next to the Cube.")
                 else:
                     self._log(log,
                         f"\nTimed out while {phase}. The unlock did NOT run. "
@@ -901,10 +905,14 @@ class SetupApp:
         self.lbl_done_status.pack(anchor="w", pady=(0, 8))
 
         ttk.Label(p, text=(
-            "The bootloader is unlocked. You can IGNORE the Fire OS setup "
-            "showing on the TV -- you do not need to pair the remote or sign "
-            "in. An unlocked Cube boots from a USB stick whenever one is "
-            "plugged in, and starts Fire OS only when none is.\n\n"
+            "An unlocked Cube boots from a USB stick whenever one is "
+            "plugged in, and starts Fire OS only when none is. SymphonyVP "
+            "does not need Fire OS's setup on the TV finished, but keep the "
+            "remote working: if the Cube starts Fire OS with the stick in, "
+            "you need it to turn ADB on again. If the remote search never "
+            "finds the remote, hold Left + Menu + Back together for 12 "
+            "seconds, wait a minute, then hold Home for 10 seconds next to "
+            "the Cube.\n\n"
             "To install SymphonyVP:\n\n"
             "1.  Download the USB image (.img.gz) from the releases page\n"
             "2.  Write it to a USB stick (8 GB+) with balenaEtcher "
@@ -931,8 +939,15 @@ class SetupApp:
             self.lbl_done_title.config(text="Setup complete!")
             self.lbl_done_status.config(
                 text="The unlock ran on the Cube and the bootloader is "
-                     "unlocked. The Fire OS setup on the TV can be ignored.",
+                     "unlocked.",
                 foreground="green")
+        elif self.unlock_ran is None:
+            self.lbl_done_title.config(text="Unlock not confirmed")
+            self.lbl_done_status.config(
+                text="The Cube stopped answering before the unlock reported "
+                     "success. If TWRP appeared on the TV, it finished; if "
+                     "not, run the unlock again.",
+                foreground="#b05a00")
         else:
             self.lbl_done_title.config(text="Unlock not confirmed")
             self.lbl_done_status.config(

@@ -921,3 +921,23 @@ def test_input_lldv_survives_the_receivers_flag_gap(monkeypatch):
         sig = vpapi.input_signal()
         assert (sig['lldv'], sig['dolby_vision'], len(reads)) == (want, want, n), seq
         assert sig['eotf'] == ('PQ' if want else 'SDR')
+
+
+def test_hdr10plus_figures_from_tonemaps_counts(monkeypatch):
+    """hdr10plus_figures follows tonemap.ko's counts: 'ok' while frames with
+    figures are counted, 'unusable' while only frames without are (a Dune Real
+    Vision 4K's packets, which never add up), nothing until the counts move."""
+    state = {'t': 'ok 10 none 5 sig 0x1: 00'}
+    monkeypatch.setattr(vpapi, 'read_text', lambda path: state['t'] if path == vpapi.HP_STATE else None)
+    monkeypatch.setattr(vpapi, '_hp_seen', {'ok': None, 'none': None, 't_ok': 0.0, 't_none': 0.0})
+    assert vpapi.hdr10plus_figures(now=1000.0) == {}, 'one reading says nothing'
+    state['t'] = 'ok 34 none 5 sig 0x1: 00'
+    assert vpapi.hdr10plus_figures(now=1001.0) == {'hdr10plus_figures': 'ok'}
+    state['t'] = 'ok 34 none 29 sig 0x1: 00'
+    assert vpapi.hdr10plus_figures(now=1003.0) == {'hdr10plus_figures': 'ok'}, 'figures within the last 5 s'
+    state['t'] = 'ok 34 none 53 sig 0x1: 00'
+    assert vpapi.hdr10plus_figures(now=1007.0) == {'hdr10plus_figures': 'unusable'}
+    assert vpapi.hdr10plus_figures(now=1020.0) == {}, 'neither count moving: not known'
+    state['t'] = None
+    assert vpapi.hdr10plus_figures(now=1021.0) == {}
+

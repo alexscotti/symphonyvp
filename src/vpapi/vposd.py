@@ -50,7 +50,7 @@ import time
 import urllib.error
 import urllib.request
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 import fonts
 
@@ -952,6 +952,90 @@ def read_messages(path):
     return [m for m in d if isinstance(m, dict) and m.get('text') and (not m.get('until') or m['until'] > now)]
 
 
+# The OSD layer is drawn as sRGB. The chip turns it into Y'CbCr with BT.709's
+# matrix whatever the output carries and blends it over the picture
+# unconverted (measured 2026-12-18 with a second box capturing the output):
+# over an HDR10 output #ffffff went out as code 937 of a PQ signal, 9600 nits,
+# the display's brightest; #ff0000 went out as BT.709 red in a BT.2020 signal;
+# and with the 3D table on (it maps the BT.2020 picture into the display's
+# gamut, after the blend) the layer was mapped as if it were BT.2020. So the
+# layer is encoded here for the signal it goes into: BT.2020 primaries, and
+# for HDR10 PQ with the layer's white at OSD_GRAPHICS_WHITE (BT.2408's
+# graphics white), no brighter than the Display Peak the box maps to.
+OSD_GRAPHICS_WHITE = 203
+OSD_GAMMA = 2.2                          # the layer's colours are for a gamma 2.2 display
+LUT3D_STATE = '/sys/module/tonemap/parameters/lut3d_state'
+_M709_2020 = ((0.627404, 0.329283, 0.043313), (0.069097, 0.919540, 0.011362), (0.016391, 0.088013, 0.895595))
+
+
+def _ycc(kr, kb):
+    kg = 1 - kr - kb
+    return ((kr, kg, kb),
+            (-kr / (2 - 2 * kb), -kg / (2 - 2 * kb), 0.5),
+            (0.5, -kg / (2 - 2 * kr), -kb / (2 - 2 * kr)))
+
+
+def _mul(a, b):
+    if isinstance(b[0], tuple):
+        return tuple(tuple(sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)) for i in range(3))
+    return tuple(sum(a[i][k] * b[k] for k in range(3)) for i in range(3))
+
+
+def _inv(m):
+    (a, b, c), (d, e, f), (g, h, i) = m
+    det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+    return ((( e * i - f * h) / det, -(b * i - c * h) / det, ( b * f - c * e) / det),
+            (-(d * i - f * g) / det, ( a * i - c * g) / det, -(a * f - c * d) / det),
+            (( d * h - e * g) / det, -(a * h - b * g) / det, ( a * e - b * d) / det))
+
+
+# R'G'B' for the chip's BT.709 matrix that give the BT.2020 matrix's Y'CbCr
+_FIX_2020 = _mul(_inv(_ycc(0.2126, 0.0722)), _ycc(0.2627, 0.0593))
+
+
+def osd_encoding(status, lut_state_path=LUT3D_STATE):
+    """How the layer is encoded for the output now: None (as drawn: BT.709
+    SDR), ('sdr2020',) (BT.2020 SDR, or the 3D table on, which takes the
+    picture as that), or ('pq', white nits) for an HDR10 output."""
+    out = status.get('output') or {}
+    if out.get('signal') == 'HDR10':
+        eng = status.get('engine') or {}
+        peak = eng.get('display_peak') if status.get('processing') != 'bypass' else None
+        return ('pq', min(OSD_GRAPHICS_WHITE, peak) if peak and peak > 0 else OSD_GRAPHICS_WHITE)
+    if out.get('colorimetry') == 'BT.2020':
+        return ('sdr2020',)
+    try:
+        lut_on = open(lut_state_path).read().startswith('on')
+    except OSError:
+        lut_on = False
+    return ('sdr2020',) if lut_on else None
+
+
+def osd_colour(c, enc):
+    """An sRGB colour (three 0..1) as the R'G'B' to put in the layer for `enc`."""
+    if not enc:
+        return tuple(c)
+    lin = _mul(_M709_2020, tuple(max(0.0, x) ** OSD_GAMMA for x in c))
+    if enc[0] == 'pq':
+        e = tuple(pq(max(0.0, x) * enc[1]) for x in lin)
+    else:
+        e = tuple(max(0.0, x) ** (1 / OSD_GAMMA) for x in lin)
+    return tuple(min(1.0, max(0.0, x)) for x in _mul(_FIX_2020, e))
+
+
+_osd_luts = {}
+
+
+def encode_layer(img, enc):
+    """The RGBA layer `img` encoded for `enc` (osd_encoding); alpha kept."""
+    if not enc:
+        return img
+    if enc not in _osd_luts:
+        _osd_luts[enc] = ImageFilter.Color3DLUT.generate(33, lambda r, g, b: osd_colour((r, g, b), enc))
+    rgb = img.convert('RGB').filter(_osd_luts[enc])
+    return Image.merge('RGBA', (*rgb.split(), img.getchannel('A')))
+
+
 def rgba(hexcolor, opacity=100):
     h = hexcolor.lstrip('#')
     return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), int(round(255 * opacity / 100)))
@@ -1026,6 +1110,7 @@ class Painter:
         self.pattern_path = os.path.join(run_dir, 'pattern.json')
         self.messages_path = os.path.join(run_dir, 'osd_draw.json')
         self.size_path = os.path.join(run_dir, 'osd_size')
+        self.lut_state_path = LUT3D_STATE
         self.font_dirs = fonts.search_dirs(font_dirs)
         self.font_path = fonts.latin_path(self.font_dirs)
         self.lang_paths = {}             # language -> font file
@@ -1088,8 +1173,10 @@ class Painter:
         bypass = status.get('processing') == 'bypass'
         pattern = read_pattern(self.pattern_path)
         messages = read_messages(self.messages_path)
+        # a test pattern is signal levels: never encoded
+        enc = None if pattern else osd_encoding(status, self.lut_state_path)
         # Only draw again when something drawn has changed.
-        sig = repr((W, H, (x0, y0, x1, y1), bypass, messages,
+        sig = repr((W, H, (x0, y0, x1, y1), bypass, messages, enc,
                     int((status.get('compare_s') or 0) + 0.99),
                     pattern and {k: pattern[k] for k in ('kind', 'level', 'size') if k in pattern},
                     show_menu and (menu.page, menu.sel, menu.top, menu.message, menu.rows(),
@@ -1127,7 +1214,7 @@ class Painter:
             data = b'0 0 0 0\n'
         else:
             x, y = bbox[0] & ~1, bbox[1]
-            crop = img.crop((x, y, bbox[2], bbox[3]))
+            crop = encode_layer(img.crop((x, y, bbox[2], bbox[3])), enc)
             data = f'{x} {y} {crop.width} {crop.height}\n'.encode() + crop.tobytes('raw', 'BGRA')
         if data == self.last:
             return

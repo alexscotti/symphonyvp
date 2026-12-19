@@ -164,6 +164,59 @@ class OsdMessagesTest(OsdTest):
 
 
 @unittest.skipIf(vposd is None, 'Pillow not installed')
+@unittest.skipIf(vposd is None, 'needs Pillow')
+class OsdEncodingTest(unittest.TestCase):
+    """The layer encoded for the signal it is blended into (the chip uses
+    BT.709's matrix on it and does not convert it for HDR)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.lut = os.path.join(self.tmp.name, 'lut3d_state')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def enc(self, signal='SDR', colorimetry='BT.709', lut='none', processing='on', peak=None):
+        with open(self.lut, 'w') as f:
+            f.write(lut + '\n')
+        st = {'output': {'signal': signal, 'colorimetry': colorimetry}, 'processing': processing}
+        if peak:
+            st['engine'] = {'display_peak': peak}
+        return vposd.osd_encoding(st, self.lut)
+
+    def test_which(self):
+        self.assertIsNone(self.enc(), 'BT.709 SDR, no table: as drawn')
+        self.assertEqual(self.enc(lut='on (loads 2)'), ('sdr2020',), 'the table takes the picture as BT.2020')
+        self.assertEqual(self.enc(colorimetry='BT.2020'), ('sdr2020',))
+        self.assertEqual(self.enc('HDR10', 'BT.2020', peak=1000), ('pq', 203), 'graphics white')
+        self.assertEqual(self.enc('HDR10', 'BT.2020', peak=140), ('pq', 140), 'no brighter than the Display Peak')
+        self.assertEqual(self.enc('HDR10', 'BT.2020', processing='bypass', peak=140), ('pq', 203),
+                         'Bypass: the display maps the picture, BT.2408 white')
+
+    def test_colours(self):
+        c = lambda rgb, enc: [round(x * 255, 1) for x in vposd.osd_colour(rgb, enc)]
+        self.assertEqual(c((1, 0, 0), None), [255, 0, 0])
+        self.assertEqual(c((1, 1, 1), ('sdr2020',)), [255, 255, 255], 'neutrals unchanged')
+        self.assertEqual(c((0.5, 0.5, 0.5), ('sdr2020',)), [127.5, 127.5, 127.5])
+        # BT.709 red in a BT.2020 signal, through the chip's BT.709 matrix:
+        # the BT.2020 Y'CbCr of (0.6274, 0.0691, 0.0164) linear
+        r = vposd.osd_colour((1, 0, 0), ('sdr2020',))
+        y = 0.2126 * r[0] + 0.7152 * r[1] + 0.0722 * r[2]
+        self.assertAlmostEqual(y, 0.2627 * 0.6274 ** (1 / 2.2) + 0.6780 * 0.0691 ** (1 / 2.2)
+                               + 0.0593 * 0.0164 ** (1 / 2.2), places=3)
+        self.assertEqual(c((1, 1, 1), ('pq', 203)), [148.1] * 3, "PQ of 203 nits: 0.5807")
+        self.assertEqual(c((0, 0, 0), ('pq', 203)), [0, 0, 0])
+
+    def test_layer(self):
+        from PIL import Image
+        img = Image.new('RGBA', (4, 1), (255, 255, 255, 128))
+        img.putpixel((1, 0), (0, 0, 0, 0))
+        self.assertIs(vposd.encode_layer(img, None), img)
+        out = vposd.encode_layer(img, ('pq', 203))
+        self.assertEqual(out.getpixel((0, 0)), (148, 148, 148, 128), 'alpha kept')
+        self.assertEqual(out.getpixel((1, 0)), (0, 0, 0, 0))
+
+
 class PictureAreaTest(unittest.TestCase):
     """The picture's rectangle on a 1920x1080 output for a 3840x2160 frame of a
     2.39 film (277-line bars), as the OSD's `within: picture` uses it."""

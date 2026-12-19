@@ -24,6 +24,17 @@ static int bin_real(int y, int u, int v)
 	return (int)(fmin(fmax(m, 0), 65535)) >> 9;
 }
 
+/* An HDR10+ packet's checksum put right after a test changes its bytes. */
+static void hp_test_sum(u8 *b)
+{
+	u8 sum = b[0] + b[1] + b[2];
+	int i;
+
+	for (i = 5; i < HP_RAW; i++)
+		sum += b[i];
+	b[4] = (u8)-sum;
+}
+
 int main(void)
 {
 	long off = 0, n = 0;
@@ -293,6 +304,7 @@ int main(void)
 		CHECK("sat_other_bits_kept", sat_lo(0xe0000000u | 1024u << 16 | 100, 2048) == (0xe0000000u | 1024u << 16 | 50), "bits lost");
 	}
 	{	/* an HDR10+ packet as the Cube's receiver handed it on (a film, 2026-12-15) */
+		/* (hp_test_sum: a changed packet's checksum put right) */
 		static const u8 raw[HP_RAW] = {
 			0x81, 0x01, 0x1b, 0x00, 0x77, 0x8b, 0x84, 0x90, 0x40, 0x01, 0x00, 0x36, 0x5d, 0x00, 0x00, 0x01,
 			0x04, 0x07, 0x2d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40 };
@@ -307,6 +319,7 @@ int main(void)
 		memcpy(b, raw, HP_RAW);		/* a curve: knee (513, 258), 3 anchors, for a 416-nit display, graphics on */
 		b[8] = 0x40 | 13 << 1; b[19] = 3 << 4 | 513 >> 6; b[20] = (513 & 63) << 2 | 258 >> 8; b[21] = 258 & 255;
 		b[22] = 10; b[23] = 20; b[24] = 30; b[25] = 99; b[31] = 0x80;
+		hp_test_sum(b);
 		ok = hp_parse(b, &h);
 		CHECK("hp_parse_curve", ok && h.flags == (VP_TM_HP_VALID | VP_TM_HP_OVERLAY) && h.target == 416 && h.knee_x == 513 &&
 		      h.knee_y == 258 && h.anchors == 3 && h.anchor[0] == 10 && h.anchor[2] == 30 && h.anchor[3] == 0,
@@ -316,8 +329,17 @@ int main(void)
 		CHECK("hp_parse_none", !hp_parse(b, &h) && h.flags == 0 && h.peak == 0, "figures from no packet");
 		memcpy(b, raw, HP_RAW); b[6] = 0x85;		/* another vendor's packet */
 		CHECK("hp_parse_other_oui", !hp_parse(b, &h) && h.flags == 0, "another vendor's packet taken");
-		memcpy(b, raw, HP_RAW); b[8] = 0x00;		/* application version 0 */
+		memcpy(b, raw, HP_RAW); b[8] = 0x00; hp_test_sum(b);	/* application version 0 */
 		CHECK("hp_parse_version", !hp_parse(b, &h), "application version 0 taken");
+		{	/* a Dune Real Vision 4K's packet (2026-12-19): its checksum does not add up */
+			static const u8 dune[HP_RAW] = {
+				0x81, 0x01, 0x1b, 0x00, 0x91, 0x8b, 0x84, 0x90, 0x40, 0x1f, 0x01, 0x1f, 0x00, 0x10, 0x1f, 0x2f,
+				0x38, 0x3b, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0 };
+
+			CHECK("hp_parse_bad_sum", !hp_parse(dune, &h) && h.flags == 0 && h.peak == 0, "a packet that fails its checksum taken");
+			memcpy(b, dune, HP_RAW); hp_test_sum(b);
+			CHECK("hp_parse_sum_mended", hp_parse(b, &h) && h.avg == 31 * 16, "the same packet with its sum right refused");
+		}
 	}
 	return fails != 0;
 }

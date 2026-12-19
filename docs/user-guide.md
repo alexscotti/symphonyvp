@@ -334,13 +334,12 @@ where it came from, and how the picture is shown.
 Aspect Ratio Switching: a film that changes its aspect ratio (IMAX scenes)
 is fitted again on the frame it changes. The box reads the black bars of
 every frame as it arrives, while the frame waits in the Look-ahead, and takes
-a new ratio once it has held for a few frames: Fast (4 frames), Normal (8,
-the default) or Careful (16); twice that when the new ratio brings more black
-bars, since a dark scene can look like one. The switch lands on the exact
-frame when the Look-ahead holds at least that many frames (Look-ahead in
-Frames: 8 for Fast, 16 for Normal, 32 is more than the box holds, so Careful
-switches a little late on a change to a wider picture); a shorter Look-ahead
-switches that much later. Off: a new ratio is taken once the bars have shown
+a new ratio once it has held for a few frames: Instant (1 frame), Fast (2),
+Normal (4, the default) or Careful (8); twice that when the new ratio brings
+more black bars, since a dark scene can look like one. The switch lands on the
+exact frame when the Look-ahead holds at least that many frames (twice the
+setting: 2 frames for Instant, 8 for Normal, 16 for Careful); a shorter
+Look-ahead switches that much later. Off: a new ratio is taken once the bars have shown
 it for a few seconds.
 
 ## Scaling

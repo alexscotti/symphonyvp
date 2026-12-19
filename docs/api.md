@@ -202,11 +202,11 @@ the screen's edge). The picture's aspect ratio is the one a controller set
 (`PUT /api/screen`), else the one the box finds from the black bars (`GET
 /api/aspect`), else the whole 16:9 frame. A controller that changes the
 projector's lens (say, to another lens memory) sets `screen_ratio` with
-`PATCH /api/processor`. `aspect_switch`: `normal` (the default), `fast`,
-`careful` or `off`: a film that changes ratio is placed anew on the frame it
+`PATCH /api/processor`. `aspect_switch`: `normal` (the default), `instant`,
+`fast`, `careful` or `off`: a film that changes ratio is placed anew on the frame it
 changes. Each frame's bars are read as it arrives, in the look-ahead, and a
-new ratio is taken from its first frame once it has held 4 (`fast`), 8
-(`normal`) or 16 (`careful`) frames, twice that when it brings more bars; the
+new ratio is taken from its first frame once it has held 1 (`instant`), 2
+(`fast`), 4 (`normal`) or 8 (`careful`) frames, twice that when it brings more bars; the
 switch is on the exact frame when the look-ahead holds that many frames, else
 that much later. A ratio that comes on without a cut (a fade) is taken after
 144 frames. Each frame is laid out with the Screen's placement for its own

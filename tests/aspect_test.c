@@ -82,7 +82,7 @@ static int first_of(const char *what)	/* the first frame whose line reads `what`
 
 int main(void)
 {
-	static const u32 holds[] = { 4, 8, 16 };
+	static const u32 holds[] = { 1, 2, 4, 8 };
 	u32 ratio[8], from[8], at[8];
 	unsigned int k;
 	int n, i0;
@@ -101,7 +101,7 @@ int main(void)
 		CHECK("tdk_open_data", 0, "tests/data/tdk_bars_imax_open.txt missing");
 	} else {
 		i0 = first_of("0 0");
-		for (k = 0; k < 3; k++) {
+		for (k = 0; k < 4; k++) {
 			char name[64];
 
 			n = run(holds[k], 144, ratio, from, at);
@@ -118,7 +118,7 @@ int main(void)
 		CHECK("tdk_close_data", 0, "missing");
 	} else {
 		i0 = first_of("70 70");
-		for (k = 0; k < 3; k++) {
+		for (k = 0; k < 4; k++) {
 			char name[64];
 
 			n = run(holds[k], 144, ratio, from, at);
@@ -133,7 +133,7 @@ int main(void)
 	if (!load("tdk_bars_dark.txt")) {
 		CHECK("tdk_dark_data", 0, "missing");
 	} else {
-		for (k = 0; k < 3; k++) {
+		for (k = 0; k < 4; k++) {
 			char name[64];
 
 			n = run(holds[k], 144, ratio, from, at);

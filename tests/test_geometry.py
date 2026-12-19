@@ -322,8 +322,9 @@ class AspectSwitchTest(unittest.TestCase):
         self.assertEqual(self.store.data['processor']['aspect_switch'], 'normal', 'the default')
         self.assertEqual(self.tmread('aspect_hold'), '0', 'Screen off: no switching')
         self.store.change(lambda d: d['processor'].update(screen_mode='ratio'))
-        self.assertEqual(self.tmread('aspect_hold'), '8')
-        for setting, frames in (('fast', '4'), ('careful', '16'), ('off', '0'), ('normal', '8')):
+        self.assertEqual(self.tmread('aspect_hold'), '4')
+        for setting, frames in (('instant', '1'), ('fast', '2'), ('careful', '8'), ('off', '0'),
+                                ('normal', '4')):
             self.store.change(lambda d: d['processor'].update(aspect_switch=setting))
             self.assertEqual(self.tmread('aspect_hold'), frames, setting)
         self.store.change(lambda d: d['processor'].update(screen_mode='off'))

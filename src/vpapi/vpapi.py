@@ -346,11 +346,12 @@ PROCESSOR_SCHEMA = [
      'help': 'Shrinks the screen the picture is fitted to about its centre, e.g. for a screen a '
              'little smaller than the projected picture.'},
     {'key': 'aspect_switch', 'group': 'SCREEN', 'label': 'Aspect Ratio Switching', 'type': 'choice',
-     'choices': [['fast', 'Fast'], ['normal', 'Normal'], ['careful', 'Careful'], ['off', 'Off']],
+     'choices': [['instant', 'Instant'], ['fast', 'Fast'], ['normal', 'Normal'], ['careful', 'Careful'],
+                 ['off', 'Off']],
      'default': 'normal', 'when': {'screen_mode': ['ratio', 'anamorphic']},
      'help': "When the film changes its aspect ratio (an IMAX scene), the picture is fitted "
              'again on the frame it changes, found ahead in the Look-ahead: a new ratio is taken '
-             'once it has held for 4 (Fast), 8 (Normal) or 16 (Careful) frames, twice that when '
+             'once it has held for 1 (Instant), 2 (Fast), 4 (Normal) or 8 (Careful) frames, twice that when '
              'it brings more black bars (a dark scene can look like one). On the exact frame '
              'with a Look-ahead of at least that many frames (Frames, below PROCESSING); a '
              'shorter one switches that much later. Off: a ratio is taken once the bars have '
@@ -504,7 +505,7 @@ def gamut_of(p):
 # tonemap.ko window_mode; the whole frame is measured in mode 4, which still finds the
 # bars, for the aspect ratio report (Aspect)
 WINDOW_MODE = {'frame': 4, 'bars': 1, 'bars_subs': 2}
-ASPECT_HOLD = {'off': 0, 'fast': 4, 'normal': 8, 'careful': 16}   # tonemap.ko aspect_hold
+ASPECT_HOLD = {'off': 0, 'instant': 1, 'fast': 2, 'normal': 4, 'careful': 8}   # tonemap.ko aspect_hold
 TONEMAP_PARAMS = '/sys/module/tonemap/parameters'
 SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1.5)}
 # Light Speed: (light_fall stops a second, light_hold share) for vpd

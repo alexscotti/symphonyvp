@@ -63,9 +63,9 @@ class TonemapLogicTest(unittest.TestCase):
     def test_aspect_switching(self):
         for n in ('asp_snap_scope', 'asp_snap_full_frame', 'asp_snap_sticks', 'asp_snap_none', 'asp_pillarbox',
                   'asp_one_side_no_pillarbox',
-                  'tdk_open_hold4', 'tdk_open_hold8', 'tdk_open_hold16',
-                  'tdk_close_hold4', 'tdk_close_hold8', 'tdk_close_hold16',
-                  'tdk_dark_hold4', 'tdk_dark_hold8', 'tdk_dark_hold16',
+                  'tdk_open_hold1', 'tdk_open_hold2', 'tdk_open_hold4', 'tdk_open_hold8',
+                  'tdk_close_hold1', 'tdk_close_hold2', 'tdk_close_hold4', 'tdk_close_hold8',
+                  'tdk_dark_hold1', 'tdk_dark_hold2', 'tdk_dark_hold4', 'tdk_dark_hold8',
                   'asp_subtitle_in_bar', 'asp_black_not_counted', 'asp_black_inside_candidate', 'asp_candidate_stick',
                   'asp_slow_without_jump', 'asp_off'):
             with self.subTest(n):

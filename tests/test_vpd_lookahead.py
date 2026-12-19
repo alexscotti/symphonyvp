@@ -84,8 +84,9 @@ class LookaheadTest(unittest.TestCase):
 
     def test_scene_break_threshold(self):
         # a change of brightness that is not a full cut (2.3 % PQ of average), with a brighter highlight after it
-        frames = [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, b74=3000) if i < 60
-                   else self.hist(b33=1000000, b96=3000)} for i in range(100)]
+        # the picture spread over 24 bins, so moving it 3 bins is no picture cut (vpd's PICTURE_CUT)
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(b74=3000, **{f'b{b}': 40000 for b in range(20, 44)}) if i < 60
+                   else self.hist(b96=3000, **{f'b{b}': 40000 for b in range(23, 47)})} for i in range(100)]
         whole = self.replay(12, frames)                 # la_cut 1: one scene, the curve rises to the highlight
         self.assertEqual(sum(whole[i]['cut'] for i in range(100)), 0, 'not a full cut')
         self.assertGreater(whole[57]['sp'], whole[40]['sp'] * 1.3)
@@ -93,6 +94,36 @@ class LookaheadTest(unittest.TestCase):
         self.assertAlmostEqual(broken[57]['sp'], broken[40]['sp'], delta=1)
         self.assertGreater(broken[60]['sp'], broken[59]['sp'] * 2)
         self.assertAlmostEqual(broken[60]['sp'], whole[60]['sp'], delta=0.02 * whole[60]['sp'])
+
+    def test_picture_cut_same_average(self):
+        # a cut between two pictures of the same average (bins 30, and 20 + 40) and unlike highlights
+        # (bin 100, then 74): the average alone sees no change; the histograms do, so it is a cut and
+        # the curve is the new shot's on its first frame, not eased to over the next second
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, b100=3000) if i < 60
+                   else self.hist(b20=500000, b40=500000, b74=3000)} for i in range(120)]
+        for la in (0, 12):
+            got = self.replay(la, frames)
+            self.assertEqual(got[60]['cut'], 1, f'lookahead {la}')
+            self.assertEqual(sum(got[i]['cut'] for i in range(120)), 1, f'lookahead {la}')
+            self.assertAlmostEqual(got[60]['sp'], got[100]['sp'], delta=0.02 * got[100]['sp'], msg=f'lookahead {la}')
+            self.assertGreater(got[59]['sp'], 2 * got[60]['sp'], f'lookahead {la}: the old shot keeps its own')
+        off = self.replay(0, frames, scene_low=0, scene_high=0)     # Scene Cut Off: no cuts at all
+        self.assertEqual(sum(off[i]['cut'] for i in range(120)), 0)
+
+    def test_flare_steps_on_its_frame(self):
+        # a dim shot (bin 60 highlight) into which a flare (bin 110, a small area) bursts at frame 60: no
+        # cut, and the shot is not darkened ahead of it; the curve changes on the flare's frame. A
+        # smaller rise (bin 70) is still risen to ahead, as before.
+        def shot(hi):
+            return [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, **{f'b{hi if i >= 60 else 60}': 3000})}
+                    for i in range(100)]
+        got = self.replay(12, shot(110))
+        sp = [got[i]['sp'] for i in range(100)]
+        self.assertEqual(sum(got[i]['cut'] for i in range(100)), 0)
+        self.assertTrue(all(abs(sp[i] - sp[40]) < 1 for i in range(40, 60)), f'held to the flare: {sp[40:61]}')
+        self.assertGreater(sp[60], 5 * sp[59], 'the flare on its own frame')
+        small = self.replay(12, shot(70))
+        self.assertGreater(small[57]['sp'], small[45]['sp'] * 1.05, 'a smaller rise is risen to ahead')
 
     def test_scene_cut_off(self):
         # Scene Cut Off (0/0): a small wobble of the average and a peak that keeps moving: no frame is a

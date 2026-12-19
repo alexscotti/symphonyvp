@@ -784,6 +784,32 @@ static void write_status(const char *path, const struct opts *o, const struct vp
 		rename(tmp, path);
 }
 
+/* Two frames' histograms apart: half the summed difference, as shares (0:
+ * the same, 1: nothing in common). */
+static double hist_far(const uint32_t *a, const uint32_t *b)
+{
+	double sa = 0, sb = 0, d = 0;
+
+	for (int i = 0; i < VP_TM_BINS; i++) {
+		sa += a[i];
+		sb += b[i];
+	}
+	if (sa <= 0 || sb <= 0)
+		return sa != sb;
+	for (int i = 0; i < VP_TM_BINS; i++)
+		d += fabs(a[i] / sa - b[i] / sb);
+	return d / 2;
+}
+
+/* A picture cut: a frame this far from the one before (hist_far). Measured
+ * on Mad Max: Fury Road (HDR10, 2026-12-19), a minute of fast cutting: every
+ * cut 0.29-0.88, every frame inside a shot (flames, sparks, a flare that
+ * multiplies the peak by 20) 0.11 or less: 0.2 is between, with room both
+ * ways (HDR10+'s own cut search, HPR_CUT, uses less). A cut the average alone misses
+ * (two shots alike in average, unlike in highlights) eased the curve from one
+ * to the other over a second or more: the picture pumped. */
+#define PICTURE_CUT 0.2
+
 /* The engine's state across frames, and what one frame gave. */
 struct engine {
 	double s_peak, s_avg;		/* smoothed, PQ; s_peak < 0: no frame yet */
@@ -796,6 +822,8 @@ struct engine {
 	double hp_top;			/* ... its scene's peak in force (PQ; 0: none), eased inside a shot */
 	double hpc[HPC_N];		/* ... and the film's curve in force (frame_hpc, eased inside a shot) */
 	int hpc_on;
+	uint32_t prev_hist[VP_TM_BINS];	/* the last measured frame's histogram (a picture cut) */
+	int have_hist;
 };
 
 struct step {
@@ -1113,6 +1141,12 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	 * delivers frames): nothing is carried over from before it. */
 	int gap = e->last_ns && f->time_ns > e->last_ns && f->time_ns - e->last_ns > GAP_NS;
 	e->last_ns = f->time_ns;
+	/* A picture cut (unless Scene Cut Off is off): a cut however alike the
+	 * two shots' averages */
+	int pic_cut = !gap && e->have_hist && o->scene_low > 0 && o->scene_high > 0 &&
+		hist_far(e->prev_hist, f->hist) > PICTURE_CUT;
+	memcpy(e->prev_hist, f->hist, sizeof(e->prev_hist));
+	e->have_hist = 1;
 	if (dv_cut || hp_cut)
 		gap = 1;
 	if (gap && e->s_peak >= 0) {
@@ -1136,6 +1170,8 @@ static int engine_frame(struct engine *e, const struct opts *o,
 		double mix = o->scene_low > 0 && o->scene_high > 0 ?
 			smoothstep(o->scene_low * 1e-2, o->scene_high * 1e-2,
 				   r->active * fabs(r->avg_pq - e->s_avg)) : 0;
+		if (pic_cut)
+			mix = 1;
 		e->s_peak += mix * (r->peak_pq - e->s_peak);
 		e->s_avg += mix * (r->avg_pq - e->s_avg);
 		e->s_raw += mix * (r->raw_peak_pq - e->s_raw);
@@ -1720,18 +1756,28 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
  *              frame;
  *              for a frame up to LA_MAX behind: p_j - s d: after a brighter
  *              frame it falls at slope s;
- *            never across a cut;
+ *            never across a cut, nor across a highlight that enters a shot
+ *            at once (LA_STEP_PQ: the curve changes on its frame);
  *   average: the mean of the scene's frames within N either side.
  * s = LA_RAMP_PQ / smoothing: the Smoothing setting is the frames a fall of
  * LA_RAMP_PQ (about 1000 to 200 nits) takes. With lookahead 0 the reactive
  * engine runs as before.
  */
 #define LA_RAMP_PQ 0.17
+/* A frame whose peak is this much above the frame before's (PQ): fire or a
+ * flare bursting into a shot. The rise ahead would darken the shot for a
+ * whole window while nothing in it has changed yet (Mad Max: Fury Road,
+ * 2026-12-19: a 100-nit shot darkened 3x over 0.9 s before a 4800-nit flare,
+ * +0.34 PQ in one frame); the curve changes on the flare's own frame instead,
+ * where the flare hides it. Sparks and flicker inside a shot rose 0.13 PQ at
+ * most and still rise ahead. */
+#define LA_STEP_PQ 0.2
 
 struct la_frame {
 	struct vp_tm_frame f;
 	struct step st;
 	unsigned int scene;		/* counts cuts */
+	unsigned int ramp;		/* counts cuts and LA_STEP_PQ rises: the rise ahead stops at a change */
 	double lvl;			/* light modulation: the level this frame needs */
 };
 
@@ -1742,6 +1788,8 @@ struct la {
 	struct la_frame past[LA_MAX];	/* the last shown, newest first */
 	unsigned int past_count;
 	unsigned int scene;
+	unsigned int ramp;
+	double last_pk;			/* the last frame in: its peak (PQ; -1: none) */
 	double fall_pk, fall_rk;	/* the fall after the scene's earlier peaks, at the last frame out (-1: none) */
 };
 
@@ -1749,6 +1797,7 @@ static void la_reset(struct la *la)
 {
 	memset(la, 0, sizeof(*la));
 	la->e.s_peak = -1;
+	la->last_pk = -1;
 }
 
 /* A captured frame into the window; 0 if empty (not measurable: dropped). */
@@ -1761,10 +1810,16 @@ static int la_push(struct la *la, const struct opts *o, const struct vp_tm_frame
 		return 0;
 	if (!engine_frame(&la->e, o, NULL, 1, f, &unused, &x->st))
 		return 0;
-	if (x->st.la_break)
+	if (x->st.la_break) {
 		la->scene++;
+		la->ramp++;
+	} else if (la->last_pk >= 0 && x->st.peak_pq - la->last_pk > LA_STEP_PQ) {
+		la->ramp++;
+	}
+	la->last_pk = x->st.peak_pq;
 	x->f = *f;
 	x->scene = la->scene;
+	x->ramp = la->ramp;
 	la->count++;
 	return 1;
 }
@@ -1785,6 +1840,11 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 		const struct la_frame *x = &la->w[(la->head + d) % LA_MAX];
 		if (x->scene != out->scene)
 			break;
+		if (x->ramp != out->ramp) {	/* a flare ahead: not risen to; the average goes on */
+			sum += x->st.curve_avg_pq;
+			m++;
+			continue;
+		}
 		double own = out->st.peak_pq, p = x->st.peak_pq;
 		pk = fmax(pk, own + (p - own) * (1 - d / (n + 1.0)));
 		rk = fmax(rk, out->st.raw_peak_pq + (x->st.raw_peak_pq - out->st.raw_peak_pq) * (1 - d / (n + 1.0)));
@@ -1852,7 +1912,7 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 #define HPR_JITTER 2
 #define HPR_SAMPLES 16
 #define HPR_AGREE 3
-#define HPR_CUT 0.12		/* half the summed difference of two frames' histograms, as shares */
+#define HPR_CUT 0.12		/* half the summed difference of two frames' histograms, as shares (hist_far) */
 
 struct hpr {
 	struct vp_tm_frame q[HPR_MAX];
@@ -1886,21 +1946,6 @@ static void hpr_init(struct hpr *h)
 {
 	memset(h, 0, sizeof(*h));
 	h->delay = -1;
-}
-
-static double hist_far(const uint32_t *a, const uint32_t *b)
-{
-	double sa = 0, sb = 0, d = 0;
-
-	for (int i = 0; i < VP_TM_BINS; i++) {
-		sa += a[i];
-		sb += b[i];
-	}
-	if (sa <= 0 || sb <= 0)
-		return sa != sb;
-	for (int i = 0; i < VP_TM_BINS; i++)
-		d += fabs(a[i] / sa - b[i] / sb);
-	return d / 2;
 }
 
 static void hpr_sample(struct hpr *h, int d)

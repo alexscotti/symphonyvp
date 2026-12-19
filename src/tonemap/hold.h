@@ -25,6 +25,9 @@ bool hold_is_queued(u32 seq);
 struct vp_tm_frame;
 /* capture.c: measure a captured frame (interrupt context: queues the work). */
 void capture_frame(struct vframe_s *vf, u32 seq);
+/* capture.c: the byte positions of the two lumas in a 4:2:2 copy's pixel
+ * pair (dw_order). */
+void capture_dw_luma(u32 *y0, u32 *y1);
 int capture_init(void);
 void capture_exit(void);
 void rec_frame(struct vframe_s *vf, u32 seq);

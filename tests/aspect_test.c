@@ -1,0 +1,206 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Host checks of src/tonemap/aspect_math.h (the aspect ratio decided frame by
+ * frame inside the look-ahead) on the bars of The Dark Knight (UHD, read from
+ * its frames at 960x540 the way the box reads its copy: tests/data/tdk_bars_*)
+ * and on synthetic ones. Built and run by tests/test_tonemap_logic.py. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "linux/types.h"
+#include "aspect_math.h"
+
+static int fails;
+#define CHECK(name, cond, ...) do { if (cond) printf("ok %s\n", name); \
+	else { fails++; printf("FAIL %s: ", name); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+#define MAXF 400
+static struct asp_reading film[MAXF];
+static int n_film;
+
+static int load(const char *name)
+{
+	char path[512], line[64];
+	const char *dir = getenv("VP_TEST_DATA");
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/%s", dir ? dir : "tests/data", name);
+	f = fopen(path, "r");
+	n_film = 0;
+	if (!f)
+		return 0;
+	while (n_film < MAXF && fgets(line, sizeof(line), f)) {
+		struct asp_reading *r = &film[n_film++];
+
+		memset(r, 0, sizeof(*r));
+		r->known = true;
+		r->w = 960;
+		r->h = 540;
+		if (!strncmp(line, "black", 5))
+			r->black = true;
+		else
+			sscanf(line, "%u %u", &r->t, &r->b);
+	}
+	fclose(f);
+	return n_film;
+}
+
+/* Every switch over the loaded film: up to 8 (ratio, from, decided at). */
+static int run(u32 hold, u32 slow, u32 *ratio, u32 *from, u32 *at)
+{
+	struct asp_state s;
+	int i, n = 0;
+
+	memset(&s, 0, sizeof(s));
+	for (i = 0; i < n_film && n < 8; i++) {
+		u32 f, r = asp_step(&s, i, &film[i], hold, slow, &f);
+
+		if (r) {
+			ratio[n] = r;
+			from[n] = f;
+			at[n++] = i;
+		}
+	}
+	return n;
+}
+
+static int first_of(const char *what)	/* the first frame whose line reads `what` */
+{
+	int i;
+
+	for (i = 0; i < n_film; i++) {
+		char s[32];
+
+		if (film[i].black)
+			snprintf(s, sizeof(s), "black");
+		else
+			snprintf(s, sizeof(s), "%u %u", film[i].t, film[i].b);
+		if (!strcmp(s, what))
+			return i;
+	}
+	return -1;
+}
+
+int main(void)
+{
+	static const u32 holds[] = { 4, 8, 16 };
+	u32 ratio[8], from[8], at[8];
+	unsigned int k;
+	int n, i0;
+
+	CHECK("asp_snap_scope", asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 960, 540, 70, 70, 0, 0 }), 0) == 240,
+	      "%u", asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 960, 540, 70, 70, 0, 0 }), 0));
+	CHECK("asp_snap_full_frame", asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 3840, 2160, 0, 0, 0, 0 }), 0) == 178, "");
+	CHECK("asp_snap_sticks", asp_snap(2395, 240) == 240 && asp_snap(2395, 0) == 239, "%u %u", asp_snap(2395, 240), asp_snap(2395, 0));
+	CHECK("asp_snap_none", asp_snap(2050, 0) == 0 && asp_snap(3310, 0) == 0, "");
+	CHECK("asp_pillarbox", asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 0, 0, 240, 240 }), 0) == 133, "");
+	CHECK("asp_one_side_no_pillarbox", asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 0, 0, 240, 0 }), 0) == 178, "");
+
+	/* 0:50-0:56: 2.40 opening titles, dark shots reaching into the bottom bar,
+	 * black, then the IMAX picture (1.78) from its first frame */
+	if (!load("tdk_bars_imax_open.txt")) {
+		CHECK("tdk_open_data", 0, "tests/data/tdk_bars_imax_open.txt missing");
+	} else {
+		i0 = first_of("0 0");
+		for (k = 0; k < 3; k++) {
+			char name[64];
+
+			n = run(holds[k], 144, ratio, from, at);
+			snprintf(name, sizeof(name), "tdk_open_hold%u", holds[k]);
+			CHECK(name, n == 2 && ratio[0] == 240 && from[0] == 0 && ratio[1] == 178 && (int)from[1] == i0 &&
+			      (int)at[1] == i0 + (int)holds[k] - 1,
+			      "%d switches; first %u from %u; second %u from %u at %u (IMAX from %d)", n, n ? ratio[0] : 0,
+			      n ? from[0] : 0, n > 1 ? ratio[1] : 0, n > 1 ? from[1] : 0, n > 1 ? at[1] : 0, i0);
+		}
+	}
+	/* 6:25-6:31: the IMAX picture, then 2.40 from one frame to the next (more
+	 * bars: twice the hold) */
+	if (!load("tdk_bars_imax_close.txt")) {
+		CHECK("tdk_close_data", 0, "missing");
+	} else {
+		i0 = first_of("70 70");
+		for (k = 0; k < 3; k++) {
+			char name[64];
+
+			n = run(holds[k], 144, ratio, from, at);
+			snprintf(name, sizeof(name), "tdk_close_hold%u", holds[k]);
+			CHECK(name, n == 2 && ratio[0] == 178 && ratio[1] == 240 && (int)from[1] == i0 &&
+			      (int)at[1] == i0 + 2 * (int)holds[k] - 1,
+			      "%d switches; second %u from %u at %u (2.40 from %d)", n, n > 1 ? ratio[1] : 0,
+			      n > 1 ? from[1] : 0, n > 1 ? at[1] : 0, i0);
+		}
+	}
+	/* 0:20-0:32: a dark scene reaching into the 2.40 bars: no switch */
+	if (!load("tdk_bars_dark.txt")) {
+		CHECK("tdk_dark_data", 0, "missing");
+	} else {
+		for (k = 0; k < 3; k++) {
+			char name[64];
+
+			n = run(holds[k], 144, ratio, from, at);
+			snprintf(name, sizeof(name), "tdk_dark_hold%u", holds[k]);
+			CHECK(name, n == 1 && ratio[0] == 240, "%d switches; last %u from %u", n, n ? ratio[n - 1] : 0,
+			      n ? from[n - 1] : 0);
+		}
+	}
+
+	/* synthetic, 1080p */
+	{
+		struct asp_state s;
+		struct asp_reading scope = { true, false, 1920, 1080, 140, 140, 0, 0 };
+		struct asp_reading full = { true, false, 1920, 1080, 0, 0, 0, 0 };
+		struct asp_reading sub = { true, false, 1920, 1080, 140, 40, 0, 0 };	/* a subtitle in the bottom bar */
+		struct asp_reading black = { true, false, 1920, 1080, 0, 0, 0, 0 };
+		struct asp_reading none = { false };
+		u32 f = 0, got = 0, i, seq = 0;
+
+		black.black = true;
+		/* a subtitle in a bar for a long time: never a switch */
+		memset(&s, 0, sizeof(s));
+		for (i = 0; i < 20; i++)
+			asp_step(&s, seq++, &scope, 8, 144, &f);
+		for (i = 0; i < 400; i++)
+			got |= asp_step(&s, seq++, &sub, 8, 144, &f);
+		CHECK("asp_subtitle_in_bar", s.cur == 240 && !got, "cur %u got %u", s.cur, got);
+		/* black frames and frames not read inside a candidate: counted neither way */
+		memset(&s, 0, sizeof(s));
+		seq = 0;
+		for (i = 0; i < 20; i++)
+			asp_step(&s, seq++, &scope, 8, 144, &f);
+		got = 0;
+		for (i = 0; i < 4; i++)
+			got |= asp_step(&s, seq++, &full, 8, 144, &f);
+		asp_step(&s, seq++, &black, 8, 144, &f);
+		asp_step(&s, seq++, &none, 8, 144, &f);
+		for (i = 0; i < 3; i++)
+			got |= asp_step(&s, seq++, &full, 8, 144, &f);
+		CHECK("asp_black_not_counted", !got && s.cur == 240, "got %u", got);
+		got = asp_step(&s, seq++, &full, 8, 144, &f);
+		CHECK("asp_black_inside_candidate", got == 178 && f == 20, "got %u from %u", got, f);
+		/* a ratio that comes on without a jump: taken after `slow` frames */
+		{
+			struct asp_reading creep = scope;
+			u32 when = 0;
+
+			memset(&s, 0, sizeof(s));
+			seq = 0;
+			for (i = 0; i < 20; i++)
+				asp_step(&s, seq++, &scope, 8, 144, &f);
+			for (creep.t = 140; creep.t > 0; creep.t -= 2, creep.b -= 2)	/* opens up slowly */
+				asp_step(&s, seq++, &creep, 8, 144, &f);
+			creep.t = creep.b = 0;
+			got = 0;
+			for (i = 0; i < 200 && !got; i++, seq++) {
+				got = asp_step(&s, seq, &creep, 8, 144, &f);
+				when = seq;
+			}
+			CHECK("asp_slow_without_jump", got == 178 && when - f == 143, "got %u from %u at %u", got, f, when);
+		}
+		/* off */
+		memset(&s, 0, sizeof(s));
+		got = 0;
+		for (i = 0; i < 300; i++)
+			got |= asp_step(&s, i, i < 100 ? &scope : &full, 0, 144, &f);
+		CHECK("asp_off", !got && !s.cur, "got %u", got);
+	}
+	return fails != 0;
+}

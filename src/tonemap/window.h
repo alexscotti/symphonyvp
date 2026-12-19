@@ -16,6 +16,12 @@ static char bars[48] = "";
 static char bars_state[48] = "off";
 static char crop[48] = "";
 static char crop_seen[48] = "";
+#ifndef VP_ASPECT_H
+static const char *crop_now(void)	/* aspect.h: the placed frame's crop while it places them */
+{
+	return crop;
+}
+#endif
 static u32 crop_t, crop_l, crop_b, crop_r;
 static bool flip;			/* rows searched from the bottom (crop_t > crop_b) */
 
@@ -284,10 +290,10 @@ static bool measure_window_do(const int *hist, u32 pixels, u32 *cur, u32 *want, 
 		*why = fresh ? W_MANUAL : W_NOT_FRESH;
 		return fresh;
 	}
-	if (strncmp(crop, crop_seen, sizeof(crop_seen))) {	/* a new crop: learn again */
+	if (strncmp(crop_now(), crop_seen, sizeof(crop_seen))) {	/* a new crop: learn again */
 		unsigned int t = 0, l = 0, b = 0, r = 0;
 
-		memcpy(crop_seen, crop, sizeof(crop_seen));
+		memcpy(crop_seen, crop_now(), sizeof(crop_seen));
 		crop_seen[sizeof(crop_seen) - 1] = 0;
 		if (sscanf(crop_seen, "%u %u %u %u", &t, &l, &b, &r) != 4 ||
 		    t > 8191 || l > 8191 || b > 8191 || r > 8191)	/* past any frame: none */

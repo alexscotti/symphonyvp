@@ -26,7 +26,8 @@ class TonemapLogicTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.results = {}
-        for src in ('tonemap_logic_test.c', 'tonemap_window_test.c', 'inbars_test.c', 'fbars_test.c'):
+        for src in ('tonemap_logic_test.c', 'tonemap_window_test.c', 'inbars_test.c', 'fbars_test.c',
+                    'aspect_test.c'):
             exe = os.path.join(cls.tmp.name, src[:-2])
             subprocess.run([cc(), '-O2', '-fwrapv', '-std=gnu11',  # the kernel's -fno-strict-overflow
                             '-Wall', '-Werror', '-Wno-unused-function', '-Wno-unused-variable',
@@ -58,6 +59,17 @@ class TonemapLogicTest(unittest.TestCase):
             with self.subTest(n):
                 self.check(n)
 
+
+    def test_aspect_switching(self):
+        for n in ('asp_snap_scope', 'asp_snap_full_frame', 'asp_snap_sticks', 'asp_snap_none', 'asp_pillarbox',
+                  'asp_one_side_no_pillarbox',
+                  'tdk_open_hold4', 'tdk_open_hold8', 'tdk_open_hold16',
+                  'tdk_close_hold4', 'tdk_close_hold8', 'tdk_close_hold16',
+                  'tdk_dark_hold4', 'tdk_dark_hold8', 'tdk_dark_hold16',
+                  'asp_subtitle_in_bar', 'asp_black_not_counted', 'asp_black_inside_candidate',
+                  'asp_slow_without_jump', 'asp_off'):
+            with self.subTest(n):
+                self.check(n)
 
     def test_tunnel_copy(self):
         for n in ('tun_at word 0', 'tun_at word 1', 'tun_at line end',

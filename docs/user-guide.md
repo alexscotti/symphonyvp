@@ -244,8 +244,9 @@ are almost all 24 fps, so for films alone it is one fixed delay; set the AVR
 for 24 fps, and the sound will be off for anything at another rate (sound
 through the box follows the delay at every rate).
 
-The look-ahead is for pictures the box tone maps. An SDR picture, and any
-picture with Processing on Bypass, is shown without it, whatever the setting.
+Every picture is held the same, SDR too: an SDR picture is not tone
+mapped, but its black bars are found ahead (Aspect Ratio Switching, under
+Screen). With Processing on Bypass no frames are held.
 
 The frames held stay in the box's memory, and a 2160p picture that arrives as
 YCbCr 4:2:2 takes more of it a frame (it is kept at 12 bits), so fewer of
@@ -327,9 +328,20 @@ on one line) or Pillarbox (taller pictures shrunk to the screen).
 The Screen works from the picture's aspect ratio: the one a home-automation
 system that knows the film's aspect ratio tells the box (see the
 [API](api.md), `/api/screen`), else the one the box finds from the picture's
-black bars (it takes a few seconds to settle on a new film), else the whole
-16:9 frame. The page shows the ratio in use, where it came from, and how the
-picture is shown.
+black bars, else the whole 16:9 frame. The page shows the ratio in use,
+where it came from, and how the picture is shown.
+
+Aspect Ratio Switching: a film that changes its aspect ratio (IMAX scenes)
+is fitted again on the frame it changes. The box reads the black bars of
+every frame as it arrives, while the frame waits in the Look-ahead, and takes
+a new ratio once it has held for a few frames: Fast (4 frames), Normal (8,
+the default) or Careful (16); twice that when the new ratio brings more black
+bars, since a dark scene can look like one. The switch lands on the exact
+frame when the Look-ahead holds at least that many frames (Look-ahead in
+Frames: 8 for Fast, 16 for Normal, 32 is more than the box holds, so Careful
+switches a little late on a change to a wider picture); a shorter Look-ahead
+switches that much later. Off: a new ratio is taken once the bars have shown
+it for a few seconds.
 
 ## Scaling
 

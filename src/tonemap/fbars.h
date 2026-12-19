@@ -31,9 +31,12 @@
 #endif
 #define FB_EVERY	6		/* 4 readings a second at 24p */
 
+enum fb_kind { FB_TUN, FB_DW, FB_P10 };
 static struct fb_job {
 	unsigned long phys;
-	bool dw;			/* the 4:2:2 copy (2 bytes a pixel), not the tunnel's */
+	enum fb_kind kind;		/* the tunnel's 3 bytes a pixel, the 4:2:2 copy's 2, or
+					 * a whole 10-bit 4:2:2 frame's 5 a pixel pair */
+	u32 seq;			/* the captured frame's count (aspect.h) */
 	u32 stride, w, h;		/* the stored picture read: bytes a line, pixels, lines */
 	u32 fw, fh;			/* the frame */
 } fb_job;
@@ -65,19 +68,45 @@ static unsigned int fb_luma_dw(void *c, u32 x, u32 y)
 	return f->base[(size_t)y * f->stride + (x & ~1u) * 2 + (x & 1 ? f->y1 : f->y0)];
 }
 
-/* Interrupt context: a tunnel or compressed frame, if it is to be read.
+/* A whole 10-bit 4:2:2 frame (1080p and smaller, not compressed): a pixel
+ * pair in 5 bytes, Cr Y1 Cb Y0 from the top bit, in 8-byte words stored last
+ * byte first (as vdwdump/grab read it on the Cube); luma's top 8 bits. */
+static unsigned int fb_luma_p10(void *c, u32 x, u32 y)
+{
+	const struct fb_ctx *f = c;
+	const u8 *row = f->base + (size_t)y * f->stride;
+	u32 p = (x >> 1) * 5;
+
+	if (x & 1)		/* Y1: bits 29-20 */
+		return ((row[tun_at(p + 1)] << 8 | row[tun_at(p + 2)]) >> 6) & 255;
+	return ((row[tun_at(p + 3)] & 3) << 6) | (row[tun_at(p + 4)] >> 2);	/* Y0: bits 9-0 */
+}
+
+/* A whole 10-bit 4:2:2 frame, read only for aspect ratio switching (the
+ * histogram's search finds its bars otherwise). */
+static bool fb_p10(const struct vframe_s *vf)
+{
+	const struct canvas_config_s *c = &vf->canvas0_config[0];
+
+	return READ_ONCE(aspect_hold) && !(vf->type & VIDTYPE_COMPRESS) && (vf->type & VIDTYPE_VIU_422) &&
+	       !(vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) && c->width == vf->width * 5 / 2 && !(vf->width & 1);
+}
+
+/* Interrupt context: a tunnel or compressed frame, if it is to be read (every
+ * frame while aspect ratio switching is on: aspect.h decides on each).
  * true: it is one (the histogram's search is not for it). */
-static bool fbars_frame(struct vframe_s *vf)
+static bool fbars_frame(struct vframe_s *vf, u32 seq)
 {
 	const struct canvas_config_s *c = &vf->canvas0_config[0];
 	struct fb_job j;
 	unsigned long flags;
 
 	bool tunnel = (vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) && (vf->type & VIDTYPE_VIU_444);
+	bool p10 = !tunnel && fb_p10(vf);
 
-	if (!tunnel && !(vf->type & VIDTYPE_COMPRESS))
+	if (!tunnel && !p10 && !(vf->type & VIDTYPE_COMPRESS))
 		return false;
-	if (++fb_count % FB_EVERY)
+	if (++fb_count % (READ_ONCE(aspect_hold) ? 1 : FB_EVERY))
 		return true;
 	if (vf->plane_num != 1 || !c->phy_addr || c->block_mode || !vf->width || !vf->height ||
 	    (vf->type & VIDTYPE_INTERLACE) || vf->height > vf->width) {
@@ -88,8 +117,12 @@ static bool fbars_frame(struct vframe_s *vf)
 	j.stride = c->width;
 	j.w = vf->width;
 	j.h = vf->height;
-	j.dw = !tunnel;
-	if (j.dw) {					/* the 4:2:2 copy */
+	j.seq = seq;
+	j.kind = tunnel ? FB_TUN : p10 ? FB_P10 : FB_DW;
+	if (j.kind == FB_P10) {				/* the whole frame */
+		j.fw = vf->width;
+		j.fh = vf->height;
+	} else if (j.kind == FB_DW) {			/* the 4:2:2 copy */
 		if (!(vf->type & VIDTYPE_VIU_422) || c->width < vf->width * 2) {
 			fb_skip++;
 			return true;
@@ -124,6 +157,7 @@ static bool fbars_frame(struct vframe_s *vf)
 static void fb_measure(const struct fb_job *j)
 {
 	struct fb_ctx f;
+	struct asp_reading rd = { 0 };
 	u32 bars[4], ys = max_t(u32, 2, j->h / 135);	/* 8 at 1080 */
 	u64 t0 = ktime_get_ns();
 	u8 *base;
@@ -137,9 +171,15 @@ static void fb_measure(const struct fb_job *j)
 	f.base = base;
 	f.stride = j->stride;
 	capture_dw_luma(&f.y0, &f.y1);
-	if (!fb_bars(j->dw ? fb_luma_dw : fb_luma, &f, j->w, j->h, max_t(u32, 2, j->w / 480), ys, READ_ONCE(in_black_code), bars)) {
+	rd.known = true;
+	rd.w = j->fw;
+	rd.h = j->fh;
+	if (!fb_bars(j->kind == FB_DW ? fb_luma_dw : j->kind == FB_P10 ? fb_luma_p10 : fb_luma, &f, j->w, j->h,
+		     max_t(u32, 2, j->w / 480), ys, READ_ONCE(in_black_code), bars)) {
 		fb_black++;
 		scnprintf(in_state, sizeof(in_state), "black %ux%u", j->fw, j->fh);
+		rd.black = true;
+		asp_feed(j->seq, &rd);
 		return;
 	}
 	if (j->fw != j->w || j->fh != j->h) {		/* the copy: back to the frame */
@@ -148,6 +188,11 @@ static void fb_measure(const struct fb_job *j)
 		bars[2] = bars[2] * j->fw / j->w;
 		bars[3] = bars[3] * j->fw / j->w;
 	}
+	rd.t = bars[0];
+	rd.b = bars[1];
+	rd.l = bars[2];
+	rd.r = bars[3];
+	asp_feed(j->seq, &rd);
 	scnprintf(in_bars, sizeof(in_bars), "%u %u %u %u %ux%u", bars[0], bars[1], bars[2], bars[3], j->fw, j->fh);
 	scnprintf(in_state, sizeof(in_state), "found %ux%u", j->fw, j->fh);
 	WRITE_ONCE(in_cycles, in_cycles + 1);
@@ -169,7 +214,7 @@ static int fb_thread(void *arg)
 			have = true;
 		}
 		spin_unlock_irqrestore(&fb_lock, flags);
-		if (have && READ_ONCE(in_search))
+		if (have && (READ_ONCE(in_search) || READ_ONCE(aspect_hold)))
 			fb_measure(&j);
 		spin_lock_irqsave(&fb_lock, flags);
 		fb_pending = false;

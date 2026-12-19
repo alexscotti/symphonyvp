@@ -168,6 +168,7 @@ static struct vframe_s *hold_get(void *arg)
 			WRITE_ONCE(taken_us, (u32)div_u64(sched_clock() - vf->ready_clock[0], 1000));
 		WRITE_ONCE(shown_seq, qseq[q_head]);
 		WRITE_ONCE(shown_vf, q[q_head]);
+		hold_frame_out(vf, qseq[q_head]);
 		q_head = (q_head + 1) % HOLD_MAX;
 		q_count--;
 		n_out++;

@@ -1,0 +1,96 @@
+SymphonyVP: a placement carried by the frame
+
+tonemap.ko's look-ahead hold knows, before a frame is shown, which aspect
+ratio its picture has; switching the Screen's placement through the video
+layer's own crop and window (sysfs, from vpin) lands up to a second late and
+on no particular frame. With this the hold puts the placement on the frame.
+
+  vp_place_set(tag, crop[4], win[4], wide)  a placement: the crop (source
+      pixels: top left bottom right), the window (output pixels: x y width
+      height) and the screen mode (VIDEO_WIDEOPTION_*); tag never 0, kept in
+      slot tag % 32
+
+A frame whose pic_mode.provider is VP_PLACE_PROVIDER (0x5650, outside the
+enum's values) and whose pic_mode.custom_ar is a tag set is laid out with
+that placement instead of the layer's own (VD1 only). Stock code already lays
+a frame out again when its pic_mode differs from the frame before
+(is_vframe_changed), so the placement changes on that frame. Without such a
+frame nothing changes: no stock path sets that provider. The export is named
+vp_* (src/kernel/inner.sh allows only such additions).
+
+--- a/common_drivers/drivers/media/video_sink/vpp.c
++++ b/common_drivers/drivers/media/video_sink/vpp.c
+@@ -60,6 +60,50 @@
+ #ifdef CONFIG_AMLOGIC_MEDIA_VRR
+ #include <linux/amlogic/media/vrr/vrr.h>
+ #endif
++
++/* SymphonyVP: a placement carried by the frame. A frame whose
++ * pic_mode.provider is VP_PLACE_PROVIDER names, in pic_mode.custom_ar, a
++ * placement set with vp_place_set: the crop (source pixels: top left bottom
++ * right), the video layer's window (output pixels: x y width height) and the
++ * screen mode, used for that frame instead of the layer's own. A frame whose
++ * placement differs from the one before is laid out again (is_vframe_changed
++ * compares pic_mode), so a placement changes on exactly the frame that names
++ * it. tonemap.ko's look-ahead hold names them (aspect ratio switching). */
++#define VP_PLACE_PROVIDER 0x5650
++#define VP_PLACE_SLOTS 32
++static struct vp_place_s {
++	u32 tag;
++	int crop[4], win[4];
++	u32 wide;
++} vp_place[VP_PLACE_SLOTS];
++static DEFINE_SPINLOCK(vp_place_lock);
++
++/* tag: never 0; the slot is tag % VP_PLACE_SLOTS, the tag itself checked. */
++void vp_place_set(u32 tag, const int *crop, const int *win, u32 wide)
++{
++	struct vp_place_s *p = &vp_place[tag % VP_PLACE_SLOTS];
++	unsigned long flags;
++
++	spin_lock_irqsave(&vp_place_lock, flags);
++	p->tag = tag;
++	memcpy(p->crop, crop, sizeof(p->crop));
++	memcpy(p->win, win, sizeof(p->win));
++	p->wide = wide;
++	spin_unlock_irqrestore(&vp_place_lock, flags);
++}
++EXPORT_SYMBOL(vp_place_set);
++
++static bool vp_place_get(u32 tag, struct vp_place_s *out)
++{
++	unsigned long flags;
++	bool ok;
++
++	spin_lock_irqsave(&vp_place_lock, flags);
++	*out = vp_place[tag % VP_PLACE_SLOTS];
++	spin_unlock_irqrestore(&vp_place_lock, flags);
++	ok = tag && out->tag == tag && out->win[2] > 1 && out->win[3] > 1;
++	return ok;
++}
+ 
+ #define MAX_NONLINEAR_FACTOR    0x40
+ #define MAX_NONLINEAR_T_FACTOR    100
+@@ -5587,6 +5631,22 @@
+ 		local_input.crop_right = vf->pic_mode.he;
+ 	}
+ 
++	if ((int)vf->pic_mode.provider == VP_PLACE_PROVIDER && local_input.layer_id == 0) {
++		struct vp_place_s p;
++
++		if (vp_place_get(vf->pic_mode.custom_ar, &p)) {
++			local_input.crop_top = p.crop[0];
++			local_input.crop_left = p.crop[1];
++			local_input.crop_bottom = p.crop[2];
++			local_input.crop_right = p.crop[3];
++			local_input.layer_left = p.win[0];
++			local_input.layer_top = p.win[1];
++			local_input.layer_width = p.win[2];
++			local_input.layer_height = p.win[3];
++			wide_mode = p.wide;
++		}
++	}
++
+ 	if (!local_input.pps_support)
+ 		wide_mode = VIDEO_WIDEOPTION_NORMAL;
+ 

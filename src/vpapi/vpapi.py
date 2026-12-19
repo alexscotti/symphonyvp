@@ -274,15 +274,17 @@ PROCESSOR_SCHEMA = [
      'default': 50, 'when': {'lookahead_unit': 'time'},
      'help': 'How far ahead the box looks: each frame is shown this long after it arrives, so '
              'the curve for it is made knowing the frames that follow. The picture is delayed by '
-             'this, at every frame rate. Not for an SDR picture or with Processing on Bypass: '
-             'nothing is tone mapped then, and no frames are held.'},
+             'this, at every frame rate. An SDR picture is held the same (it is not tone mapped, '
+             'but its bars are found ahead: Aspect Ratio Switching). None with Processing on '
+             'Bypass.'},
     {'key': 'lookahead', 'group': 'PROCESSING', 'label': 'Look-ahead', 'type': 'choice',
      'unit': 'frames', 'choices': [[n, f'{n} frames' if n else 'Off'] for n in (0, 2, 4, 6, 8, 10, 12, 16, 20, 24)],
      'default': 0, 'when': {'lookahead_unit': 'frames'},
      'help': 'Frames held between the input and the output, so the curve for each frame is made '
              'knowing the frames that follow. Delays the picture by that many frames, a time that '
-             'depends on the frame rate (the Dashboard shows it). Not for an SDR picture or with '
-             'Processing on Bypass: nothing is tone mapped then, and no frames are held.'},
+             'depends on the frame rate (the Dashboard shows it). An SDR picture is held the same (it '
+             'is not tone mapped, but its bars are found ahead: Aspect Ratio Switching). None with '
+             'Processing on Bypass.'},
     {'key': 'osd_timeout', 'group': 'PROCESSING', 'label': 'Menu Timeout', 'type': 'choice',
      'unit': 's', 'choices': [[5, '5 s'], [10, '10 s'], [20, '20 s'], [30, '30 s']], 'default': 10,
      'help': "The on-screen menu (the Cube remote's Menu key) closes itself after this long "
@@ -343,6 +345,16 @@ PROCESSOR_SCHEMA = [
      'min': 85, 'max': 100, 'step': 0.5, 'default': 100, 'when': {'screen_mode': ['ratio', 'anamorphic']},
      'help': 'Shrinks the screen the picture is fitted to about its centre, e.g. for a screen a '
              'little smaller than the projected picture.'},
+    {'key': 'aspect_switch', 'group': 'SCREEN', 'label': 'Aspect Ratio Switching', 'type': 'choice',
+     'choices': [['fast', 'Fast'], ['normal', 'Normal'], ['careful', 'Careful'], ['off', 'Off']],
+     'default': 'normal', 'when': {'screen_mode': ['ratio', 'anamorphic']},
+     'help': "When the film changes its aspect ratio (an IMAX scene), the picture is fitted "
+             'again on the frame it changes, found ahead in the Look-ahead: a new ratio is taken '
+             'once it has held for 4 (Fast), 8 (Normal) or 16 (Careful) frames, twice that when '
+             'it brings more black bars (a dark scene can look like one). On the exact frame '
+             'with a Look-ahead of at least that many frames (Frames, below PROCESSING); a '
+             'shorter one switches that much later. Off: a ratio is taken once the bars have '
+             'shown it for some seconds.'},
     {'key': 'scaling', 'group': 'SCALING', 'label': 'Scaling Filter', 'type': 'choice',
      'choices': [['auto', 'Automatic'], ['lanczos', 'Lanczos (sharp)'], ['bicubic', 'Bicubic'],
                  ['mitchell', 'Mitchell'], ['soft', 'Soft (B-spline)'], ['bilinear', 'Bilinear']],
@@ -492,6 +504,7 @@ def gamut_of(p):
 # tonemap.ko window_mode; the whole frame is measured in mode 4, which still finds the
 # bars, for the aspect ratio report (Aspect)
 WINDOW_MODE = {'frame': 4, 'bars': 1, 'bars_subs': 2}
+ASPECT_HOLD = {'off': 0, 'fast': 4, 'normal': 8, 'careful': 16}   # tonemap.ko aspect_hold
 TONEMAP_PARAMS = '/sys/module/tonemap/parameters'
 SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1.5)}
 # Light Speed: (light_fall stops a second, light_hold share) for vpd
@@ -604,8 +617,6 @@ class Store:
         self.rate = None                 # the input's frame rate, last seen (look-ahead in time)
         self.buffers = None              # vdin0's buffers for the input captured (follow_buffers)
         self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
-        self.sdr = False                 # the input is SDR: nothing to look ahead for (follow_eotf)
-        self.sdr_seen = 0                # readings in a row that differ from self.sdr
         self.picture_live = None         # the picture's delay measured now, ms (follow_picture)
         self.lldv_served = None          # the target in the EDID the input presents (None: not known yet)
         self.data = self._load()
@@ -771,6 +782,8 @@ class Store:
                           '1' if bypass else '2', 'processing')
         self._write_param(os.path.join(self.tonemap_params, 'lookahead'),
                           str(self.lookahead_frames()), 'lookahead')
+        self._write_param(os.path.join(self.tonemap_params, 'aspect_hold'),
+                          str(self.aspect_hold()), 'aspect_switch')
         self._write_param(os.path.join(self.tonemap_params, 'window_mode'),
                           str(WINDOW_MODE[p['measure']]), 'measure')
         # the gain indexed by luminance, and the captured frames' luminance measured for it
@@ -849,11 +862,21 @@ class Store:
     def lookahead_frames(self, rate=None):
         if self.low_latency_left() > 0:
             return 0
-        # Nothing is tone mapped: an SDR input, or Processing set to Bypass
-        # (not a Compare, which comes back in seconds)
-        if self.sdr or self.data['processor'].get('processing') == 'bypass':
+        # Processing set to Bypass (not a Compare, which comes back in
+        # seconds). An SDR input is held like any other: its frames are not
+        # tone mapped, but the bars are found ahead (aspect ratio switching).
+        if self.data['processor'].get('processing') == 'bypass':
             return 0
         return lookahead_frames_of(self.data['processor'], rate or self.rate, self.buffers)
+
+    def aspect_hold(self):
+        """tonemap.ko's aspect_hold: the frames a new ratio holds before it is
+        taken, while the Screen is on (0: switching off; the Screen then
+        follows the bars by the vote, Aspect)."""
+        proc = self.data['processor']
+        if proc.get('screen_mode', 'off') == 'off':
+            return 0
+        return ASPECT_HOLD.get(proc.get('aspect_switch', 'normal'), 0)
 
     def low_latency_left(self):
         return max(0.0, self.low_latency_until - time.monotonic())
@@ -919,27 +942,6 @@ class Store:
             return
         with self.lock:
             self.lldv = lldv
-            self.write_engine()
-
-    def follow_eotf(self, eotf, dolby_vision=False):
-        """The input's transfer function now ('SDR', 'PQ', 'HLG'; None: no
-        signal, the last one kept). An SDR picture is not tone mapped, so no
-        frames are held for it: the look-ahead would only delay it. Dolby
-        Vision is not SDR, whatever its transfer function reads (the
-        display-led kind arrives in an 8-bit RGB signal marked SDR). Taken
-        after two readings in a row (a source names its HDR a moment after
-        the picture starts)."""
-        if not eotf:
-            return
-        sdr = eotf == 'SDR' and not dolby_vision
-        if sdr == self.sdr:
-            self.sdr_seen = 0
-            return
-        self.sdr_seen += 1
-        if self.sdr_seen < 2:
-            return
-        with self.lock:
-            self.sdr, self.sdr_seen = sdr, 0
             self.write_engine()
 
     def follow_rate(self, rate):
@@ -2695,6 +2697,11 @@ class Aspect:
     The tone mapper's bars (standard Dolby Vision) are taken as centred, and a
     ratio once it has been the same for STABLE_S.
 
+    With Aspect Ratio Switching on (tonemap.ko's aspect_hold), the input's
+    ratio is tonemap.ko's instead (aspect_now: the ratio of the frame shown,
+    decided frame by frame in the look-ahead, from the frame it starts on;
+    `source` lookahead), as soon as it has one; the bars are still reported.
+
     A new frame size (another input or mode) starts again from `searching`."""
     STABLE_S = 3.0
     STALE_S = 2.0
@@ -2714,6 +2721,7 @@ class Aspect:
         self.history = []                       # [(time, the standard ratio voted)]
         self.detected = None                    # (ratio, since) taken
         self.candidate = None                   # (ratio, since) seen
+        self.ahead = False                      # the ratio is tonemap.ko's, decided in the look-ahead
         self.last = {'state': 'unavailable', 'ratio': None, 'measured': None, 'bars': None,
                      'frame': None, 'source': None, 'since_s': None}
 
@@ -2729,7 +2737,7 @@ class Aspect:
                 'measured': round(measured, 3) if measured else None,
                 'bars': dict(zip(('top', 'bottom', 'left', 'right'), bars)) if bars else None,
                 'frame': {'width': self.frame[0], 'height': self.frame[1]} if self.frame else None,
-                'source': self.source if state != 'unavailable' else None,
+                'source': None if state == 'unavailable' else 'lookahead' if self.ahead else self.source,
                 'since_s': since}
 
     def update(self, now=None):
@@ -2746,6 +2754,27 @@ class Aspect:
     def _reset(self):
         self.detected = self.candidate = None
         self.history = []
+        self.ahead = False
+
+    def _lookahead_ratio(self):
+        """The ratio tonemap.ko gives the frame shown (Aspect Ratio Switching,
+        aspect_now), or None: switching off, or no ratio decided yet."""
+        hold = self._param('aspect_hold')
+        if not hold.isdigit() or int(hold) == 0:
+            return None
+        v = _ints(self._param('aspect_now'), 3)
+        if not v or v[0] <= 0:
+            return None
+        r = v[0] / 100
+        return r if r in KNOWN_RATIOS else None
+
+    def _take_ahead(self, now, ratio):
+        if self.detected is None or self.detected[0] != ratio or not self.ahead:
+            if self.detected is None or self.detected[0] != ratio:
+                self.detected = (ratio, now)
+                print(f'vpapi: aspect: {ratio:.2f} (look-ahead: from its first frame)', flush=True)
+            self.ahead = True
+            self.history = []
 
     def _new_frame(self, w, h, source):
         if (w, h) != self.frame or source != self.source:
@@ -2788,6 +2817,11 @@ class Aspect:
         except (IndexError, ValueError):
             return self._view('detected' if self.detected else 'searching', now)
         self._new_frame(w, h, 'input')
+        ahead = self._lookahead_ratio()
+        if ahead is not None:
+            self._take_ahead(now, ahead)
+        elif self.ahead:                        # switching turned off: the vote again
+            self._reset()
         held = 'detected' if self.detected else 'searching'
         if state[0] != 'found' or now - self.cycles_at > self.STALE_S:
             return self._view(held, now)        # searching, a black frame: hold
@@ -2799,6 +2833,8 @@ class Aspect:
         if w - side <= 0 or h - t - b <= 0:
             return self._view(held, now, bars=v)
         raw = (w - side) / (h - t - b)
+        if ahead is not None:                   # reported; the ratio is tonemap.ko's
+            return self._view(held, now, raw, v)
         self.history = [x for x in self.history if now - x[0] <= self.HISTORY_S]
         # within STICK of the ratio taken: a vote for it (2.39 and 2.40 are a
         # row apart at 1080; a bar read a row deeper must not change it)
@@ -2864,8 +2900,9 @@ class Screen:
     are measured on the shown picture) and dropped when the search starts
     again (another input or mode) or the input goes."""
 
-    def __init__(self, store, geometry):
+    def __init__(self, store, geometry, run_dir=None):
         self.store, self.geometry = store, geometry
+        self.placements_path = os.path.join(run_dir, 'placements') if run_dir else None
         self.client_ratio = None
         self.detected_ratio = None
         self.lock = threading.Lock()
@@ -2888,7 +2925,35 @@ class Screen:
     def refresh(self):
         st = self.state()
         self.geometry.set_auto(st['placement'])
+        self.publish_placements(st)
         return st
+
+    def placements(self, st=None):
+        """The placement of each standard ratio, for tonemap.ko's switching on
+        the frame (vpin hands them on): while the mode is on, Aspect Ratio
+        Switching is not off and no controller has set the ratio. Else none:
+        every frame is laid out the one way (the geometry file)."""
+        st = st or self.state()
+        proc = self.store.data['processor']
+        if st['mode'] == 'off' or st['source'] == 'controller' or \
+           proc.get('aspect_switch', 'normal') == 'off':
+            return []
+        return [(r, screen_placement(st['mode'], r, proc)) for r in KNOWN_RATIOS]
+
+    def publish_placements(self, st=None):
+        if not self.placements_path:
+            return
+        text = ''.join('{} crop {} {} {} {} window {} {} {} {} stretch {}\n'.format(
+            round(r * 100), *pl['crop'], *pl['window'], pl['stretch']) for r, pl in self.placements(st))
+        try:
+            if read_text(self.placements_path) == text:
+                return
+            os.makedirs(os.path.dirname(self.placements_path), exist_ok=True)
+            with open(self.placements_path + '.tmp', 'w') as f:
+                f.write(text)
+            os.replace(self.placements_path + '.tmp', self.placements_path)
+        except OSError as e:
+            print(f'vpapi: placements: {e}', flush=True)
 
     def follow_aspect(self, aspect):
         """The ratio found from the bars (GET /api/aspect's view)."""
@@ -3532,7 +3597,7 @@ def main():
     srv.updater = vpupdate.Updater()
     srv.geometry = Geometry(os.path.dirname(a.settings), a.run_dir)
     srv.light = Light(a.run_dir)
-    srv.screen = Screen(srv.store, srv.geometry)
+    srv.screen = Screen(srv.store, srv.geometry, a.run_dir)
     srv.screen.refresh()
     srv.aspect = Aspect()
 
@@ -3557,7 +3622,6 @@ def main():
                 srv.store.follow_picture(int(taken) if flowing else None)
                 srv.store.follow_buffers(read_text(os.path.join(a.run_dir, 'vdin_buffers')))
                 srv.store.follow_lldv(sig.get('lldv'))
-                srv.store.follow_eotf(sig.get('eotf'), sig.get('dolby_vision'))
                 if getattr(srv, 'menus', None) and sig.get('present') and sig.get('rate'):
                     rate = sig['rate']
                     la = srv.store.lookahead_frames(rate)

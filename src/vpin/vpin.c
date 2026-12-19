@@ -253,6 +253,8 @@ static void route_dv_to_video(void)
 #define VIDEO_CROP "/sys/class/video/crop"                 /* top left bottom right */
 #define SCREEN_MODE "/sys/class/video/screen_mode"
 #define TONEMAP_CROP "/sys/module/tonemap/parameters/crop"
+#define TONEMAP_PLACE "/sys/module/tonemap/parameters/aspect_place"
+#define PLACEMENTS "/run/symphonyvp/placements"
 #define STEREO "/run/symphonyvp/stereo"
 /* The output's colour depth (from vpapi): "8", "10" or "12", else the
  * driver's own choice. Read at each mode set; a change sets the mode again. */
@@ -973,6 +975,109 @@ static int write_if_changed(const char *path, const char *text, char *last, size
 	return 1;
 }
 
+/* A placement (fractions: the crop top left bottom right of the input, the
+ * window x y w h of the output) in pixels for the input and output now: the
+ * crop (input pixels) and the window as the video layer's axis "x0 y0 x1 y1"
+ * ("0 0 0 0": the whole screen). The window's part past the screen becomes
+ * more crop. Returns 0 when the sizes are not known (the whole picture). */
+static int place_px(double ct, double cl, double cb, double cr, double x, double y, double ww, double wh,
+		    int stretch, int *pt, int *pl, int *pb, int *pr, char *axis, size_t axis_len)
+{
+	char buf[64];
+	int w = 0, h = 0;
+	int sw = src_w > 0 ? src_w : 0, sh = pic_h > 0 ? pic_h : src_h;
+	int extra_b = (out_3d != 1 && pic_h > 0 && src_h > pic_h) ? src_h - pic_h : 0;	/* the right eye */
+	int full = ct == 0 && cl == 0 && cb == 0 && cr == 0 && x == 0 && y == 0 && ww == 1 && wh == 1;
+
+	*pt = 0; *pl = 0; *pb = extra_b; *pr = 0;
+	if (full || sw <= 0 || sh <= 0 || read_file(VIDEO_RES, buf, sizeof(buf)) < 0 ||
+	    sscanf(buf, "%dx%d", &w, &h) != 2 || w < 16 || h < 16) {
+		snprintf(axis, axis_len, "0 0 0 0");	/* unset: the whole screen */
+		return !full ? 0 : 1;
+	}
+	double vt = ct * sh, vb = cb * sh, hl = cl * sw, hr = cr * sw;
+	double x0 = x * w, y0 = y * h, x1 = (x + ww) * w, y1 = (y + wh) * h;
+	double rows_per = (sh - vt - vb) / (y1 - y0), cols_per = (sw - hl - hr) / (x1 - x0);
+
+	if (y0 < 0) { vt += -y0 * rows_per; y0 = 0; }		/* past the screen: crop it */
+	if (y1 > h) { vb += (y1 - h) * rows_per; y1 = h; }
+	if (stretch == 1) {			/* non-linear: never wider than the screen */
+		if (x0 < 0) { hl += -x0 * cols_per; x0 = 0; }
+		if (x1 > w) { hr += (x1 - w) * cols_per; x1 = w; }
+	}
+	*pt = (int)lround(vt); *pb += (int)lround(vb); *pl = (int)lround(hl); *pr = (int)lround(hr);
+	/* The left edge on an even pixel: a 4:2:2 picture's Cb and Cr
+	 * alternate from the first pixel shown, and the 12-bit tunnel is
+	 * unpacked from there (an odd edge exchanged them: red for blue,
+	 * measured 2026-12-08; the kernel keeps its own start even too). */
+	*pl &= ~1;
+	snprintf(axis, axis_len, "%ld %ld %ld %ld", lround(x0), lround(y0), lround(x1) - 1, lround(y1) - 1);
+	return 1;
+}
+
+/* Aspect ratio switching (vpapi's /run/symphonyvp/placements: a line per
+ * ratio, "<r> crop T L B R window X Y W H stretch S", r the ratio x100): each
+ * placement in pixels into tonemap.ko's aspect_place, which names them on the
+ * frames of that ratio (kernel patch 0023). None while frame packing goes out
+ * (3D keeps its own placement) or without the file. */
+static void apply_placements(int force)
+{
+	static char last[2048];
+	static unsigned int gen;
+	char in[2048], out[2048], *line, *save = NULL;
+	size_t used = 0;
+	int n = 0;
+
+	out[0] = 0;
+	if (out_3d != 1 && read_file(PLACEMENTS, in, sizeof(in)) == 0) {
+		for (line = strtok_r(in, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+			double ct, cl, cb, cr, x, y, ww, wh;
+			int r, stretch, pt, pl, pb, pr;
+			long a[4];
+			char axis[64];
+
+			if (sscanf(line, "%d crop %lf %lf %lf %lf window %lf %lf %lf %lf stretch %d", &r, &ct, &cl,
+				   &cb, &cr, &x, &y, &ww, &wh, &stretch) != 10 || r <= 0 ||
+			    ct < 0 || cl < 0 || cb < 0 || cr < 0 || ct + cb > 0.9 || cl + cr > 0.9 ||
+			    ww < 0.1 || wh < 0.1 || ww > 4 || wh > 4 || (stretch != 1 && stretch != 4))
+				continue;
+			if (!place_px(ct, cl, cb, cr, x, y, ww, wh, stretch, &pt, &pl, &pb, &pr, axis, sizeof(axis)))
+				continue;
+			if (sscanf(axis, "%ld %ld %ld %ld", &a[0], &a[1], &a[2], &a[3]) != 4)
+				continue;
+			if (!a[2] && !a[3]) {		/* the whole screen */
+				char res[64];
+				int w = 0, h = 0;
+
+				if (read_file(VIDEO_RES, res, sizeof(res)) < 0 || sscanf(res, "%dx%d", &w, &h) != 2)
+					continue;
+				a[0] = a[1] = 0;
+				a[2] = w - 1;
+				a[3] = h - 1;
+			}
+			used += snprintf(out + used, sizeof(out) - used, "%s%d %d %d %d %d %ld %ld %ld %ld %d",
+					 n ? ";" : "", r, pt, pl, pb, pr, a[0], a[1], a[2] - a[0] + 1, a[3] - a[1] + 1,
+					 stretch);
+			n++;
+			if (used >= sizeof(out) - 64)
+				break;
+		}
+	}
+	if (!force && !strcmp(out, last))
+		return;
+	if (access(TONEMAP_PLACE, W_OK) != 0)
+		return;
+	{
+		char msg[2100];
+
+		snprintf(msg, sizeof(msg), "%u;%s", ++gen, out);
+		if (write_file(TONEMAP_PLACE, msg) != 0)
+			return;
+	}
+	snprintf(last, sizeof(last), "%s", out);
+	logf_("vpin: aspect placements: %d%s", n, n ? "" : " (none: the layer's own placement)");
+}
+
 /* The placement file applied for the input and output now: the crop, the
  * window (its part past the screen cropped instead), the stretch, and the
  * crop told to tonemap.ko. With force everything is written again (after a
@@ -1021,34 +1126,9 @@ static void apply_geometry(int force)
 			      sh, crop_s, axis);
 		return;
 	}
-	int sw = src_w > 0 ? src_w : 0, sh = pic_h > 0 ? pic_h : src_h;
-	int extra_b = (out_3d != 1 && pic_h > 0 && src_h > pic_h) ? src_h - pic_h : 0;	/* the right eye */
-	int full = ct == 0 && cl == 0 && cb == 0 && cr == 0 && x == 0 && y == 0 && ww == 1 && wh == 1;
-	int pt = 0, pl = 0, pb = extra_b, pr = 0;
+	int pt, pl, pb, pr;
 
-	if (full || sw <= 0 || sh <= 0 || read_file(VIDEO_RES, buf, sizeof(buf)) < 0 ||
-	    sscanf(buf, "%dx%d", &w, &h) != 2 || w < 16 || h < 16) {
-		snprintf(axis, sizeof(axis), "0 0 0 0");	/* unset: the whole screen */
-	} else {
-		double vt = ct * sh, vb = cb * sh, hl = cl * sw, hr = cr * sw;
-		double x0 = x * w, y0 = y * h, x1 = (x + ww) * w, y1 = (y + wh) * h;
-		double rows_per = (sh - vt - vb) / (y1 - y0), cols_per = (sw - hl - hr) / (x1 - x0);
-
-		if (y0 < 0) { vt += -y0 * rows_per; y0 = 0; }		/* past the screen: crop it */
-		if (y1 > h) { vb += (y1 - h) * rows_per; y1 = h; }
-		if (stretch == 1) {			/* non-linear: never wider than the screen */
-			if (x0 < 0) { hl += -x0 * cols_per; x0 = 0; }
-			if (x1 > w) { hr += (x1 - w) * cols_per; x1 = w; }
-		}
-		pt = (int)lround(vt); pb += (int)lround(vb); pl = (int)lround(hl); pr = (int)lround(hr);
-		/* The left edge on an even pixel: a 4:2:2 picture's Cb and Cr
-		 * alternate from the first pixel shown, and the 12-bit tunnel is
-		 * unpacked from there (an odd edge exchanged them: red for blue,
-		 * measured 2026-12-08; the kernel keeps its own start even too). */
-		pl &= ~1;
-		snprintf(axis, sizeof(axis), "%ld %ld %ld %ld", lround(x0), lround(y0),
-			 lround(x1) - 1, lround(y1) - 1);
-	}
+	place_px(ct, cl, cb, cr, x, y, ww, wh, stretch, &pt, &pl, &pb, &pr, axis, sizeof(axis));
 	snprintf(crop_s, sizeof(crop_s), "%d %d %d %d", pt, pl, pb, pr);
 	snprintf(mode_s, sizeof(mode_s), "%d", stretch);
 	int changed = 0;
@@ -1062,6 +1142,8 @@ static void apply_geometry(int force)
 		if (access(TONEMAP_CROP, W_OK) == 0)
 			write_if_changed(TONEMAP_CROP, tm, last_tm, sizeof(last_tm), force);
 	}
+	if (changed && (read_file(VIDEO_RES, buf, sizeof(buf)) < 0 || sscanf(buf, "%dx%d", &w, &h) != 2))
+		w = h = 0;
 	if (changed)
 		logf_("vpin: placement: crop %s, window %s, stretch %d (input %dx%d%s, output %dx%d)",
 		      crop_s, axis, stretch, src_w, src_h, pic_h && pic_h != src_h ? " frame packed" : "",
@@ -1375,6 +1457,7 @@ int main(int argc, char **argv)
 					logf_("vpin: vdin0 has %u buffers", bi.buf_count);
 				}
 				apply_geometry(1);	/* the input or output may have a new size */
+				apply_placements(1);
 			}
 		} else if (!started && changed) {
 			describe("waiting", &info);
@@ -1484,6 +1567,17 @@ int main(int argc, char **argv)
 			if (m != geo_mtime) {
 				geo_mtime = m;
 				apply_geometry(0);
+			}
+		}
+		{
+			static long long place_mtime = -1;
+			static int place_3d = -1;
+			long long m = mtime_of(PLACEMENTS);
+
+			if (m != place_mtime || out_3d != place_3d) {
+				place_mtime = m;
+				place_3d = out_3d;
+				apply_placements(0);
 			}
 		}
 		if (phy_again_at > 0 && now_s() >= phy_again_at) {

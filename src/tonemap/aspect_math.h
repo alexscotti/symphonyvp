@@ -1,0 +1,167 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* aspect_math.h - the picture's aspect ratio, frame by frame, decided inside
+ * the look-ahead (aspect.h): pure, so the host test runs it on the bars of
+ * real films (tests/data/tdk_bars_*.txt).
+ *
+ * Each captured frame's bars (fbars.h) are a reading: the picture is the
+ * frame less the top and bottom bars, whatever their split, and less the left
+ * and right ones when both are there (a pillarbox is centred; a dark edge on
+ * one side is no bar). A reading within ASP_SNAP of a standard film ratio is
+ * that ratio, and within ASP_STICK of the ratio now it is the ratio now (2.39
+ * and 2.40 are a row apart at 1080). Anything else (a subtitle in a bar, a
+ * dark scene reaching into one) is no ratio: it changes nothing and ends a
+ * candidate. A black frame (a fade, the black between two shots) and a frame
+ * not read change nothing either.
+ *
+ * A film changes ratio at a cut: from one frame to the next the bars jump
+ * (or black frames come between). A dark scene reaching into the bars moves
+ * them a row or two a frame (The Dark Knight, 0:20-0:32: top 70 to 81 and
+ * back over 12 frames at 540 rows). So a new ratio becomes a candidate only on
+ * a jump: the bars at least ASP_JUMP of the frame from the last frame read, or
+ * a black frame before it. It is taken once it has read the same for `hold`
+ * frames (twice that when the new ratio has more bars: a dark scene is more
+ * likely to look like bars appearing than like bars going), and from the
+ * candidate's FIRST frame: inside the look-ahead that frame has not been shown
+ * yet. A ratio that comes on without a jump is taken after `slow` frames in a
+ * row, from the first of them. The first ratio of a picture is taken after
+ * `hold` frames, from its first frame. */
+#ifndef VP_ASPECT_MATH_H
+#define VP_ASPECT_MATH_H
+
+/* standard ratios, x100 */
+static const u32 asp_known[] = { 133, 137, 166, 178, 185, 190, 200, 220, 235, 239, 240, 255, 276 };
+#define ASP_N_KNOWN	(sizeof(asp_known) / sizeof(asp_known[0]))
+#define ASP_SNAP	12	/* per mille */
+#define ASP_STICK	6	/* per mille */
+#define ASP_JUMP	40	/* the bars moved by at least 1/40 of the frame: a cut */
+
+struct asp_reading {
+	bool known;		/* false: not read (changes nothing) */
+	bool black;		/* the whole frame black */
+	u32 w, h;		/* the frame */
+	u32 t, b, l, r;		/* its bars */
+};
+
+struct asp_state {
+	u32 cur, cur_from;	/* the ratio taken (x100; 0 none) and the frame it starts on */
+	u32 cand, cand_from, cand_n;
+	u32 slow_r, slow_from, slow_n;
+	bool have_prev, prev_black;
+	u32 pt, pb, pl, pr;	/* the last reading's bars */
+};
+
+/* |a / b - 1| in per mille */
+static inline u32 asp_off(u32 a, u32 b)
+{
+	return a > b ? (a - b) * 1000 / b : (b - a) * 1000 / b;
+}
+
+/* The reading's ratio x1000; 0: no picture. */
+static inline u32 asp_ratio1000(const struct asp_reading *rd)
+{
+	u32 side = rd->l && rd->r ? rd->l + rd->r : 0;
+	u32 pw, ph;
+
+	if (rd->t + rd->b >= rd->h || side >= rd->w)
+		return 0;
+	pw = rd->w - side;
+	ph = rd->h - rd->t - rd->b;
+	return (u32)((u64)pw * 1000 / ph);
+}
+
+/* The standard ratio (x100) a ratio x1000 is, `cur` first (ASP_STICK); 0: none. */
+static inline u32 asp_snap(u32 r1000, u32 cur)
+{
+	u32 best = 0, best_off = ~0u;
+	unsigned int i;
+
+	if (!r1000)
+		return 0;
+	if (cur && asp_off(r1000, cur * 10) <= ASP_STICK)
+		return cur;
+	for (i = 0; i < ASP_N_KNOWN; i++) {
+		u32 o = asp_off(r1000, asp_known[i] * 10);
+
+		if (o < best_off) {
+			best_off = o;
+			best = asp_known[i];
+		}
+	}
+	return best_off <= ASP_SNAP ? best : 0;
+}
+
+/* Does a picture of ratio `to` leave more of a frame of ratio `frame` black
+ * than one of `from` (all x100)? */
+static inline bool asp_more_bars(u32 from, u32 to, u32 frame)
+{
+	u32 df = from > frame ? from * 1000 / frame : frame * 1000 / from;
+	u32 dt = to > frame ? to * 1000 / frame : frame * 1000 / to;
+
+	return dt > df;
+}
+
+static inline u32 asp_absdiff(u32 a, u32 b)
+{
+	return a > b ? a - b : b - a;
+}
+
+/* One frame's reading. Returns the ratio taken (x100) when it changes, with
+ * *from the frame it starts on; 0 otherwise. hold 0: never. */
+static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_reading *rd,
+			   u32 hold, u32 slow, u32 *from)
+{
+	u32 r, need, move, frame;
+	bool jump;
+
+	if (!hold || !rd->known || !rd->w || !rd->h)
+		return 0;
+	if (rd->black) {
+		s->prev_black = true;
+		return 0;
+	}
+	move = asp_absdiff(rd->t, s->pt) + asp_absdiff(rd->b, s->pb) +
+	       asp_absdiff(rd->l, s->pl) + asp_absdiff(rd->r, s->pr);
+	jump = !s->have_prev || s->prev_black || move * ASP_JUMP >= rd->h;
+	s->have_prev = true;
+	s->prev_black = false;
+	s->pt = rd->t; s->pb = rd->b; s->pl = rd->l; s->pr = rd->r;
+
+	r = asp_snap(asp_ratio1000(rd), s->cur);
+	if (!r || r == s->cur) {
+		s->cand = s->cand_n = 0;
+		s->slow_r = s->slow_n = 0;
+		return 0;
+	}
+	if (s->cand == r) {
+		s->cand_n++;
+	} else if (jump) {
+		s->cand = r;
+		s->cand_from = seq;
+		s->cand_n = 1;
+	} else {
+		s->cand = s->cand_n = 0;
+	}
+	if (s->slow_r == r) {
+		s->slow_n++;
+	} else {
+		s->slow_r = r;
+		s->slow_from = seq;
+		s->slow_n = 1;
+	}
+	frame = (u32)((u64)rd->w * 100 / rd->h);
+	need = s->cur && asp_more_bars(s->cur, r, frame) ? 2 * hold : hold;
+	if (s->cand && s->cand_n >= need) {
+		*from = s->cand_from;
+	} else if (slow && s->slow_n >= slow) {
+		*from = s->slow_from;
+	} else {
+		return 0;
+	}
+	s->cur = r;
+	s->cur_from = *from;
+	s->cand = s->cand_n = 0;
+	s->slow_r = s->slow_n = 0;
+	return r;
+}
+
+#endif

@@ -285,6 +285,91 @@ class ScreenTest(unittest.TestCase):
             self.assertEqual(f.read().strip(), '4', 'the whole frame, the bars still found')
 
 
+class AspectSwitchTest(unittest.TestCase):
+    """Aspect Ratio Switching: tonemap.ko's aspect_hold, the placements file
+    vpin hands on, and the ratio tonemap.ko decides."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        self.tm, self.run = os.path.join(d, 'tonemap'), os.path.join(d, 'run')
+        os.makedirs(self.tm)
+        with open(os.path.join(self.tm, 'aspect_hold'), 'w') as f:
+            f.write('0\n')
+        self.store = vpapi.Store(os.path.join(d, 'settings.json'), self.run,
+                                 kernel_params=os.path.join(d, 'params'), tonemap_params=self.tm)
+        self.geo = vpapi.Geometry(d, self.run)
+        self.screen = vpapi.Screen(self.store, self.geo, self.run)
+        self.store.on_change = self.screen.refresh
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def tmread(self, name):
+        with open(os.path.join(self.tm, name)) as f:
+            return f.read().strip()
+
+    def tmwrite(self, **kv):
+        for k, v in kv.items():
+            with open(os.path.join(self.tm, k), 'w') as f:
+                f.write(v + '\n')
+
+    def placements(self):
+        with open(os.path.join(self.run, 'placements')) as f:
+            return [l.split() for l in f.read().splitlines()]
+
+    def test_hold_follows_the_setting_while_the_screen_is_on(self):
+        self.assertEqual(self.store.data['processor']['aspect_switch'], 'normal', 'the default')
+        self.assertEqual(self.tmread('aspect_hold'), '0', 'Screen off: no switching')
+        self.store.change(lambda d: d['processor'].update(screen_mode='ratio'))
+        self.assertEqual(self.tmread('aspect_hold'), '8')
+        for setting, frames in (('fast', '4'), ('careful', '16'), ('off', '0'), ('normal', '8')):
+            self.store.change(lambda d: d['processor'].update(aspect_switch=setting))
+            self.assertEqual(self.tmread('aspect_hold'), frames, setting)
+        self.store.change(lambda d: d['processor'].update(screen_mode='off'))
+        self.assertEqual(self.tmread('aspect_hold'), '0')
+
+    def test_placements_one_per_standard_ratio(self):
+        self.screen.refresh()
+        self.assertEqual(self.placements(), [], 'Screen off: none')
+        self.store.change(lambda d: d['processor'].update(screen_mode='ratio', screen_ratio=2.4))
+        pl = self.placements()
+        self.assertEqual([int(x[0]) for x in pl], [round(r * 100) for r in vpapi.KNOWN_RATIOS])
+        by = {int(x[0]): x for x in pl}
+        for r in (1.78, 2.4):
+            want = vpapi.screen_placement('ratio', r, self.store.data['processor'])
+            got = by[round(r * 100)]
+            self.assertEqual(got[1], 'crop')
+            self.assertEqual([float(v) for v in got[2:6]], want['crop'])
+            self.assertEqual([float(v) for v in got[7:11]], want['window'])
+            self.assertEqual(int(got[12]), want['stretch'])
+        self.screen.set_client({'picture_ratio': 2.0})
+        self.assertEqual(self.placements(), [], "a controller's ratio: every frame the one way")
+        self.screen.set_client({'picture_ratio': None})
+        self.assertEqual(len(self.placements()), len(vpapi.KNOWN_RATIOS))
+        self.store.change(lambda d: d['processor'].update(aspect_switch='off'))
+        self.assertEqual(self.placements(), [], 'switching off')
+
+    def test_aspect_takes_the_lookahead_ratio(self):
+        aspect = vpapi.Aspect(tonemap_params=self.tm)
+        self.tmwrite(in_state='found 3840x2160', in_bars='280 280 0 0 3840x2160', in_cycles='1',
+                     aspect_hold='8', aspect_now='0 0 0')
+        st = aspect.update(now=100)
+        self.assertEqual((st['state'], st['source']), ('searching', 'input'), 'none decided yet: the vote')
+        self.tmwrite(aspect_now='240 1274 1300', in_cycles='2')
+        st = aspect.update(now=101)
+        self.assertEqual((st['state'], st['ratio'], st['source']), ('detected', 2.4, 'lookahead'))
+        self.assertEqual(st['bars'], {'top': 280, 'bottom': 280, 'left': 0, 'right': 0}, 'the bars still reported')
+        self.tmwrite(aspect_now='178 9336 9340', in_bars='0 0 0 0 3840x2160', in_cycles='3')
+        st = aspect.update(now=102)
+        self.assertEqual((st['ratio'], st['source']), (1.78, 'lookahead'), 'at once, no vote')
+        self.screen.follow_aspect(st)
+        self.assertEqual(self.screen.state()['picture_ratio'], 1.78)
+        self.tmwrite(aspect_hold='0', in_cycles='4')
+        st = aspect.update(now=103)
+        self.assertEqual((st['state'], st['source']), ('searching', 'input'), 'switching off: the vote again')
+
+
 class AspectTest(unittest.TestCase):
     """The aspect ratio found from the bars: reported only (Aspect)."""
 

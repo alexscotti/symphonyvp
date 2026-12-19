@@ -125,6 +125,7 @@ static void inbars_window(u32 hs, u32 he, u32 vs, u32 ve)
 }
 
 #include "inbars.h"
+#include "aspect.h"
 #include "fbars.h"
 module_param(in_search, uint, 0644);
 MODULE_PARM_DESC(in_search, "find the input's black bars: 1 on, 0 off");
@@ -139,7 +140,7 @@ module_param_string(in_stats, in_stats, sizeof(in_stats), 0444);
 MODULE_PARM_DESC(in_stats, "the bar search's counts: histogram probes, frames read");
 static unsigned int in_n;
 
-static void in_bars_frame(const struct vframe_s *vf)
+static void in_bars_frame(const struct vframe_s *vf, u32 seq)
 {
 	const struct vframe_hist_s *h = &vf->prop.hist;
 	bool usable = !(vf->type & VIDTYPE_INTERLACE) && vf->height <= vf->width;
@@ -152,7 +153,7 @@ static void in_bars_frame(const struct vframe_s *vf)
 		in_bars[0] = 0;
 		return;
 	}
-	if (fbars_frame((struct vframe_s *)vf))		/* a tunnel frame: read from memory */
+	if (fbars_frame((struct vframe_s *)vf, seq))		/* a tunnel frame: read from memory */
 		usable = false;
 	inbars_frame(vf->width, vf->height, usable, h->pixel_sum, h->gamma);
 	if (++in_n % 24 == 0)
@@ -190,7 +191,7 @@ void hold_frame_in(struct vframe_s *vf, u32 seq)
 		scnprintf(hdr_meta, sizeof(hdr_meta), "%u %u %u %u", m[0], m[1], m[2], m[3]);
 	}
 
-	in_bars_frame(vf);
+	in_bars_frame(vf, seq);
 	hp_frame(vf, seq);
 	capture_frame(vf, seq);
 	rec_frame(vf, seq);
@@ -208,6 +209,7 @@ void hold_frame_in(struct vframe_s *vf, u32 seq)
 void hold_reset(void)
 {
 	vf_described = false;
+	asp_reset();
 	dvmeta_reset();
 	hp_reset();
 }

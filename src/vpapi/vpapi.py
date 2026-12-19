@@ -256,6 +256,9 @@ PROFILE_SCHEMA = [
 # A screen's aspect ratio (Screen Ratio): 16:9 and the wider ones screens are sold in.
 SCREEN_RATIOS = (1.78, 1.85, 1.9, 2.0, 2.2, 2.35, 2.37, 2.39, 2.4)
 
+# The Input EDID modes the Dolby Vision and HDR10+ settings add to (not
+# Follow Display (strict), the display's EDID exactly).
+EDID_ADDS = ['follow', 'builtin', 'custom']
 PROCESSOR_SCHEMA = [
     {'key': 'processing', 'group': 'PROCESSING', 'label': 'Processing', 'type': 'choice',
      'choices': [['on', 'On'], ['bypass', 'Bypass']], 'default': 'on',
@@ -301,13 +304,15 @@ PROCESSOR_SCHEMA = [
              'slower than the sound system needs more (a positive figure), one that is quicker '
              'less. The sound is never held for less than 50 ms.'},
     {'key': 'edid_mode', 'group': 'INPUT', 'label': 'Input EDID', 'type': 'choice',
-     'choices': [['follow', 'Follow Display'], ['builtin', 'Built-in'], ['custom', 'Custom']],
+     'choices': [['follow', 'Follow Display'], ['follow_strict', 'Follow Display (strict)'],
+                 ['builtin', 'Built-in'], ['custom', 'Custom']],
      'default': 'follow',
      'help': "What the HDMI input tells the source it can show. Follow Display: a copy "
              "of the display's EDID (HDMI OUT), following a change of display, with 4K "
-             "added for a display that has none (the box scales the picture to it). Built-in: "
+             "added for a display that has none (the box scales the picture to it). Follow "
+             "Display (exact): the display's EDID exactly, with nothing added. Built-in: "
              'everything the input takes (up to 4K60, HDR10, HLG). Custom: an uploaded EDID. '
-             'Dolby Vision and HDR10+ below decide what each one offers of those.'},
+             'Dolby Vision and HDR10+ below decide what the others offer of those.'},
     {'key': 'screen_mode', 'group': 'SCREEN', 'label': 'Screen', 'type': 'choice',
      'choices': [['off', 'Off'], ['ratio', 'Screen Ratio'], ['anamorphic', 'Anamorphic Lens']],
      'default': 'off',
@@ -415,7 +420,7 @@ PROCESSOR_SCHEMA = [
              'takes it, else shown in 2D; or always in 2D.'},
     {'key': 'edid_dv', 'group': 'INPUT', 'label': 'Dolby Vision', 'type': 'choice',
      'choices': [['standard', 'Standard and LLDV'], ['lldv', 'LLDV only'], ['edid', 'As the EDID has it']],
-     'default': 'standard',
+     'default': 'standard', 'when': {'edid_mode': EDID_ADDS},
      'help': 'The Dolby Vision the EDID above offers. Standard and LLDV: a player may send its '
              'Dolby Vision picture unmapped, with the film\'s metadata, which the processor reads '
              'and tone maps itself (standard, or TV-led), or low latency (LLDV), mapped by the '
@@ -425,7 +430,7 @@ PROCESSOR_SCHEMA = [
     {'key': 'lldv_mode', 'group': 'INPUT', 'label': 'LLDV Tone Mapping', 'type': 'choice',
      'choices': [['shared', 'Shared'], ['player', 'Player maps'], ['processor', 'Processor maps'],
                  ['custom', 'Custom']],
-     'default': 'shared', 'when': {'edid_dv': ['standard', 'lldv']},
+     'default': 'shared', 'when': {'edid_mode': EDID_ADDS, 'edid_dv': ['standard', 'lldv']},
      'help': 'Who tone maps a Dolby Vision low latency picture: the player maps it to the peak the '
              'EDID names, and the processor maps what arrives to the display. Shared: the player '
              'brings it to Shared Level with Dolby\'s own mapping and the '
@@ -436,17 +441,17 @@ PROCESSOR_SCHEMA = [
              'Changing it makes the player read the EDID again.'},
     {'key': 'lldv_shared', 'group': 'INPUT', 'label': 'Shared Level', 'type': 'choice', 'unit': 'nits',
      'choices': [[n, f'{n:,}'] for n in edidedit.LLDV_SHARED], 'default': edidedit.LLDV_SHARED_DEFAULT,
-     'when': {'edid_dv': ['standard', 'lldv'], 'lldv_mode': 'shared'},
+     'when': {'edid_mode': EDID_ADDS, 'edid_dv': ['standard', 'lldv'], 'lldv_mode': 'shared'},
      'help': 'Shared: the peak the player maps the picture to, before the processor maps it to the '
              'display. Lower: more of the work is the player\'s Dolby mapping, and the highlights are '
              'compressed twice over a wider range. The EDID holds the nearest value it can: '
              + ', '.join(f'{v:,}' for v in edidedit.LLDV_SHARED.values()) + ' nits.'},
     {'key': 'edid_lldv_nits', 'group': 'INPUT', 'label': 'LLDV Target', 'type': 'choice',
      'unit': 'nits', 'choices': [[n, f'{n:,}'] for n in edidedit.LLDV_ALL], 'default': 3857,
-     'when': {'edid_dv': ['standard', 'lldv'], 'lldv_mode': 'custom'},
+     'when': {'edid_mode': EDID_ADDS, 'edid_dv': ['standard', 'lldv'], 'lldv_mode': 'custom'},
      'help': 'The peak the player maps the picture to: every value the Dolby Vision block can hold.'},
     {'key': 'edid_hdr10plus', 'group': 'INPUT', 'label': 'HDR10+', 'type': 'choice',
-     'choices': [['on', 'Offered'], ['edid', 'As the EDID has it']], 'default': 'on',
+     'choices': [['on', 'Offered'], ['edid', 'As the EDID has it']], 'default': 'on', 'when': {'edid_mode': EDID_ADDS},
      'help': 'Offered: the EDID above also offers HDR10 (when a followed display takes no HDR) and HDR10+, so a player may '
              'send a film\'s HDR10+ figures with the picture: each scene\'s own peak, which the '
              'processor takes in place of the one it measures frame by frame. As the EDID has it: '
@@ -1361,6 +1366,10 @@ class InputEdid:
         setting leaves the EDID as it is, and an HDR10+ block when that
         setting asks for one."""
         raw, source, note = self.base()
+        if source == 'follow_strict':
+            # The display's EDID byte for byte: nothing added (only the 4:2:2
+            # withdrawn below for a 3D source, which would else go green).
+            return self.without_422_for_3d(raw, source, note)
         dv = self.store.data['processor'].get('edid_dv', 'standard')
         if raw and dv != 'edid':
             try:
@@ -1386,6 +1395,9 @@ class InputEdid:
                 raw = edidedit.add_4k(raw)
             except edidedit.EditError as e:
                 note = ' '.join(x for x in (note, f'4K not added: {e}.') if x)
+        return self.without_422_for_3d(raw, source, note)
+
+    def without_422_for_3d(self, raw, source, note):
         # A frame packed 3D input arriving as 4:2:2 comes out of the receiver
         # with its chroma unsplit (every colour on one green-magenta axis,
         # measured 2026-12-08; 4:4:4 and 2D 4:2:2 are right). While vpin
@@ -1405,11 +1417,11 @@ class InputEdid:
             if c:
                 return c, 'custom', ''
             return self.builtin(), 'builtin', 'No custom EDID uploaded: using the built-in one.'
-        if mode == 'follow':
+        if mode in ('follow', 'follow_strict'):
             d, why = self.display()
             if d is None:
                 return self.builtin(), 'builtin', (why or 'No display has been seen yet') + ': using the built-in EDID.'
-            return d, 'follow', why
+            return d, mode, why
         return self.builtin(), 'builtin', ''
 
     def refresh(self):

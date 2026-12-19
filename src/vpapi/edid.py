@@ -1,16 +1,18 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """edid.py - the EDID SymphonyVP's HDMI input presents to a source.
 
-Three modes (vpapi's processor setting edid_mode):
+Four modes (vpapi's processor setting edid_mode):
 
-  follow   (default) a copy of the display's EDID, read from HDMI OUT.
-           Nothing else is added or removed: what the display advertises
-           beyond what the input takes (above 4K60 / 600 MHz, HDMI 2.1 FRL)
-           is advertised too.
+  follow   (default) a copy of the display's EDID, read from HDMI OUT,
+           with 4K added for a display that has none. Nothing is removed:
+           what the display advertises beyond what the input takes (above
+           4K60 / 600 MHz, HDMI 2.1 FRL) is advertised too.
+  follow_strict  the display's EDID exactly: nothing added, edid_dv and
+           edid_hdr10plus not applied.
   builtin  SymphonyVP's own EDID (edid/make_edid.py): everything the input takes.
   custom   an uploaded EDID.
 
-Whichever mode, vpapi's setting edid_dv then puts our Dolby Vision block in
+In any mode but follow_strict, vpapi's setting edid_dv then puts our Dolby Vision block in
 it (standard + low latency by default; low latency only), or leaves it as it
 is (edid).
 

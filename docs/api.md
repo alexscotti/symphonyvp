@@ -30,7 +30,7 @@ controller can browse for that service instead of using the name.
 | | `measured`: the part of the frame the brightness is measured in (`left`, `right`, `top`, `bottom` in frame pixels, `width`, `height`) and the black `bars` found (`top`, `bottom`, `left`, `right`), when the processor reports them |
 | `GET /api/live` | Server-Sent Events: the status, four times a second, while connected |
 | `GET /api/export` | the whole settings file (a download) |
-| `GET /api/edid` | the input EDID: `mode` (the `edid_mode` setting), `source` (`follow`, `builtin` or `custom`: what is in use, which differs from `mode` when it falls back), `note` (why, if it does), `display_connected`, `no_ycbcr422_for_3d` (true while a frame packed 3D input that arrived as 4:2:2 has YCbCr 4:2:2 withdrawn from the input EDID, so the source sends 4:4:4), and a summary of each EDID: `advertised` (what the input presents now), `display` (the display's, the last one seen), `custom` (the uploaded one), `builtin`. A summary: `valid`, `manufacturer`, `name`, `blocks`, `modes` (`[{mode: "3840x2160p", rates: [24, 25, ...]}]`), `hdr` (`SDR`, `HDR10`, `HLG`, `Dolby Vision`, `HDR10+`), `bt2020`, `ycbcr`, `max_tmds_mhz`, `frl` |
+| `GET /api/edid` | the input EDID: `mode` (the `edid_mode` setting), `source` (`follow`, `follow_strict`, `builtin` or `custom`: what is in use, which differs from `mode` when it falls back), `note` (why, if it does), `display_connected`, `no_ycbcr422_for_3d` (true while a frame packed 3D input that arrived as 4:2:2 has YCbCr 4:2:2 withdrawn from the input EDID, so the source sends 4:4:4), and a summary of each EDID: `advertised` (what the input presents now), `display` (the display's, the last one seen), `custom` (the uploaded one), `builtin`. A summary: `valid`, `manufacturer`, `name`, `blocks`, `modes` (`[{mode: "3840x2160p", rates: [24, 25, ...]}]`), `hdr` (`SDR`, `HDR10`, `HLG`, `Dolby Vision`, `HDR10+`), `bt2020`, `ycbcr`, `max_tmds_mhz`, `frl` |
 | `GET /api/update` | the software: `version` (running), `running_slot`, `next_slot`, `slots` (`A`/`B`: `version`, `kernel`, `layers` (it can be gone back to), `running`, `next`), `trial` (a newly installed slot not yet confirmed), `last_result` (`result`: `installed`, `ok`, `failed`, `went_back`, `layers_restored`; `version`, `message`, `time`), `progress` (`phase`: `idle`, `receiving`, `checking`, `writing`, `rebooting`, `failed`; `message`, `received`/`total` bytes) |
 | `GET /api/geometry` | the picture's placement in effect: `crop` (`top`/`left`/`bottom`/`right`: shares of the input left out), `window` (`x`, `y`, `width`, `height`: where the rest goes, as shares of the output; it may reach past the screen), `stretch` (`linear` or `non-linear`), `shift` and `zoom` (the window's centre offset and height), `source` (`manual` or `screen`), and `manual` (the manual values) |
 | `GET /api/aspect` | the picture's aspect ratio as the box finds it from the black bars, for a controller to read, and the Screen's ratio when no controller has set one with `PUT /api/screen` (kept while `cropped`, dropped while `searching` or `unavailable`). The bars are found on the input, for any input (SDR, HDR, any format), whatever the box does with the picture; for a standard (TV-led) Dolby Vision input they are the ones the tone mapping finds (or the picture names). `state`: `detected` (`ratio`: the standard film ratio the bars make, 1.33 to 2.76, taken once it has held 3 s; a reading that is no standard ratio, a black frame or a new search keeps it), `searching` (none taken yet for this input), `cropped` (standard Dolby Vision only: a crop on both sides of the picture hides how far it goes), `unavailable` (no input). The bars at the top and bottom need not be the same (a source that moves the picture down sends all the black on top); left and right bars count only when both are there. Each reading (one a second) that is within 1.2 % of a standard ratio is a vote, and the ratio is the one with 60 % of the last 10 s of votes (5 at least; a reading within 0.6 % of the ratio taken votes for it, so 2.39 and 2.40, a row apart, do not take turns): a subtitle in a bar or a dark scene reaching into the bars makes readings that match no standard ratio and are not counted, and a change of ratio (a film opening up) is taken in about 6 s. `ratio` (null unless `detected`), `measured` (the ratio the bars make now, before it is matched to a standard one), `bars` (`top`, `bottom`, `left`, `right` in frame pixels, the last reading), `frame` (`width`, `height`), `source` (`input`, `tonemap`, or `lookahead`: the ratio is the one `aspect_switch` decided frame by frame, for the frame shown, taken at once with no vote), `since_s` (how long the ratio has been the one taken). Sent as an `aspect` event when `state` or `ratio` changes |
@@ -241,12 +241,15 @@ INPUT, the input EDID, `edid_mode`:
   and 60 Hz added after its own modes, with the TMDS limits the input takes
   (300 MHz in the HDMI VSDB, 600 MHz and SCDC in an HDMI Forum VSDB): the
   source sends its 4K picture and the box scales it to the display.
+  `follow_strict`: the display's EDID exactly, as read, following a change
+  of display: nothing added (no 4K, and `edid_dv` and `edid_hdr10plus` do
+  not apply; the schema shows them only for the other modes).
   `builtin`: SymphonyVP's own EDID (`edid/make_edid.py`), everything the input
   takes. `custom`: the uploaded EDID. With no display
   seen yet, a display EDID of more than 4 blocks, or no upload, the built-in
   one is used (`source` and `note` in `/api/edid` say so).
 
-- `edid_dv`, the Dolby Vision the input offers, whichever mode: `standard`
+- `edid_dv`, the Dolby Vision the input offers, in any mode but `follow_strict`: `standard`
   (the default) puts a Dolby Vision v2 block with the standard and
   low-latency interfaces in that EDID, so a player may send standard
   (TV-led) Dolby Vision, unmapped with its metadata, or low latency; `lldv`
@@ -288,7 +291,7 @@ INPUT, the input EDID, `edid_mode`:
   then ignores the target until it changes, or until the picture has read
   within it for 7200 frames in a row (5 minutes at 24 frames a second).
 
-- `edid_hdr10plus`, HDR10 and HDR10+, whichever mode: `on` (the default)
+- `edid_hdr10plus`, HDR10 and HDR10+, in any mode but `follow_strict`: `on` (the default)
   first makes that EDID offer HDR10 when it does not (PQ in its HDR static
   metadata block and BT.2020 in its colorimetry block, each block added when
   missing), so a source sends HDR10 to the box for it to tone map even when

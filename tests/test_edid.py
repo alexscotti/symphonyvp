@@ -152,6 +152,35 @@ class InputEdidTest(unittest.TestCase):
         self.assertEqual(len(self.loads), 1)
         self.assertEqual(x.state['source'], 'follow')
 
+    def test_follow_strict_is_the_display_exactly(self):
+        # Default Dolby Vision and HDR10+ settings: strict adds neither, nor 4K.
+        self.store.change(lambda d: d['processor'].update(edid_mode='follow_strict'))
+        x = self.make()
+        self.assertTrue(x.refresh())
+        self.assertEqual(self.loads, [SAMSUNG], 'the 1080p SDR display byte for byte')
+        self.assertEqual(x.state['source'], 'follow_strict')
+        self.display = TV21
+        self.assertTrue(x.refresh())
+        self.assertEqual(self.loads[-1], TV21)
+        self.store.change(lambda d: d['processor'].update(edid_mode='follow'))
+        self.assertNotEqual(self.loads[-1], SAMSUNG)
+        self.store.change(lambda d: d['processor'].update(edid_mode='follow_strict'))
+        self.assertEqual(self.loads[-1], TV21)
+
+    def test_follow_strict_with_no_display_seen_is_the_builtin_as_usual(self):
+        self.display = None
+        self.store.change(lambda d: d['processor'].update(edid_mode='follow_strict'))
+        x = self.make(); x.refresh()
+        self.assertEqual(x.state['source'], 'builtin')
+        self.assertIn('Dolby Vision', E.summary(self.loads[-1])['hdr'], 'the built-in one gets the settings')
+
+    def test_strict_hides_what_it_does_not_use(self):
+        by_key = {e['key']: e for e in vpapi.PROCESSOR_SCHEMA}
+        for k in ('edid_dv', 'lldv_mode', 'lldv_shared', 'edid_lldv_nits', 'edid_hdr10plus'):
+            self.assertNotIn('follow_strict', by_key[k]['when']['edid_mode'], k)
+            self.assertIn('follow', by_key[k]['when']['edid_mode'], k)
+        self.assertIn('follow_strict', [c[0] for c in by_key['edid_mode']['choices']])
+
     def test_restart_does_not_reannounce(self):
         self.make().refresh()
         y = self.make()

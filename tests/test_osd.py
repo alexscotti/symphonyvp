@@ -452,7 +452,7 @@ class MenuPagesTest(unittest.TestCase):
         rows = self.m.rows()
         self.m.sel = next(i for i, r in enumerate(rows) if r[2] == 'processor' and r[3]['key'] == 'edid_mode')
         self.m.change(True, ok=False)
-        self.assertEqual(self.m.settings['processor']['edid_mode'], 'builtin')
+        self.assertEqual(self.m.settings['processor']['edid_mode'], 'follow_strict')
         self.m.change(False, ok=False)
         self.assertEqual(self.m.settings['processor']['edid_mode'], 'follow')
 

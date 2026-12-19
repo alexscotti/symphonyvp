@@ -104,6 +104,7 @@ HDMI input shows it. **Setup > Input EDID** chooses that EDID:
 | Choice | What the source sees |
 |---|---|
 | Follow Display (default) | A copy of your display's EDID, with **Dolby Vision** and **HDR10+** below, and 4K for a display that has none. Change the display and the source is told at once. |
+| Follow Display (strict) | Your display's EDID exactly, with nothing added: the source sends only what the display itself takes. |
 | Built-in | Everything the box takes in: up to 4K60, HDR10 and HLG. |
 | Custom | An EDID file you upload (choose Custom, then **Upload EDID file**), with **Dolby Vision** and **HDR10+** below. |
 
@@ -112,13 +113,13 @@ cannot take in (above 4K60, HDMI 2.1 features). Two things are added for a
 display that lacks them, so the source still sends its best picture: HDR10
 (with HDR10+ and Dolby Vision below), which the box tone maps for an SDR
 display, and 4K (2160p at 24 to 60 Hz), which the box scales down to a 1080p
-display.
+display. Follow Display (strict) adds neither, nor Dolby Vision or HDR10+.
 
 The page shows the display's EDID beside the one the input presents, and
 both can be downloaded.
 
-**Dolby Vision** chooses the Dolby Vision the EDID offers, whichever EDID is
-chosen above:
+**Dolby Vision** chooses the Dolby Vision the EDID offers, for any EDID
+chosen above but Follow Display (strict):
 
 - **Standard and LLDV** (the default): a player may send standard (TV-led)
   Dolby Vision, unmapped with the film's own metadata, which SymphonyVP reads

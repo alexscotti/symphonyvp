@@ -7,7 +7,10 @@
  * look-ahead hold. A new ratio is taken from its first frame once it has held
  * for aspect_hold frames (twice that when it brings more bars), so with a
  * look-ahead longer than that the frame where the film changes ratio has not
- * been shown yet. As the hold hands each frame to the video layer
+ * been shown yet. A shorter look-ahead cuts the hold to the frames read
+ * before a frame is shown (hold_ahead: the depth and one; 2 at least for
+ * more bars): the ratio is taken on what it has, still before its first
+ * frame is shown. As the hold hands each frame to the video layer
  * (hold_frame_out), the frame is named the placement for its ratio (kernel
  * patch 0023, vp_place_set: the crop, the window, the screen mode), and the
  * video layer lays out that frame with it: the picture changes on the frame
@@ -97,7 +100,7 @@ static void asp_feed(u32 seq, const struct asp_reading *rd)
 		asp_rd[k].r = rd->r;
 	}
 	asp_reads++;
-	r = asp_step(&asp, seq, rd, READ_ONCE(aspect_hold), READ_ONCE(aspect_slow), &from);
+	r = asp_step(&asp, seq, rd, READ_ONCE(aspect_hold), hold_ahead(), READ_ONCE(aspect_slow), &from);
 	if (r) {
 		asp_sw[asp_sw_n % ASP_RING].from = from;
 		asp_sw[asp_sw_n % ASP_RING].ratio = r;

@@ -358,9 +358,9 @@ PROCESSOR_SCHEMA = [
      'help': "When the film changes its aspect ratio (an IMAX scene), the picture is fitted "
              'again on the frame it changes, found ahead in the Look-ahead: a new ratio is taken '
              'once it has held for 1 (Instant), 2 (Fast), 4 (Normal) or 8 (Careful) frames, twice that when '
-             'it brings more black bars (a dark scene can look like one). On the exact frame '
-             'with a Look-ahead of at least that many frames (Frames, below PROCESSING); a '
-             'shorter one switches that much later. Off: a ratio is taken once the bars have '
+             'it brings more black bars (a dark scene can look like one). A shorter Look-ahead '
+             'cuts it to the frames the box has (2 at least for more bars), so the switch '
+             'stays on the exact frame. Off: a ratio is taken once the bars have '
              'shown it for some seconds.'},
     {'key': 'scaling', 'group': 'SCALING', 'label': 'Scaling Filter', 'type': 'choice',
      'choices': [['auto', 'Automatic'], ['lanczos', 'Lanczos (sharp)'], ['bicubic', 'Bicubic'],

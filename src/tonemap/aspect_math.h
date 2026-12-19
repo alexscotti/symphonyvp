@@ -106,12 +106,16 @@ static inline u32 asp_absdiff(u32 a, u32 b)
 }
 
 /* One frame's reading. Returns the ratio taken (x100) when it changes, with
- * *from the frame it starts on; 0 otherwise. hold 0: never. */
+ * *from the frame it starts on; 0 otherwise. hold 0: never. `ahead`: the
+ * frames read before a frame is shown (hold.c's hold_ahead); a hold longer
+ * than that is cut to it (1 at least, 2 for more bars), so the ratio is
+ * still taken before its first frame is shown, on what the look-ahead has,
+ * rather than after it. */
 static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_reading *rd,
-			   u32 hold, u32 slow, u32 *from)
+			   u32 hold, u32 ahead, u32 slow, u32 *from)
 {
 	u32 r, r1000, need, move, frame;
-	bool jump;
+	bool jump, more;
 
 	if (!hold || !rd->known || !rd->w || !rd->h)
 		return 0;
@@ -158,7 +162,13 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 		s->slow_n = 1;
 	}
 	frame = (u32)((u64)rd->w * 100 / rd->h);
-	need = s->cur && asp_more_bars(s->cur, r, frame) ? 2 * hold : hold;
+	more = s->cur && asp_more_bars(s->cur, r, frame);
+	need = more ? 2 * hold : hold;
+	/* never more than the look-ahead holds; but more bars never on one
+	 * frame alone (The Dark Knight 0:20-0:32: one frame took a dark shot
+	 * for 2.55, two did not) */
+	if (need > ahead)
+		need = max_t(u32, ahead, more ? 2 : 1);
 	if (s->cand && s->cand_n >= need) {
 		*from = s->cand_from;
 	} else if (slow && s->slow_n >= slow) {

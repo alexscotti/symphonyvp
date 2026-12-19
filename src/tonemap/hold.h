@@ -21,6 +21,9 @@ bool hold_shown_stat(u32 *seq, u32 *sum, u32 *pixels);
 void hold_frame_out(struct vframe_s *vf, u32 seq);
 /* tonemap_main.c: the hold was emptied (a new signal). */
 void hold_reset(void);
+/* hold.c: the frames read before a frame is shown: the look-ahead depth and
+ * the one the queue runs beyond it. */
+u32 hold_ahead(void);
 /* hold.c: is captured frame `seq` still in the hold (not given back)? */
 bool hold_is_queued(u32 seq);
 

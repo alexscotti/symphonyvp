@@ -206,9 +206,10 @@ projector's lens (say, to another lens memory) sets `screen_ratio` with
 `fast`, `careful` or `off`: a film that changes ratio is placed anew on the frame it
 changes. Each frame's bars are read as it arrives, in the look-ahead, and a
 new ratio is taken from its first frame once it has held 1 (`instant`), 2
-(`fast`), 4 (`normal`) or 8 (`careful`) frames, twice that when it brings more bars; the
-switch is on the exact frame when the look-ahead holds that many frames, else
-that much later. A ratio that comes on without a cut (a fade) is taken after
+(`fast`), 4 (`normal`) or 8 (`careful`) frames, twice that when it brings more bars. A
+shorter look-ahead cuts it to the frames read before a frame is shown (the
+look-ahead's and one more; 2 at least for more bars), so the switch is on the
+exact frame with any look-ahead, with less to go on the shorter it is. A ratio that comes on without a cut (a fade) is taken after
 144 frames. Each frame is laid out with the Screen's placement for its own
 ratio (the box hands the placement of every standard ratio to the video layer
 ahead). Not while a controller has set the ratio (`PUT /api/screen`), nor for

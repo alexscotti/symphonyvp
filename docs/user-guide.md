@@ -338,10 +338,11 @@ is fitted again on the frame it changes. The box reads the black bars of
 every frame as it arrives, while the frame waits in the Look-ahead, and takes
 a new ratio once it has held for a few frames: Instant (1 frame), Fast (2),
 Normal (4, the default) or Careful (8); twice that when the new ratio brings
-more black bars, since a dark scene can look like one. The switch lands on the
-exact frame when the Look-ahead holds at least that many frames (twice the
-setting: 2 frames for Instant, 8 for Normal, 16 for Careful); a shorter
-Look-ahead switches that much later. Off: a new ratio is taken once the bars have shown
+more black bars, since a dark scene can look like one. A shorter Look-ahead
+does not delay the switch: the box decides on the frames it has, so the
+switch lands on the exact frame with any Look-ahead, the default 50 ms
+included, with less to go on the shorter it is (a change to more black bars
+is never taken on one frame alone). Off: a new ratio is taken once the bars have shown
 it for a few seconds.
 
 ## Scaling

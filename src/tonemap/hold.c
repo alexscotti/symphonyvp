@@ -70,6 +70,13 @@ static unsigned int depth(void)
 	return min_t(unsigned int, READ_ONCE(lookahead), HOLD_MAX - 8);
 }
 
+/* The queue runs at depth + 1 once a frame is handed out (trim_locked): a
+ * frame goes out with the depth's frames and one more read behind it. */
+u32 hold_ahead(void)
+{
+	return depth() + 1;
+}
+
 /* Everything vdin has ready into the queue. Called with hold_lock held. */
 static void pull_locked(void)
 {

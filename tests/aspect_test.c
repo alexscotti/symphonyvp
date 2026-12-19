@@ -45,14 +45,14 @@ static int load(const char *name)
 }
 
 /* Every switch over the loaded film: up to 8 (ratio, from, decided at). */
-static int run(u32 hold, u32 slow, u32 *ratio, u32 *from, u32 *at)
+static int run(u32 hold, u32 ahead, u32 slow, u32 *ratio, u32 *from, u32 *at)
 {
 	struct asp_state s;
 	int i, n = 0;
 
 	memset(&s, 0, sizeof(s));
 	for (i = 0; i < n_film && n < 8; i++) {
-		u32 f, r = asp_step(&s, i, &film[i], hold, slow, &f);
+		u32 f, r = asp_step(&s, i, &film[i], hold, ahead, slow, &f);
 
 		if (r) {
 			ratio[n] = r;
@@ -104,7 +104,7 @@ int main(void)
 		for (k = 0; k < 4; k++) {
 			char name[64];
 
-			n = run(holds[k], 144, ratio, from, at);
+			n = run(holds[k], 24, 144, ratio, from, at);
 			snprintf(name, sizeof(name), "tdk_open_hold%u", holds[k]);
 			CHECK(name, n == 2 && ratio[0] == 240 && from[0] == 0 && ratio[1] == 178 && (int)from[1] == i0 &&
 			      (int)at[1] == i0 + (int)holds[k] - 1,
@@ -121,7 +121,7 @@ int main(void)
 		for (k = 0; k < 4; k++) {
 			char name[64];
 
-			n = run(holds[k], 144, ratio, from, at);
+			n = run(holds[k], 24, 144, ratio, from, at);
 			snprintf(name, sizeof(name), "tdk_close_hold%u", holds[k]);
 			CHECK(name, n == 2 && ratio[0] == 178 && ratio[1] == 240 && (int)from[1] == i0 &&
 			      (int)at[1] == i0 + 2 * (int)holds[k] - 1,
@@ -136,8 +136,54 @@ int main(void)
 		for (k = 0; k < 4; k++) {
 			char name[64];
 
-			n = run(holds[k], 144, ratio, from, at);
+			n = run(holds[k], 24, 144, ratio, from, at);
 			snprintf(name, sizeof(name), "tdk_dark_hold%u", holds[k]);
+			CHECK(name, n == 1 && ratio[0] == 240, "%d switches; last %u from %u", n, n ? ratio[n - 1] : 0,
+			      n ? from[n - 1] : 0);
+		}
+	}
+
+	/* a look-ahead shorter than the hold: the hold is cut to it (1 at least,
+	 * 2 for more bars), so the ratio is still taken on its first frame's way
+	 * out */
+	if (load("tdk_bars_imax_close.txt")) {
+		static const u32 aheads[] = { 0, 1, 2, 4, 8, 16 };
+
+		i0 = first_of("70 70");
+		for (k = 0; k < 6; k++) {
+			char name[64];
+			int need = aheads[k] < 2 ? 2 : aheads[k] < 16 ? (int)aheads[k] : 16;	/* more bars: 2 at least */
+
+			n = run(8, aheads[k], 144, ratio, from, at);
+			snprintf(name, sizeof(name), "tdk_close_careful_ahead%u", aheads[k]);
+			CHECK(name, n == 2 && ratio[1] == 240 && (int)from[1] == i0 && (int)at[1] == i0 + need - 1,
+			      "%d switches; second %u from %u at %u (2.40 from %d)", n, n > 1 ? ratio[1] : 0,
+			      n > 1 ? from[1] : 0, n > 1 ? at[1] : 0, i0);
+		}
+	}
+	if (load("tdk_bars_imax_open.txt")) {		/* fewer bars: 1 frame is enough */
+		static const u32 aheads[] = { 0, 1, 2, 4 };
+
+		i0 = first_of("0 0");
+		for (k = 0; k < 4; k++) {
+			char name[64];
+			int need = aheads[k] ? (int)aheads[k] : 1;
+
+			n = run(4, aheads[k], 144, ratio, from, at);
+			snprintf(name, sizeof(name), "tdk_open_normal_ahead%u", aheads[k]);
+			CHECK(name, n == 2 && ratio[1] == 178 && (int)from[1] == i0 && (int)at[1] == i0 + need - 1,
+			      "%d switches; second %u from %u at %u (IMAX from %d)", n, n > 1 ? ratio[1] : 0,
+			      n > 1 ? from[1] : 0, n > 1 ? at[1] : 0, i0);
+		}
+	}
+	if (load("tdk_bars_dark.txt")) {
+		static const u32 aheads[] = { 0, 1, 2, 3, 4 };
+
+		for (k = 0; k < 5; k++) {
+			char name[64];
+
+			n = run(4, aheads[k], 144, ratio, from, at);
+			snprintf(name, sizeof(name), "tdk_dark_normal_ahead%u", aheads[k]);
 			CHECK(name, n == 1 && ratio[0] == 240, "%d switches; last %u from %u", n, n ? ratio[n - 1] : 0,
 			      n ? from[n - 1] : 0);
 		}
@@ -157,24 +203,24 @@ int main(void)
 		/* a subtitle in a bar for a long time: never a switch */
 		memset(&s, 0, sizeof(s));
 		for (i = 0; i < 20; i++)
-			asp_step(&s, seq++, &scope, 8, 144, &f);
+			asp_step(&s, seq++, &scope, 8, 24, 144, &f);
 		for (i = 0; i < 400; i++)
-			got |= asp_step(&s, seq++, &sub, 8, 144, &f);
+			got |= asp_step(&s, seq++, &sub, 8, 24, 144, &f);
 		CHECK("asp_subtitle_in_bar", s.cur == 240 && !got, "cur %u got %u", s.cur, got);
 		/* black frames and frames not read inside a candidate: counted neither way */
 		memset(&s, 0, sizeof(s));
 		seq = 0;
 		for (i = 0; i < 20; i++)
-			asp_step(&s, seq++, &scope, 8, 144, &f);
+			asp_step(&s, seq++, &scope, 8, 24, 144, &f);
 		got = 0;
 		for (i = 0; i < 4; i++)
-			got |= asp_step(&s, seq++, &full, 8, 144, &f);
-		asp_step(&s, seq++, &black, 8, 144, &f);
-		asp_step(&s, seq++, &none, 8, 144, &f);
+			got |= asp_step(&s, seq++, &full, 8, 24, 144, &f);
+		asp_step(&s, seq++, &black, 8, 24, 144, &f);
+		asp_step(&s, seq++, &none, 8, 24, 144, &f);
 		for (i = 0; i < 3; i++)
-			got |= asp_step(&s, seq++, &full, 8, 144, &f);
+			got |= asp_step(&s, seq++, &full, 8, 24, 144, &f);
 		CHECK("asp_black_not_counted", !got && s.cur == 240, "got %u", got);
-		got = asp_step(&s, seq++, &full, 8, 144, &f);
+		got = asp_step(&s, seq++, &full, 8, 24, 144, &f);
 		CHECK("asp_black_inside_candidate", got == 178 && f == 20, "got %u from %u", got, f);
 		/* a new ratio whose bar reads a row apart frame by frame (The Dark
 		 * Knight 6:29 at 4K: bottom 280 / 276, 2.40 / 2.39): one candidate */
@@ -185,11 +231,11 @@ int main(void)
 			memset(&s, 0, sizeof(s));
 			seq = 0;
 			for (i = 0; i < 20; i++)
-				asp_step(&s, seq++, &full, 8, 144, &f);
+				asp_step(&s, seq++, &full, 8, 24, 144, &f);
 			got = 0;
 			for (i = 0; i < 40 && !got; i++, seq++) {
 				row.b = i & 1 ? 138 : 140;
-				got = asp_step(&s, seq, &row, 8, 144, &f);
+				got = asp_step(&s, seq, &row, 8, 24, 144, &f);
 				when = seq;
 			}
 			CHECK("asp_candidate_stick", got == 240 && f == 20 && when == 35,
@@ -203,13 +249,13 @@ int main(void)
 			memset(&s, 0, sizeof(s));
 			seq = 0;
 			for (i = 0; i < 20; i++)
-				asp_step(&s, seq++, &scope, 8, 144, &f);
+				asp_step(&s, seq++, &scope, 8, 24, 144, &f);
 			for (creep.t = 140; creep.t > 0; creep.t -= 2, creep.b -= 2)	/* opens up slowly */
-				asp_step(&s, seq++, &creep, 8, 144, &f);
+				asp_step(&s, seq++, &creep, 8, 24, 144, &f);
 			creep.t = creep.b = 0;
 			got = 0;
 			for (i = 0; i < 200 && !got; i++, seq++) {
-				got = asp_step(&s, seq, &creep, 8, 144, &f);
+				got = asp_step(&s, seq, &creep, 8, 24, 144, &f);
 				when = seq;
 			}
 			CHECK("asp_slow_without_jump", got == 178 && when - f == 143, "got %u from %u at %u", got, f, when);
@@ -218,7 +264,7 @@ int main(void)
 		memset(&s, 0, sizeof(s));
 		got = 0;
 		for (i = 0; i < 300; i++)
-			got |= asp_step(&s, i, i < 100 ? &scope : &full, 0, 144, &f);
+			got |= asp_step(&s, i, i < 100 ? &scope : &full, 0, 24, 144, &f);
 		CHECK("asp_off", !got && !s.cur, "got %u", got);
 	}
 	return fails != 0;

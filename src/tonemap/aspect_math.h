@@ -110,7 +110,7 @@ static inline u32 asp_absdiff(u32 a, u32 b)
 static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_reading *rd,
 			   u32 hold, u32 slow, u32 *from)
 {
-	u32 r, need, move, frame;
+	u32 r, r1000, need, move, frame;
 	bool jump;
 
 	if (!hold || !rd->known || !rd->w || !rd->h)
@@ -126,7 +126,16 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 	s->prev_black = false;
 	s->pt = rd->t; s->pb = rd->b; s->pl = rd->l; s->pr = rd->r;
 
-	r = asp_snap(asp_ratio1000(rd), s->cur);
+	r1000 = asp_ratio1000(rd);
+	r = asp_snap(r1000, s->cur);
+	/* a ratio being watched holds a reading within ASP_STICK of it, as the
+	 * one taken does (a bar a row deeper on every other frame) */
+	if (r && r != s->cur) {
+		if (s->cand && asp_off(r1000, s->cand * 10) <= ASP_STICK)
+			r = s->cand;
+		else if (s->slow_r && asp_off(r1000, s->slow_r * 10) <= ASP_STICK)
+			r = s->slow_r;
+	}
 	if (!r || r == s->cur) {
 		s->cand = s->cand_n = 0;
 		s->slow_r = s->slow_n = 0;

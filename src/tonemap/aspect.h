@@ -23,6 +23,8 @@
  *   aspect_now    "<ratio> <first frame> <frame shown>": the ratio of the
  *                 frame shown and the frame it started on (0: none decided)
  *   aspect_stats  counts: frames read, switches, frames placed, unplaced
+ *   aspect_reads  the last ASP_READS readings, oldest first: "<seq> <t> <b>
+ *                 <l> <r>" a line, "<seq> black" for a black frame
  *
  * A frame of a ratio with no placement, or with switching off, is shown with
  * the video layer's own placement (vpin's). */
@@ -48,6 +50,8 @@ static bool asp_have_seq;
 static struct { u32 from, ratio; } asp_sw[ASP_RING];
 static unsigned int asp_sw_n;		/* switches kept (newest at asp_sw_n - 1, mod ASP_RING) */
 static unsigned long asp_reads, asp_switches, asp_placed, asp_unplaced;
+#define ASP_READS 128
+static struct { u32 seq; u16 t, b, l, r; bool black; } asp_rd[ASP_READS];
 
 /* the placements: ratio -> tag (0: none) and its crop, for the measuring window */
 #define ASP_PLACES 16
@@ -82,6 +86,16 @@ static void asp_feed(u32 seq, const struct asp_reading *rd)
 	}
 	asp_have_seq = true;
 	asp_last_seq = seq;
+	{
+		unsigned int k = asp_reads % ASP_READS;
+
+		asp_rd[k].seq = seq;
+		asp_rd[k].black = rd->black;
+		asp_rd[k].t = rd->t;
+		asp_rd[k].b = rd->b;
+		asp_rd[k].l = rd->l;
+		asp_rd[k].r = rd->r;
+	}
 	asp_reads++;
 	r = asp_step(&asp, seq, rd, READ_ONCE(aspect_hold), READ_ONCE(aspect_slow), &from);
 	if (r) {
@@ -235,6 +249,29 @@ static int aspect_stats_get(char *buf, const struct kernel_param *kp)
 }
 
 static const struct kernel_param_ops aspect_stats_ops = { .get = aspect_stats_get };
+
+static int aspect_reads_get(char *buf, const struct kernel_param *kp)
+{
+	unsigned long n, i, flags;
+	int len = 0;
+
+	spin_lock_irqsave(&asp_lock, flags);
+	n = min_t(unsigned long, asp_reads, ASP_READS);
+	for (i = asp_reads - n; i < asp_reads && len < PAGE_SIZE - 40; i++) {
+		unsigned int k = i % ASP_READS;
+
+		if (asp_rd[k].black)
+			len += scnprintf(buf + len, PAGE_SIZE - len, "%u black\n", asp_rd[k].seq);
+		else
+			len += scnprintf(buf + len, PAGE_SIZE - len, "%u %u %u %u %u\n", asp_rd[k].seq,
+					 asp_rd[k].t, asp_rd[k].b, asp_rd[k].l, asp_rd[k].r);
+	}
+	spin_unlock_irqrestore(&asp_lock, flags);
+	return len;
+}
+
+static const struct kernel_param_ops aspect_reads_ops = { .get = aspect_reads_get };
+module_param_cb(aspect_reads, &aspect_reads_ops, NULL, 0444);
 module_param_cb(aspect_stats, &aspect_stats_ops, NULL, 0444);
 module_param(aspect_hold, uint, 0644);
 MODULE_PARM_DESC(aspect_hold, "aspect ratio switching: frames a new ratio holds before it is taken (0 off)");

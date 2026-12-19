@@ -176,6 +176,25 @@ int main(void)
 		CHECK("asp_black_not_counted", !got && s.cur == 240, "got %u", got);
 		got = asp_step(&s, seq++, &full, 8, 144, &f);
 		CHECK("asp_black_inside_candidate", got == 178 && f == 20, "got %u from %u", got, f);
+		/* a new ratio whose bar reads a row apart frame by frame (The Dark
+		 * Knight 6:29 at 4K: bottom 280 / 276, 2.40 / 2.39): one candidate */
+		{
+			struct asp_reading row = scope;
+			u32 when = 0;
+
+			memset(&s, 0, sizeof(s));
+			seq = 0;
+			for (i = 0; i < 20; i++)
+				asp_step(&s, seq++, &full, 8, 144, &f);
+			got = 0;
+			for (i = 0; i < 40 && !got; i++, seq++) {
+				row.b = i & 1 ? 138 : 140;
+				got = asp_step(&s, seq, &row, 8, 144, &f);
+				when = seq;
+			}
+			CHECK("asp_candidate_stick", got == 240 && f == 20 && when == 35,
+			      "got %u from %u at %u", got, f, when);
+		}
 		/* a ratio that comes on without a jump: taken after `slow` frames */
 		{
 			struct asp_reading creep = scope;

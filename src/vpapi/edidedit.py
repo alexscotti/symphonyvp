@@ -447,6 +447,88 @@ def add_hdr10plus(raw):
     return new
 
 
+# 2160p at 24, 25, 30, 50 and 60 Hz (CTA-861 VICs 93-97), and what a source
+# must read to send them: 300 MHz in the HDMI VSDB, 600 MHz and SCDC in the
+# HDMI Forum VSDB (the input takes 4K60 4:2:2 12-bit, 594 MHz).
+VIC_2160P = (93, 94, 95, 96, 97)
+DEFAULT_HF_VSDB = {'block': 'vendor', 'oui': 'C4-5D-D8', 'vendor': 'HDMI Forum', 'kind': 'hdmi_forum',
+                   'version': 1, 'max_tmds_char_rate_byte': 120, 'scdc_present': True,
+                   'scdc_rr_capable': False, 'supports_cable_status': False, 'ccbpci': False,
+                   'scrambling_340': False, 'independent_view_3d': False, 'dual_view_3d': False,
+                   'osd_disparity_3d': False, 'max_frl_rate': 0, 'supports_uhd_vic': False,
+                   'dc_16bit_420': False, 'dc_12bit_420': False, 'dc_10bit_420': False}
+
+
+def _3d_all_to_mask(h, n):
+    """An HDMI VSDB whose 3D structures apply to all of the first 16 SVDs
+    (3D_Multi_present 01) made to name only the first `n` with a mask, so
+    SVDs added after them are not offered in 3D. False if it cannot be."""
+    v = bytearray(bytes.fromhex(h['hdmi_video_hex']))
+    if len(v) < 2 or not v[0] & 0x80 or v[0] & 0x60 != 0x20:
+        return True
+    if (v[1] & 0x1F) + 2 > 0x1F:
+        return False
+    at = 2 + (v[1] >> 5) + 2
+    mask = (1 << min(n, 16)) - 1
+    v[at:at] = bytes((mask >> 8, mask & 0xFF))
+    v[0] = (v[0] & ~0x60 & 0xFF) | 0x40
+    v[1] += 2
+    h['hdmi_video_hex'] = v.hex()
+    return True
+
+
+def add_4k(raw):
+    """`raw` offering 2160p at 24 to 60 Hz, for a followed display that has
+    no 4K mode (a 1080p TV): the source sends its 4K picture, and the box
+    scales it to the display. The modes are added after the display's own
+    (its preferred mode and 3D modes stay as they are), with the TMDS limits
+    the input takes. As it is when it offers a 2160p mode already. Answers
+    the bytes."""
+    obj = parse(to_json(raw))
+    vb = find(obj, block='video')
+    if vb is None:
+        raise EditError('the EDID has no video block to carry 4K')
+    have = {s.get('vic') for s in vb.get('svds', [])}
+    if any(m['mode'].startswith(('3840x2160', '4096x2160')) for m in edidlib.summary(raw)['modes']):
+        return raw                              # anywhere: a video block, a 4:2:0 block, a timing
+    h = hdmi_block(obj)
+    if h is None:
+        raise EditError('the EDID has no HDMI block (a DVI display)')
+
+    def apply(o):
+        v = find(o, block='video')
+        hb = hdmi_block(o)
+        if hb.get('hdmi_video_hex') and not _3d_all_to_mask(hb, len(v['svds'])):
+            raise EditError('its 3D modes cannot be kept apart from 4K')
+        v['svds'].extend({'vic': vic, 'native': False} for vic in VIC_2160P if vic not in have)
+        hb['max_tmds_clock_byte'] = max(hb.get('max_tmds_clock_byte') or 0, 60)
+        hf = find(o, kind='hdmi_forum')
+        if hf is not None:
+            hf['max_tmds_char_rate_byte'] = max(hf.get('max_tmds_char_rate_byte') or 0, 120)
+            hf['scdc_present'] = True
+        return hf is None
+
+    snapshot = json.loads(json.dumps(obj))
+    for make_room in (None, _drop_dtd_named_by_svd, _drop_dtd_named_by_svd,
+                      _trim_hdr_static_zeros, _drop_interlaced_latency_as_progressive,
+                      _drop_latency_that_cancels, _drop_sads_not_carried, _drop_trailing_pixel_repeat):
+        if make_room and not make_room(obj):
+            continue
+        trial = json.loads(json.dumps(obj))
+        try:
+            need_hf = apply(trial)
+            new, trial = normalize(trial)
+            if need_hf:
+                new, trial = add_block(trial, dict(DEFAULT_HF_VSDB))
+            return new
+        except EditError as e:
+            if 'cannot be kept apart' in str(e):
+                raise
+    obj.clear()
+    obj.update(snapshot)
+    raise EditError('4K does not fit in this EDID')
+
+
 # Audio formats the box's audio path cannot carry (vpaudio: PCM and IEC 61937
 # bitstreams): One Bit Audio (DSD) and DST.
 SAD_NOT_CARRIED = (9, 13)

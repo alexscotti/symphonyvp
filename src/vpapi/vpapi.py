@@ -304,7 +304,8 @@ PROCESSOR_SCHEMA = [
      'choices': [['follow', 'Follow Display'], ['builtin', 'Built-in'], ['custom', 'Custom']],
      'default': 'follow',
      'help': "What the HDMI input tells the source it can show. Follow Display: a copy "
-             "of the display's EDID (HDMI OUT), following a change of display. Built-in: "
+             "of the display's EDID (HDMI OUT), following a change of display, with 4K "
+             "added for a display that has none (the box scales the picture to it). Built-in: "
              'everything the input takes (up to 4K60, HDR10, HLG). Custom: an uploaded EDID. '
              'Dolby Vision and HDR10+ below decide what each one offers of those.'},
     {'key': 'screen_mode', 'group': 'SCREEN', 'label': 'Screen', 'type': 'choice',
@@ -1378,6 +1379,13 @@ class InputEdid:
                 raw = edidedit.add_hdr10plus(raw)
             except edidedit.EditError as e:
                 note = ' '.join(x for x in (note, f'HDR10+ not added: {e}.') if x)
+        if raw and source == 'follow':
+            # A display without 4K (a 1080p TV): the source still sends its
+            # 4K picture, which the box scales to the display.
+            try:
+                raw = edidedit.add_4k(raw)
+            except edidedit.EditError as e:
+                note = ' '.join(x for x in (note, f'4K not added: {e}.') if x)
         # A frame packed 3D input arriving as 4:2:2 comes out of the receiver
         # with its chroma unsplit (every colour on one green-magenta axis,
         # measured 2026-12-08; 4:4:4 and 2D 4:2:2 are right). While vpin

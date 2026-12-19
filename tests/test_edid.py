@@ -21,6 +21,22 @@ import edid as E  # noqa: E402
 import vpapi  # noqa: E402
 
 SAMSUNG = open(os.path.join(HERE, 'data', 'edid_samsung_1080p_sdr.bin'), 'rb').read()
+
+
+def follow_of(raw):
+    """What Follow Display presents for `raw` with nothing else added: 4K for
+    a display that has none."""
+    import edidedit
+    return edidedit.add_4k(raw)
+
+
+def mode_names(raw, drop_added_4k_of=None):
+    """The EDID's modes by name; with `drop_added_4k_of`, less the 2160p that
+    Follow adds when that display has none."""
+    names = {m['mode'] for m in E.summary(raw)['modes']}
+    if drop_added_4k_of is not None and '3840x2160p' not in mode_names(drop_added_4k_of):
+        names.discard('3840x2160p')
+    return names
 BUILTIN = open(os.path.join(HERE, '..', 'edid', 'symphonyvp.bin'), 'rb').read()
 
 
@@ -131,7 +147,7 @@ class InputEdidTest(unittest.TestCase):
         self.store.change(lambda d: d['processor'].update(edid_dv='edid', edid_hdr10plus='edid'))   # exact copies: nothing added
         x = self.make()
         self.assertTrue(x.refresh())
-        self.assertEqual(self.loads, [SAMSUNG], 'an exact copy')
+        self.assertEqual(self.loads, [follow_of(SAMSUNG)], 'a copy, with 4K for a 1080p display')
         self.assertFalse(x.refresh(), 'unchanged: the input is not re-announced')
         self.assertEqual(len(self.loads), 1)
         self.assertEqual(x.state['source'], 'follow')
@@ -164,7 +180,7 @@ class InputEdidTest(unittest.TestCase):
         x.delete_custom()
         self.assertEqual(self.loads[-1], BUILTIN)
         self.store.change(lambda d: d['processor'].update(edid_mode='follow'))
-        self.assertEqual(self.loads[-1], SAMSUNG)
+        self.assertEqual(self.loads[-1], follow_of(SAMSUNG))
         self.store.undo_last()
         self.assertEqual(self.loads[-1], BUILTIN, 'undo restores the EDID too')
 
@@ -188,7 +204,8 @@ class InputEdidTest(unittest.TestCase):
             x = self.make(); x.refresh()
             got = self.loads[-1]
             self.assertIn('Dolby Vision', E.summary(got)['hdr'], mode)
-            self.assertEqual(E.summary(got)['modes'], E.summary(base)['modes'], 'the modes, untouched')
+            self.assertEqual(mode_names(got, base if mode == 'follow' else None), mode_names(base),
+                             'the modes, untouched (but for 4K added)')
             dvs = [db for e in X.parse(X.to_json(got))['extensions'] for db in e.get('data_blocks', [])
                    if db.get('kind') == 'dolby_vision']
             self.assertEqual(len(dvs), 1, 'one Dolby Vision block')
@@ -231,13 +248,13 @@ class InputEdidTest(unittest.TestCase):
         self.store.change(lambda d: d['processor'].update(edid_dv='lldv', lldv_mode='custom', edid_lldv_nits=3857))
         got = self.loads[-1]
         self.assertIn('Dolby Vision', E.summary(got)['hdr'])
-        self.assertEqual(E.summary(got)['modes'], E.summary(SAMSUNG)['modes'], 'the display\'s modes, untouched')
+        self.assertEqual(mode_names(got, SAMSUNG), mode_names(SAMSUNG), 'the display\'s modes, untouched')
         dv = X.handle({'json': X.to_json(got), 'op': 'validate'})['dv']
         self.assertEqual((dv['max_cdm2'], dv['interface']), (3857, 'low_latency'))
         self.store.change(lambda d: d['processor'].update(edid_lldv_nits=203))
         self.assertEqual(X.handle({'json': X.to_json(self.loads[-1]), 'op': 'validate'})['dv']['max_cdm2'], 203)
         self.store.change(lambda d: d['processor'].update(edid_dv='edid', edid_hdr10plus='edid'))
-        self.assertEqual(self.loads[-1], SAMSUNG, 'as the EDID has it: the exact copy again')
+        self.assertEqual(self.loads[-1], follow_of(SAMSUNG), 'as the EDID has it, with 4K: the copy again')
         self.store.change(lambda d: d['processor'].update(edid_hdr10plus='on'))
         self.display = TV21                            # a TV with its own Dolby Vision block
         self.store.change(lambda d: d['processor'].update(edid_dv='lldv'))
@@ -276,11 +293,41 @@ class InputEdidTest(unittest.TestCase):
         f = X.features(X.parse(X.to_json(got)))
         self.assertTrue(f['hdr10'] and f['bt2020'])
         self.assertFalse(f['hlg'], 'only HDR10 is added')
-        self.assertEqual(E.summary(got)['modes'], E.summary(SAMSUNG)['modes'], 'the display\'s modes, untouched')
+        modes = {m['mode']: m['rates'] for m in E.summary(got)['modes']}
+        self.assertEqual(modes.pop('3840x2160p'), [24, 25, 30, 50, 60], '4K added for a 1080p display')
+        self.assertEqual(set(modes), mode_names(SAMSUNG), 'the display\'s own modes kept')
+        self.assertEqual(E.summary(got)['max_tmds_mhz'], 600)
         self.assertEqual(X.add_hdr10(got), got, 'offered once')
+        self.assertEqual(X.add_4k(got), got, '4K offered once')
+        # the display's 3D modes stay its own: the mask names the same SVDs
+        self.assertEqual(X.hdmi_block(X.parse(X.to_json(got)))['hdmi_video_hex'],
+                         X.hdmi_block(X.parse(X.to_json(SAMSUNG)))['hdmi_video_hex'])
         self.store.change(lambda d: d['processor'].update(edid_hdr10plus='edid', edid_dv='edid'))
-        self.assertEqual(self.loads[-1], SAMSUNG, 'as the EDID has it: the exact copy again')
+        self.assertIn('3840x2160p', [m['mode'] for m in E.summary(self.loads[-1])['modes']],
+                      'Follow adds 4K whatever the HDR settings')
+        self.assertEqual(self.loads[-1], X.add_4k(SAMSUNG))
         self.assertEqual(X.add_hdr10(TV21), TV21, 'a display with HDR10 is left as it is')
+        self.store.change(lambda d: d['processor'].update(edid_mode='custom'))
+        x.set_custom(SAMSUNG)
+        self.assertEqual(self.loads[-1], SAMSUNG, 'a custom EDID is presented as uploaded: no 4K added')
+
+    def test_add_4k_3d_for_all_made_a_mask(self):
+        import edidedit as X
+        obj = X.parse(X.to_json(SAMSUNG))
+        h = X.hdmi_block(obj)
+        v = bytearray(bytes.fromhex(h['hdmi_video_hex']))
+        # 3D_Multi_present 01: the structures apply to all of the first 16 SVDs
+        at = 2 + (v[1] >> 5)
+        del v[at + 2:at + 4]
+        v[0] = (v[0] & ~0x60 & 0xFF) | 0x20
+        v[1] -= 2
+        h['hdmi_video_hex'] = v.hex()
+        raw, _ = X.normalize(obj)
+        got = X.parse(X.to_json(X.add_4k(raw)))
+        g = bytes.fromhex(X.hdmi_block(got)['hdmi_video_hex'])
+        self.assertEqual(g[0] & 0x60, 0x40, 'now a mask')
+        n = len(X.find(X.parse(X.to_json(SAMSUNG)), block='video')['svds'])
+        self.assertEqual(int.from_bytes(g[at + 2:at + 4], 'big'), (1 << n) - 1, 'the display\'s own SVDs only')
 
     def test_engine_lldv_target_is_the_one_served(self):
         import edidedit as X
@@ -430,15 +477,16 @@ class EdidApiTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(v['mode'], 'follow')
         self.assertEqual(v['display']['name'], 'SAMSUNG')
-        self.assertEqual(v['advertised'], v['display'])
+        self.assertEqual([m['mode'] for m in v['advertised']['modes']],
+                         ['3840x2160p'] + [m['mode'] for m in v['display']['modes']], 'with 4K added')
         code, b = self.call('GET', '/api/edid/advertised.bin')
-        self.assertEqual(b, SAMSUNG)
+        self.assertEqual(b, follow_of(SAMSUNG))
         self.assertEqual(self.call('GET', '/api/edid/custom.bin')[0], 404)
         self.assertEqual(self.call('PUT', '/api/edid/custom', b'nope', raw=True)[0], 400)
         code, v = self.call('PUT', '/api/edid/custom', TV21, raw=True)
         self.assertEqual(code, 200)
         self.assertIn('Dolby Vision', v['custom']['hdr'])
-        self.assertEqual(self.loads[-1], SAMSUNG, 'saved, not used until Custom is chosen')
+        self.assertEqual(self.loads[-1], follow_of(SAMSUNG), 'saved, not used until Custom is chosen')
         code, s = self.call('PATCH', '/api/processor', {'edid_mode': 'custom'})
         self.assertEqual(code, 200)
         self.assertEqual(self.loads[-1], TV21)

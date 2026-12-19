@@ -237,6 +237,10 @@ INPUT, the input EDID, `edid_mode`:
 - `edid_mode`: `follow` (default) a copy of the display's EDID as read
   from HDMI OUT (with `edid_dv`'s Dolby Vision block), following a change of display (the
   last display seen is kept, so it still applies while the display is off).
+  A display with no 2160p mode (a 1080p TV) gets 2160p at 24, 25, 30, 50
+  and 60 Hz added after its own modes, with the TMDS limits the input takes
+  (300 MHz in the HDMI VSDB, 600 MHz and SCDC in an HDMI Forum VSDB): the
+  source sends its 4K picture and the box scales it to the display.
   `builtin`: SymphonyVP's own EDID (`edid/make_edid.py`), everything the input
   takes. `custom`: the uploaded EDID. With no display
   seen yet, a display EDID of more than 4 blocks, or no upload, the built-in

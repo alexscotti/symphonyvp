@@ -103,15 +103,16 @@ HDMI input shows it. **Setup > Input EDID** chooses that EDID:
 
 | Choice | What the source sees |
 |---|---|
-| Follow Display (default) | A copy of your display's EDID, with **Dolby Vision** and **HDR10+** below. Change the display and the source is told at once. |
+| Follow Display (default) | A copy of your display's EDID, with **Dolby Vision** and **HDR10+** below, and 4K for a display that has none. Change the display and the source is told at once. |
 | Built-in | Everything the box takes in: up to 4K60, HDR10 and HLG. |
 | Custom | An EDID file you upload (choose Custom, then **Upload EDID file**), with **Dolby Vision** and **HDR10+** below. |
 
 Follow Display passes on everything else the display says, including what the box
-cannot take in (above 4K60, HDMI 2.1 features), and an SDR
-display means the source sends SDR, which the box passes through. For HDR
-from the source to an SDR display or projector, use Built-in, or upload an
-EDID that offers HDR.
+cannot take in (above 4K60, HDMI 2.1 features). Two things are added for a
+display that lacks them, so the source still sends its best picture: HDR10
+(with HDR10+ and Dolby Vision below), which the box tone maps for an SDR
+display, and 4K (2160p at 24 to 60 Hz), which the box scales down to a 1080p
+display.
 
 The page shows the display's EDID beside the one the input presents, and
 both can be downloaded.

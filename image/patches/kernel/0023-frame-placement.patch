@@ -12,10 +12,14 @@ on no particular frame. With this the hold puts the placement on the frame.
 
 A frame whose pic_mode.provider is VP_PLACE_PROVIDER (0x5650, outside the
 enum's values) and whose pic_mode.custom_ar is a tag set is laid out with
-that placement instead of the layer's own (VD1 only). Stock code already lays
-a frame out again when its pic_mode differs from the frame before
-(is_vframe_changed), so the placement changes on that frame. Without such a
-frame nothing changes: no stock path sets that provider. The export is named
+that placement instead of the layer's own (VD1 only). video_hw.c:
+is_vframe_changed sees a frame's new pic_mode only on the frame after it
+(unless the frame is ADAPTED_PICMODE, it compares the frame shown with the
+layout in effect, both the old frame's: measured, the first frame of a new
+ratio came out with the old placement); a frame whose pic_mode differs from
+the layout in effect, where either is ours, is now laid out on its own
+frame. Without such a frame nothing changes: no stock path sets that
+provider. The export is named
 vp_* (src/kernel/inner.sh allows only such additions).
 
 --- a/common_drivers/drivers/media/video_sink/vpp.c
@@ -94,3 +98,21 @@ vp_* (src/kernel/inner.sh allows only such additions).
  	if (!local_input.pps_support)
  		wide_mode = VIDEO_WIDEOPTION_NORMAL;
  
+--- a/common_drivers/drivers/media/video_sink/video_hw.c
++++ b/common_drivers/drivers/media/video_sink/video_hw.c
+@@ -9521,6 +9521,15 @@
+ 		 memcmp(&cur_vf->pic_mode, &gpic_info[layer_id],
+ 			sizeof(struct vframe_pic_mode_s)))
+ 		return true;
++	/* SymphonyVP: a frame carrying a placement (vpp.c, vp_place_set), or
++	 * the first without one after such frames, is laid out on its own
++	 * frame: the tests above see a new pic_mode a frame late */
++	else if (new_vf &&
++		 ((int)new_vf->pic_mode.provider == 0x5650 ||
++		  (int)gpic_info[layer_id].provider == 0x5650) &&
++		 memcmp(&new_vf->pic_mode, &gpic_info[layer_id],
++			sizeof(struct vframe_pic_mode_s)))
++		return true;
+ 
+ 	if (glayer_info[layer_id].reverse != reverse ||
+ 	    glayer_info[layer_id].proc_3d_type != process_3d_type)

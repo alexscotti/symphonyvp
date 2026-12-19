@@ -23,8 +23,10 @@
  * Kinds of frame (what vdin stores):
  *   p  plain 10-bit 4:2:2 (1080p and below): 5 bytes a pixel pair, in 8-byte
  *      words stored last byte first, 40 bits big-endian: Y0 Cb Y1 Cr
- *   t  the 12-bit tunnel (kernel patch 0013; 1080p): 3 bytes a pixel, C Y M,
- *      the same word order; even pixels Cb (tun_cr_first 0), odd Cr
+ *   t  the 12-bit tunnel (kernel patch 0013): 3 bytes a pixel, C Y M,
+ *      the same word order; even pixels Cb (tun_cr_first 0), odd Cr. At 4K
+ *      its copy at a third of the width (1280x540, capture.c's tun_copy_ok),
+ *      the same bytes; the frame vp0 sends at 2160p50 and 60 (12-bit 4:2:2)
  *   d  the 4K small copy (vdin's double write, 960x540, 8 bits, 4:2:2):
  *      the lane order capture.c's dw_order gives (default V Y U Y)
  */
@@ -124,12 +126,19 @@ void rec_frame(struct vframe_s *vf, u32 seq)
 		return;
 	}
 	if (vf->type & VIDTYPE_COMPRESS) {
-		/* the small copy: 2 bytes a pixel, not the tunnel's */
-		if ((vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) || c->width < vf->width * 2) {
+		if (vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) {
+			/* the tunnel's copy at a third of the width: its 3 bytes a pixel */
+			if (!tun_copy_ok(vf->compWidth, vf->width, c->width)) {
+				n_skip++;
+				return;
+			}
+			kind = K_TUN;
+		} else if (c->width < vf->width * 2) {	/* the small copy: 2 bytes a pixel */
 			n_skip++;
 			return;
+		} else {
+			kind = K_DW;
 		}
-		kind = K_DW;
 	} else if (c->width == vf->width * 3) {
 		kind = K_TUN;
 	} else if (c->width * 2 == vf->width * 5) {

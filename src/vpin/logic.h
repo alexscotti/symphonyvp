@@ -350,4 +350,24 @@ static inline int dvfix_step(struct dvfix *d, int started, int tvled, unsigned l
 	}
 	return DVFIX_NONE;
 }
+/* What the status says of a standard (TV-led) Dolby Vision picture
+ * (DV_PICTURE, vpapi's dolby_vision_picture): 0 nothing (not such an input,
+ * or not known yet), 1 its metadata is read, 2 damaged (none whole, and the
+ * re-announce did not mend it), 3 the metadata has stopped: frames were read
+ * whole, but none for DV_LOST_RUN frames now. The last metadata read is
+ * still in use then (the picture's matrices), so the picture can look right
+ * while nothing of the shot's own reaches the tone mapping. A Dune Real Vision
+ * 4K does this with The Shining (2026-12-19): the disc's opening clip carries
+ * metadata, the menu and the film none, and the status said "ok" throughout.
+ * Whole frames again: 1 again. (`run`: dv_meta_state's frames in a row without.) */
+#define DV_LOST_RUN 48
+
+static inline int dv_word(int started, int tvled, unsigned long ok, unsigned long run, int gave_up)
+{
+	if (!started || !tvled)
+		return 0;
+	if (ok > 0)
+		return run >= DV_LOST_RUN ? 3 : 1;
+	return gave_up ? 2 : 0;
+}
 #endif

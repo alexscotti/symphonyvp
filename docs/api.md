@@ -338,6 +338,13 @@ New text in an area replaces what it showed and restarts its clock. Each area
 shows one text at a time; several areas can show at once. Messages are drawn
 under the on-screen menu. Answers as `GET /api/osd`.
 
+Colours are sRGB, and the box encodes messages and menus for the signal they
+go out in: over an HDR10 output (HDR10 out, or Bypass passing HDR10 through)
+white is 203 nits (BT.2408's graphics white), and with HDR10 out no brighter
+than the Display Peak; over a BT.2020 output the colours keep their look. Over
+a picture whose colours the box maps into DCI-P3 or BT.709 (Gamut Mapping),
+the menu goes through the same map.
+
 ### Defining an area: `PUT /api/osd/areas/<name>`
 
 `<name>`: 1 to 32 of `a-z`, `0-9`, `_`, `-`. At most 16 areas. The body

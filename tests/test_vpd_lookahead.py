@@ -133,6 +133,19 @@ class LookaheadTest(unittest.TestCase):
             self.assertLessEqual(len([i for i in cuts if i < black]), 2, f'lookahead {la}: fading out {cuts}')
             self.assertLessEqual(len([i for i in cuts if i >= black + 20]), 3, f'lookahead {la}: fading in {cuts}')
 
+    def test_short_spikes_are_not_risen_to(self):
+        # a spike in the peak (bin 100) lasting 1 or 2 frames is not risen to or fallen from: the curve
+        # holds (vpd's LA_OPEN 3); one lasting 3 frames is, as before
+        def shot(length):
+            return [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, **{f'b{100 if 50 <= i < 50 + length else 74}': 3000})}
+                    for i in range(100)]
+        for length in (1, 2):
+            got = self.replay(12, shot(length))
+            sp = [got[i]['sp'] for i in range(100)]
+            self.assertLess(max(sp) - min(sp[20:]), 1, f'{length} frame(s): {sp[40:60]}')
+        got = self.replay(12, shot(3))
+        self.assertGreater(got[50]['sp'], 3 * got[30]['sp'], '3 frames: risen to')
+
     def test_flare_steps_on_its_frame(self):
         # a dim shot (bin 60 highlight) into which a flare (bin 110, a small area) bursts at frame 60: no
         # cut, and the shot is not darkened ahead of it; the curve changes on the flare's frame. A

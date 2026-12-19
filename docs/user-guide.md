@@ -78,7 +78,7 @@ picture at once.
 | Mobius Knee | Mobius only: the share of the range below which the picture is left as it is. |
 | Mode | Dynamic: the curve follows each scene's measured peak. Static: a fixed source peak (1000 to 10000 nits). |
 | Peak Percentile | Which share of the brightest pixels count as the peak (99.995 by default). |
-| Smoothing | Over how many frames the measured peak is smoothed. |
+| Smoothing | Over how many frames the measured peak is smoothed. With Look-ahead: how many frames the picture takes to brighten back after a highlight, inside a shot eight times that. |
 | Scene Cut | How readily a jump in brightness counts as a new scene. A cut to a different picture counts whatever its brightness, so two shots alike in overall brightness but not in their highlights do not ease from one to the other. Off: nothing does; the peak is always smoothed, and with Look-ahead the whole film is one scene. |
 | Source Peak Limit | Off (the default), MaxCLL or Mastering peak: the measured peak is never taken above the film's own figure, as the source sends it (the Dashboard shows both). The figures are missing or wrong on many discs, so Off trusts the measurement alone. |
 | Dolby Vision Trims | On (the default) or Off, for a standard Dolby Vision input (see Input EDID). Such a film can carry the colourist's trims: a slope, an offset and a power for a display of a given peak, shot by shot. On applies them to the curve's output, whole for a display at the trim's own peak and less for a brighter one. The trims' saturation gain is applied as well: a little more or less colour, less of it the brighter the display. They are meant for Dolby's own mapping: with Dolby Vision Curve on Dolby's Own they are applied to a curve that follows it; with As Curve, to another, so judge the result by eye. Their chroma weight is applied too: it makes saturated colours a little brighter or darker and leaves greys as they are, again less of it the brighter the display. |
@@ -222,7 +222,11 @@ for a bright highlight before it is shown instead of reacting after it,
 holds while it is on screen, and a scene cut changes the curve on exactly its
 first frame. A highlight that bursts into a shot all at once (fire, a flare,
 an explosion) is the exception: the curve changes on its first frame, where
-the burst hides the change, rather than darkening the shot before it.
+the burst hides the change, rather than darkening the shot before it. A spark
+or flash lasting a frame or two is left to clip rather than dimming the
+picture around it, and inside a shot the picture brightens back slowly after
+a highlight leaves (Smoothing sets how slowly; with Look-ahead it is eight
+times that), so a shot keeps one look.
 
 Use the deepest Look-ahead your installation allows: the more frames the box
 sees ahead, the better the curve follows the film. The limits are the box's

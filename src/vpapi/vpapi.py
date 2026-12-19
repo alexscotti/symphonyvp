@@ -1090,6 +1090,39 @@ def input_hdr10plus():
     return False
 
 
+HP_STATE = '/sys/module/tonemap/parameters/hp_state'
+HP_RECENT_S = 5.0
+_hp_seen = {'ok': None, 'none': None, 't_ok': 0.0, 't_none': 0.0}
+
+
+def hdr10plus_figures(now=None):
+    """Are an HDR10+ input's figures usable? tonemap.ko counts the frames whose
+    packet it took ("ok N") and those it did not ("none M": none, or one whose
+    checksum does not add up). A Dune Real Vision 4K signals HDR10+ with every
+    such disc and sends packets that never add up (2026-12-19), so the signal
+    alone says nothing of the figures. 'ok' while frames with figures were
+    counted in the last HP_RECENT_S, 'unusable' while only frames without
+    were; absent until the counts have been seen to move (the counts are
+    tonemap.ko's since it loaded, so one reading says nothing)."""
+    now = time.monotonic() if now is None else now
+    m = re.match(r'ok (\d+) none (\d+)', read_text(HP_STATE) or '')
+    if not m:
+        return {}
+    ok, none = int(m.group(1)), int(m.group(2))
+    seen = _hp_seen
+    if seen['ok'] is not None:
+        if ok > seen['ok']:
+            seen['t_ok'] = now
+        if none > seen['none']:
+            seen['t_none'] = now
+    seen['ok'], seen['none'] = ok, none
+    if now - seen['t_ok'] < HP_RECENT_S:
+        return {'hdr10plus_figures': 'ok'}
+    if now - seen['t_none'] < HP_RECENT_S:
+        return {'hdr10plus_figures': 'unusable'}
+    return {}
+
+
 DV_PICTURE = '/run/symphonyvp/dv_picture'
 
 
@@ -1134,7 +1167,9 @@ def input_signal():
             **(hdr_metadata() if kind != 'SDR' else {}),
             'lldv': lldv,
             # HDR10+: an HDR10 picture with each scene's own figures beside it
-            'hdr10plus': kind == 'PQ' and not dolby_vision and input_hdr10plus(),
+            'hdr10plus': (hp := kind == 'PQ' and not dolby_vision and input_hdr10plus()),
+            # ... and whether its figures are usable ('ok', 'unusable'; absent while not known)
+            **(hdr10plus_figures() if hp else {}),
             # a standard (TV-led) Dolby Vision input: does its picture arrive whole?
             # (vpin: 'ok', 'damaged' when the source still sends it converted
             # after the input was re-announced, 'no_metadata' when frames with it

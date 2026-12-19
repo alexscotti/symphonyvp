@@ -85,6 +85,14 @@ static const u8 lanes_of[4][4] = {
 	{ 1, 2, 3, 0 },		/* V Y U Y */
 	{ 0, 3, 2, 1 },		/* Y V Y U */
 };
+void capture_dw_luma(u32 *y0, u32 *y1)
+{
+	const u8 *ln = lanes_of[min_t(uint, READ_ONCE(dw_order), 3)];
+
+	*y0 = ln[0];
+	*y1 = ln[2];
+}
+
 static uint tun_cr_first;
 module_param(tun_cr_first, uint, 0644);
 MODULE_PARM_DESC(tun_cr_first, "the 12-bit tunnel's copy: 0 even pixels carry Cb, 1 Cr");

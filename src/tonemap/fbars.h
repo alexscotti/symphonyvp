@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* fbars.h - the input's black bars for a 12-bit tunnel input (4:2:2), read
- * from the stored frame. Included once by tonemap_main.c after inbars.h,
- * whose in_bars / in_state / in_cycles it publishes into.
+/* fbars.h - the input's black bars for a 12-bit tunnel input (4:2:2) and for
+ * a compressed (4K) one, read from the stored frame. Included once by
+ * tonemap_main.c after inbars.h, whose in_bars / in_state / in_cycles it
+ * publishes into.
  *
  * The capture side's histogram counts a frame's first byte a pixel as luma;
  * a tunnel frame (kernel patch 0013) stores the receiver's bytes, chroma
@@ -32,6 +33,7 @@
 
 static struct fb_job {
 	unsigned long phys;
+	bool dw;			/* the 4:2:2 copy (2 bytes a pixel), not the tunnel's */
 	u32 stride, w, h;		/* the stored picture read: bytes a line, pixels, lines */
 	u32 fw, fh;			/* the frame */
 } fb_job;
@@ -46,6 +48,7 @@ static u64 fb_ns;
 struct fb_ctx {
 	const u8 *base;
 	u32 stride;
+	u32 y0, y1;			/* the 4:2:2 copy's luma lanes */
 };
 
 static unsigned int fb_luma(void *c, u32 x, u32 y)
@@ -55,15 +58,24 @@ static unsigned int fb_luma(void *c, u32 x, u32 y)
 	return f->base[(size_t)y * f->stride + tun_at(x * 3 + 1)];
 }
 
-/* Interrupt context: a tunnel frame, if it is to be read. true: it is one
- * (the histogram's search is not for it). */
+static unsigned int fb_luma_dw(void *c, u32 x, u32 y)
+{
+	const struct fb_ctx *f = c;
+
+	return f->base[(size_t)y * f->stride + (x & ~1u) * 2 + (x & 1 ? f->y1 : f->y0)];
+}
+
+/* Interrupt context: a tunnel or compressed frame, if it is to be read.
+ * true: it is one (the histogram's search is not for it). */
 static bool fbars_frame(struct vframe_s *vf)
 {
 	const struct canvas_config_s *c = &vf->canvas0_config[0];
 	struct fb_job j;
 	unsigned long flags;
 
-	if (!(vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) || !(vf->type & VIDTYPE_VIU_444))
+	bool tunnel = (vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) && (vf->type & VIDTYPE_VIU_444);
+
+	if (!tunnel && !(vf->type & VIDTYPE_COMPRESS))
 		return false;
 	if (++fb_count % FB_EVERY)
 		return true;
@@ -76,7 +88,15 @@ static bool fbars_frame(struct vframe_s *vf)
 	j.stride = c->width;
 	j.w = vf->width;
 	j.h = vf->height;
-	if (vf->type & VIDTYPE_COMPRESS) {		/* the copy at a third of the width */
+	j.dw = !tunnel;
+	if (j.dw) {					/* the 4:2:2 copy */
+		if (!(vf->type & VIDTYPE_VIU_422) || c->width < vf->width * 2) {
+			fb_skip++;
+			return true;
+		}
+		j.fw = vf->compWidth ? vf->compWidth : vf->width;
+		j.fh = vf->compHeight ? vf->compHeight : vf->height;
+	} else if (vf->type & VIDTYPE_COMPRESS) {	/* the copy at a third of the width */
 		if (!tun_copy_ok(vf->compWidth, vf->width, c->width)) {
 			fb_skip++;
 			return true;
@@ -116,7 +136,8 @@ static void fb_measure(const struct fb_job *j)
 	codec_mm_dma_flush(base, (size_t)j->stride * j->h, DMA_FROM_DEVICE);
 	f.base = base;
 	f.stride = j->stride;
-	if (!fb_bars(fb_luma, &f, j->w, j->h, max_t(u32, 2, j->w / 480), ys, READ_ONCE(in_black_code), bars)) {
+	capture_dw_luma(&f.y0, &f.y1);
+	if (!fb_bars(j->dw ? fb_luma_dw : fb_luma, &f, j->w, j->h, max_t(u32, 2, j->w / 480), ys, READ_ONCE(in_black_code), bars)) {
 		fb_black++;
 		scnprintf(in_state, sizeof(in_state), "black %ux%u", j->fw, j->fh);
 		return;

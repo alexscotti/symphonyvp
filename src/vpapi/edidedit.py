@@ -402,6 +402,34 @@ def add_dv(raw, nits, interface='standard+low_latency'):
     return new
 
 
+def add_hdr10(raw):
+    """`raw` offering HDR10: PQ in the HDR static metadata block and BT.2020
+    in the colorimetry block, each block added when missing (in the first two
+    blocks, as fit_block). A source then sends its HDR10 picture for the box
+    to tone map, even when the display behind the box takes no HDR. As it is
+    when it offers HDR10 already. Answers the bytes."""
+    obj = parse(to_json(raw))
+    if features(obj).get('hdr10'):
+        return raw
+    if cta_ext(obj) is None:
+        raise EditError('the EDID has no CTA-861 extension to carry HDR10')
+    hs = find(obj, block='hdr_static_metadata')
+    if hs is not None:
+        hs['eotf'] = (hs.get('eotf', 0) or 0) | EOTF_PQ | EOTF_SDR
+    col = find(obj, block='colorimetry')
+    if col is not None:
+        col['BT2020YCC'] = col['BT2020RGB'] = True
+    try:
+        new, obj = normalize(obj)
+        if hs is None:
+            new, obj = fit_block(obj, dict(DEFAULT_HDR_STATIC, eotf=EOTF_SDR | EOTF_PQ))
+        if col is None:
+            new, obj = fit_block(obj, dict(DEFAULT_COLORIMETRY, BT2020YCC=True, BT2020RGB=True))
+    except EditError as e:
+        raise EditError(f'HDR10 does not fit in this EDID ({e})')
+    return new
+
+
 def add_hdr10plus(raw):
     """`raw` with an HDR10+ block (DEFAULT_HDR10PLUS), so a source may send
     HDR10+: HDR10 with each scene's own figures, which the box reads. As it

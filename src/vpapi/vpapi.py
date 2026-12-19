@@ -433,7 +433,7 @@ PROCESSOR_SCHEMA = [
      'help': 'The peak the player maps the picture to: every value the Dolby Vision block can hold.'},
     {'key': 'edid_hdr10plus', 'group': 'INPUT', 'label': 'HDR10+', 'type': 'choice',
      'choices': [['on', 'Offered'], ['edid', 'As the EDID has it']], 'default': 'on',
-     'help': 'Offered: the EDID above also offers HDR10+ (when it offers HDR10), so a player may '
+     'help': 'Offered: the EDID above also offers HDR10 (when a followed display takes no HDR) and HDR10+, so a player may '
              'send a film\'s HDR10+ figures with the picture: each scene\'s own peak, which the '
              'processor takes in place of the one it measures frame by frame. As the EDID has it: '
              'nothing added (HDR10+ only if the EDID has its own block).'},
@@ -1318,6 +1318,12 @@ class InputEdid:
             except edidedit.EditError as e:
                 note = ' '.join(x for x in (note, f'Dolby Vision not added: {e}.') if x)
         if raw and self.store.data['processor'].get('edid_hdr10plus', 'on') == 'on':
+            # HDR10 first: a followed display without it (an SDR TV) still
+            # gets the HDR10 picture tone mapped by the box, and HDR10+ with it.
+            try:
+                raw = edidedit.add_hdr10(raw)
+            except edidedit.EditError as e:
+                note = ' '.join(x for x in (note, f'HDR10 not added: {e}.') if x)
             try:
                 raw = edidedit.add_hdr10plus(raw)
             except edidedit.EditError as e:

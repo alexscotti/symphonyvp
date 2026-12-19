@@ -172,8 +172,9 @@ the status then says the picture is damaged (`dolby_vision_picture` in the
 [API](api.md)). A CoreELEC player needs its own Dolby Vision setting on
 TV-led for this.
 
-**HDR10+.** With **Setup > HDR10+** on Offered (the default), the EDID also
-offers HDR10+ whenever it offers HDR10, and a player that has it sends an
+**HDR10+.** With **Setup > HDR10+** on Offered (the default), the EDID
+offers HDR10 (also when it follows a display that takes no HDR, so the
+source still sends HDR10 for SymphonyVP to tone map) and HDR10+, and a player that has it sends an
 HDR10+ film as HDR10 with each scene's own figures beside the picture.
 SymphonyVP tone maps the picture as it does HDR10 and takes the peak from
 those figures: the shot's own, known from its first frame and steady

@@ -1095,7 +1095,7 @@ DV_PICTURE = '/run/symphonyvp/dv_picture'
 
 def dv_picture():
     word = (read_text(DV_PICTURE) or '').strip()
-    return {'dolby_vision_picture': word} if word in ('ok', 'damaged') else {}
+    return {'dolby_vision_picture': word} if word in ('ok', 'damaged', 'no_metadata') else {}
 
 
 def input_signal():
@@ -1136,8 +1136,9 @@ def input_signal():
             # HDR10+: an HDR10 picture with each scene's own figures beside it
             'hdr10plus': kind == 'PQ' and not dolby_vision and input_hdr10plus(),
             # a standard (TV-led) Dolby Vision input: does its picture arrive whole?
-            # (vpin: 'ok', or 'damaged' when the source still sends it converted
-            # after the input was re-announced; absent while not known or not such an input)
+            # (vpin: 'ok', 'damaged' when the source still sends it converted
+            # after the input was re-announced, 'no_metadata' when frames with it
+            # have stopped coming; absent while not known or not such an input)
             **dv_picture(),
             # frame packed 3D: two eyes and the space between them (1080p, 720p, 576p, 480p)
             'frame_packed': height in FRAME_PACKED_LINES}

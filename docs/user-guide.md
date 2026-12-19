@@ -167,9 +167,11 @@ is a scene cut), each shot is mapped with Dolby's own curve for it unless
 the metadata names, and the colourist's trims are applied unless **Dolby Vision Trims** (Settings) is
 Off. Look-ahead works as for HDR10. The metadata only arrives whole if the player sends the
 picture without converting it to 4:2:2 on the way; if no frame arrives whole
-the box makes the player start its output again, three times at most, and
+the box makes the player start its output again, once, and
 the status then says the picture is damaged (`dolby_vision_picture` in the
-[API](api.md)). A CoreELEC player needs its own Dolby Vision setting on
+[API](api.md)). A player that sends metadata and then stops (a disc's
+opening clip with it, the film without) leaves the box on the last it
+read; the status then says `no_metadata`. A CoreELEC player needs its own Dolby Vision setting on
 TV-led for this.
 
 **HDR10+.** With **Setup > HDR10+** on Offered (the default), the EDID

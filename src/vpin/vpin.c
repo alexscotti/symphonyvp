@@ -245,7 +245,7 @@ static void route_dv_to_video(void)
  * on for such a capture; its counts "ok N bad M ..." */
 #define DV_META "/sys/module/tonemap/parameters/dv_meta"
 #define DV_META_STATE "/sys/module/tonemap/parameters/dv_meta_state"
-#define DV_PICTURE "/run/symphonyvp/dv_picture"	/* to vpapi: "ok" or "damaged" (logic.h, dvfix) */
+#define DV_PICTURE "/run/symphonyvp/dv_picture"	/* to vpapi: "ok", "damaged" or "no_metadata" (logic.h, dv_word) */
 #define GEOMETRY "/run/symphonyvp/geometry"
 #define VIDEO_AXIS "/sys/class/video/axis"
 #define VIDEO_RES "/sys/class/video/device_resolution"    /* the output: WxH */
@@ -1397,11 +1397,11 @@ int main(int argc, char **argv)
 		}
 		/* a standard Dolby Vision picture that arrives damaged (logic.h) */
 		{
-			unsigned long ok = 0, bad = 0;
+			unsigned long ok = 0, bad = 0, run = 0;
 			static char st[128];
 
 			if (started && cap_tvled && read_file(DV_META_STATE, st, sizeof(st)) == 0)
-				sscanf(st, "ok %lu bad %lu", &ok, &bad);
+				sscanf(st, "ok %lu bad %lu run %lu", &ok, &bad, &run);
 			if (ok > 0) {
 				static double next_matrices;
 
@@ -1425,11 +1425,16 @@ int main(int argc, char **argv)
 				logf_("vpin: Dolby Vision: the picture arrives whole after the re-announce");
 				break;
 			}
-			int say = !(started && cap_tvled) ? 0 : ok > 0 ? 1 : dvf.gave_up ? 2 : 0;
+			int say = dv_word(started, cap_tvled, ok, run, dvf.gave_up);
 			if (say != dv_said) {
+				if (say == 3)
+					logf_("vpin: Dolby Vision: no metadata for %lu frames (the source has stopped sending it); "
+					      "the last read stays in use", run);
+				else if (say == 1 && dv_said == 3)
+					logf_("vpin: Dolby Vision: metadata again");
 				if (say) {
 					int sfd = open(DV_PICTURE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-					const char *w = say == 1 ? "ok\n" : "damaged\n";
+					const char *w = say == 1 ? "ok\n" : say == 2 ? "damaged\n" : "no_metadata\n";
 					if (sfd < 0 || write(sfd, w, strlen(w)) != (ssize_t)strlen(w))
 						logf_("vpin: %s: %s", DV_PICTURE, strerror(errno));
 					if (sfd >= 0)

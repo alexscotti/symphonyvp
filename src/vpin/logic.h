@@ -370,4 +370,25 @@ static inline int dv_word(int started, int tvled, unsigned long ok, unsigned lon
 		return run >= DV_LOST_RUN ? 3 : 1;
 	return gave_up ? 2 : 0;
 }
+/* The video layer's own check of a standard Dolby Vision picture: vdin marks
+ * each frame with whether its metadata's CRC held, and amvideo drops a frame
+ * that failed (the last one shown again) and after 6 in a row mutes the video
+ * (dv_vf_crc_check: "SDK test", made for a TV's own Dolby pipeline). The box
+ * reads the metadata itself (dvmeta.c) and keeps the last it read, or the
+ * matrices measured from a UHD Blu-ray before any, and says what it found
+ * (dv_word; dvfix re-announces a picture never read whole). The kernel's
+ * check only blacks the screen out: a Dune Real Vision 4K's The Shining, its
+ * opening clip with metadata and the menu and the film without, went black
+ * (2026-12-19), also when the capture started again mid-film with no whole
+ * frame read since, where the picture shows right. vdin's dv_dbg_mask bit 7
+ * (DV_CRC_FORCE_TRUE) marks every frame as held: on while the input is such a
+ * picture, off otherwise. A picture whose metadata is damaged on the way now
+ * shows, wrongly coloured, where it was black; the status says damaged.
+ * Only that bit of the mask changes. */
+#define DV_CRC_FORCE_TRUE (1u << 7)
+
+static inline unsigned int dv_crc_mask(unsigned int mask, int started, int tvled)
+{
+	return started && tvled ? mask | DV_CRC_FORCE_TRUE : mask & ~DV_CRC_FORCE_TRUE;
+}
 #endif

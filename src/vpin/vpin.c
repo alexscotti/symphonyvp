@@ -245,6 +245,7 @@ static void route_dv_to_video(void)
  * on for such a capture; its counts "ok N bad M ..." */
 #define DV_META "/sys/module/tonemap/parameters/dv_meta"
 #define DV_META_STATE "/sys/module/tonemap/parameters/dv_meta_state"
+#define DV_DBG_MASK "/sys/module/aml_media/parameters/dv_dbg_mask"	/* vdin: bit 7 marks DV frames' CRC held (logic.h, dv_crc_mask) */
 #define DV_PICTURE "/run/symphonyvp/dv_picture"	/* to vpapi: "ok", "damaged" or "no_metadata" (logic.h, dv_word) */
 #define GEOMETRY "/run/symphonyvp/geometry"
 #define VIDEO_AXIS "/sys/class/video/axis"
@@ -1443,6 +1444,23 @@ int main(int argc, char **argv)
 					unlink(DV_PICTURE);
 				}
 				dv_said = say;
+			}
+			{	/* the video layer's own check of the metadata (logic.h) */
+				static double next_mask;
+				static char mt[32];
+
+				if (now_s() >= next_mask && read_file(DV_DBG_MASK, mt, sizeof(mt)) == 0) {
+					unsigned int was = (unsigned int)strtoul(mt, NULL, 0);
+					unsigned int want = dv_crc_mask(was, started, cap_tvled);
+
+					next_mask = now_s() + 0.5;
+					if (want != was) {
+						snprintf(mt, sizeof(mt), "%u", want);
+						write_file(DV_DBG_MASK, mt);
+						logf_("vpin: Dolby Vision: the video layer's metadata check %s",
+						      want & DV_CRC_FORCE_TRUE ? "off (the box reads it itself)" : "on");
+					}
+				}
 			}
 		}
 		/* relock: a source drives the link but the receiver does not lock */

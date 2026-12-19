@@ -12,7 +12,12 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     gcc g++ make ninja-build pkg-config python3 python3-pip git ca-certificates file \
     && rm -rf /var/lib/apt/lists/* && pip3 install -q --break-system-packages meson==1.6.1
 DOCKER
-rm -rf "$HERE/out"; mkdir -p "$HERE/out"
-docker run --rm --platform linux/arm64 -v "$REPO:/repo:ro" -v symphonyvp-placebo:/p -v "$HERE/out:/out" \
+# Built beside the old one and swapped in when done: the tests run out/bin/vpd,
+# and a build that emptied out/ first failed every one running meanwhile.
+rm -rf "$HERE/out.new" "$HERE/out.old"; mkdir -p "$HERE/out.new"
+docker run --rm --platform linux/arm64 -v "$REPO:/repo:ro" -v symphonyvp-placebo:/p -v "$HERE/out.new:/out" \
   symphonyvp-userbuild bash /repo/src/vpd/inner.sh
+[ -d "$HERE/out" ] && mv "$HERE/out" "$HERE/out.old"
+mv "$HERE/out.new" "$HERE/out"
+rm -rf "$HERE/out.old"
 file "$HERE/out/bin/vpd"

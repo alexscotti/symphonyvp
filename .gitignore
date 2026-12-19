@@ -4,4 +4,6 @@ src/vpin/vpin
 src/vpaudio/vpaudio
 src/tonemap/tonemap.ko
 src/vpd/out/
+src/vpd/out.new/
+src/vpd/out.old/
 src/wdt/meson_gxbb_wdt.ko

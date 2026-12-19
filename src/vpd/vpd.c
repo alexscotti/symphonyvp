@@ -805,7 +805,11 @@ static double hist_far(const uint32_t *a, const uint32_t *b)
  * on Mad Max: Fury Road (HDR10, 2026-12-19), a minute of fast cutting: every
  * cut 0.29-0.88, every frame inside a shot (flames, sparks, a flare that
  * multiplies the peak by 20) 0.11 or less: 0.2 is between, with room both
- * ways (HDR10+'s own cut search, HPR_CUT, uses less). A cut the average alone misses
+ * ways (HDR10+'s own cut search, HPR_CUT, uses less). A fade moves every
+ * frame that far (0.2-0.43 a frame fading to and from black, there): a cut
+ * is one such frame after one that moved less than half of it, so a fade is
+ * not a cut on every frame (the curve would follow the fading peak and undo
+ * the fade). A cut the average alone misses
  * (two shots alike in average, unlike in highlights) eased the curve from one
  * to the other over a second or more: the picture pumped. */
 #define PICTURE_CUT 0.2
@@ -824,6 +828,7 @@ struct engine {
 	int hpc_on;
 	uint32_t prev_hist[VP_TM_BINS];	/* the last measured frame's histogram (a picture cut) */
 	int have_hist;
+	double prev_far;		/* ... and how far it was from the one before it */
 };
 
 struct step {
@@ -1143,10 +1148,12 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	e->last_ns = f->time_ns;
 	/* A picture cut (unless Scene Cut Off is off): a cut however alike the
 	 * two shots' averages */
+	double far = e->have_hist ? hist_far(e->prev_hist, f->hist) : 1;
 	int pic_cut = !gap && e->have_hist && o->scene_low > 0 && o->scene_high > 0 &&
-		hist_far(e->prev_hist, f->hist) > PICTURE_CUT;
+		far > PICTURE_CUT && e->prev_far < PICTURE_CUT / 2;
 	memcpy(e->prev_hist, f->hist, sizeof(e->prev_hist));
 	e->have_hist = 1;
+	e->prev_far = gap ? 1 : far;
 	if (dv_cut || hp_cut)
 		gap = 1;
 	if (gap && e->s_peak >= 0) {

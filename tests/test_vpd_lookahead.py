@@ -110,6 +110,29 @@ class LookaheadTest(unittest.TestCase):
         off = self.replay(0, frames, scene_low=0, scene_high=0)     # Scene Cut Off: no cuts at all
         self.assertEqual(sum(off[i]['cut'] for i in range(120)), 0)
 
+    def test_fade_is_not_a_cut_every_frame(self):
+        # a fade to black and back, the picture (12 bins wide) gathering speed as a real fade does (on
+        # Mad Max: Fury Road 0.08, 0.12, 0.18, 0.19, 0.22 ... a frame), to 4 bins a frame (0.33, as far
+        # as a picture cut each time): not a cut on every such frame. The average's own test still makes
+        # two cuts of the 4-bin steps on the way out (as before the picture cut), and the first frame
+        # back from black is one.
+        steps = [1, 1, 2, 2, 3, 3] + [4] * 13
+        out = [60]
+        for d in steps:
+            out.append(max(out[-1] - d, 1))
+        back = list(reversed(out))
+        def pic(lo):
+            return self.hist(b100=3000, **{f'b{lo + k}': 80000 for k in range(12)})
+        frames = [pic(60)] * 40 + [pic(x) for x in out[1:]] + [self.hist(b0=1000000)] * 20 + \
+                 [pic(x) for x in back] + [pic(60)] * 30
+        frames = [{'f': i, 't': i / 24, 'h': h} for i, h in enumerate(frames)]
+        n, black = len(frames), 40 + len(steps)
+        for la in (0, 12):
+            got = self.replay(la, frames)
+            cuts = [i for i in range(n) if got[i]['cut']]
+            self.assertLessEqual(len([i for i in cuts if i < black]), 2, f'lookahead {la}: fading out {cuts}')
+            self.assertLessEqual(len([i for i in cuts if i >= black + 20]), 3, f'lookahead {la}: fading in {cuts}')
+
     def test_flare_steps_on_its_frame(self):
         # a dim shot (bin 60 highlight) into which a flare (bin 110, a small area) bursts at frame 60: no
         # cut, and the shot is not darkened ahead of it; the curve changes on the flare's frame. A

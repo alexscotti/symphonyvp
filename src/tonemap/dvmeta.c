@@ -31,6 +31,10 @@
  *       the frame size, frames not read because they were described another
  *       way, where M was last found (dvmeta_math.h's DVM_M_)
  *   /sys/module/tonemap/parameters/dv_meta_payload  the last good payload, hex
+ *   /sys/module/tonemap/parameters/dv_meta_grab     1: keep the next frame read
+ *       without whole metadata, 2: the next with; 0 again once kept
+ *   /proc/tonemap_dvtop  the kept frame's top lines as vdin stored them (the
+ *       lines read, `stride` bytes each), for working out a source's layout
  */
 #include <linux/dma-direction.h>
 #include <linux/kernel.h>
@@ -38,6 +42,9 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
+#include <linux/proc_fs.h>
+#include <linux/uaccess.h>
+#include <linux/vmalloc.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -60,6 +67,13 @@ static char dv_meta_state[96] = "idle";
 module_param_string(dv_meta_state, dv_meta_state, sizeof(dv_meta_state), 0444);
 static char dv_meta_payload[2 * DVM_MAX_PAYLOAD + 1] = "";
 module_param_string(dv_meta_payload, dv_meta_payload, sizeof(dv_meta_payload), 0444);
+
+static uint dv_meta_grab;
+module_param(dv_meta_grab, uint, 0644);
+MODULE_PARM_DESC(dv_meta_grab, "keep the next frame's top lines for /proc/tonemap_dvtop: 1 one without whole metadata, 2 one with");
+#define DV_GRAB_MAX (128 * 1024)
+static u8 *grab;			/* the kept top lines */
+static size_t grab_len;
 
 #define DV_PENDING 8
 static struct dv_pend {
@@ -186,6 +200,11 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq)
 	/* still the same frame? (shown and given back, vdin may be writing the next into it) */
 	if (!hold_is_queued(seq) && r < 0)
 		return;
+	if (grab && READ_ONCE(dv_meta_grab) == (r > 0 ? 2 : 1) && stride * lines <= DV_GRAB_MAX) {
+		memcpy(grab, base, stride * lines);
+		WRITE_ONCE(grab_len, stride * lines);
+		WRITE_ONCE(dv_meta_grab, 0);
+	}
 	if (r > 0) {
 		n_ok++;
 		n_run = 0;
@@ -282,8 +301,23 @@ bool dvmeta_bars_of(u32 seq, u32 *four)
 	return have;
 }
 
+static ssize_t dvtop_read(struct file *f, char __user *buf, size_t n, loff_t *pos)
+{
+	return simple_read_from_buffer(buf, n, pos, grab, READ_ONCE(grab_len));
+}
+
+static const struct proc_ops dvtop_ops = {
+	.proc_read = dvtop_read,
+	.proc_lseek = default_llseek,
+};
+
 int dvmeta_init(void)
 {
+	grab = vzalloc(DV_GRAB_MAX);
+	if (grab && !proc_create("tonemap_dvtop", 0444, NULL, &dvtop_ops)) {
+		vfree(grab);
+		grab = NULL;
+	}
 	pkts = kmalloc(DVM_MAX_PKTS * DVM_PKT, GFP_KERNEL);
 	payload = kmalloc(DVM_MAX_PAYLOAD, GFP_KERNEL);
 	if (!pkts || !payload) {
@@ -310,6 +344,11 @@ void dvmeta_exit(void)
 	if (worker)
 		kthread_stop(worker);
 	worker = NULL;
+	if (grab) {
+		remove_proc_entry("tonemap_dvtop", NULL);
+		vfree(grab);
+		grab = NULL;
+	}
 	kfree(pkts);
 	kfree(payload);
 	pkts = payload = NULL;

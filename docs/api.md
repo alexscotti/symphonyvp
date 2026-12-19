@@ -270,9 +270,12 @@ INPUT, the input EDID, `edid_mode`:
   switch or AVR between it and the box that presents its own); the engine
   then ignores the target until it changes.
 
-- `edid_hdr10plus`, HDR10+, whichever mode: `on` (the default) puts an
-  HDR10+ block (application version 1) in that EDID when it offers HDR10
-  and has none, so a player may send HDR10+: the HDR10 picture with each
+- `edid_hdr10plus`, HDR10 and HDR10+, whichever mode: `on` (the default)
+  first makes that EDID offer HDR10 when it does not (PQ in its HDR static
+  metadata block and BT.2020 in its colorimetry block, each block added when
+  missing), so a source sends HDR10 to the box for it to tone map even when
+  the display takes no HDR (an SDR TV in `follow`), then puts an
+  HDR10+ block (application version 1) in it when it has none, so a player may send HDR10+: the HDR10 picture with each
   scene's own figures in a packet beside it. The picture is tone mapped as
   HDR10 is, with the shot's own peak (the value 99.98 % of its pixels stay
   under) in place of the peak measured frame by frame. With the profile's

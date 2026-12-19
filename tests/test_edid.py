@@ -236,8 +236,9 @@ class InputEdidTest(unittest.TestCase):
         self.assertEqual((dv['max_cdm2'], dv['interface']), (3857, 'low_latency'))
         self.store.change(lambda d: d['processor'].update(edid_lldv_nits=203))
         self.assertEqual(X.handle({'json': X.to_json(self.loads[-1]), 'op': 'validate'})['dv']['max_cdm2'], 203)
-        self.store.change(lambda d: d['processor'].update(edid_dv='edid'))
+        self.store.change(lambda d: d['processor'].update(edid_dv='edid', edid_hdr10plus='edid'))
         self.assertEqual(self.loads[-1], SAMSUNG, 'as the EDID has it: the exact copy again')
+        self.store.change(lambda d: d['processor'].update(edid_hdr10plus='on'))
         self.display = TV21                            # a TV with its own Dolby Vision block
         self.store.change(lambda d: d['processor'].update(edid_dv='lldv'))
         dvs = [db for db in X.parse(X.to_json(self.loads[-1]))['extensions'][0]['data_blocks'] if db.get('kind') == 'dolby_vision']
@@ -264,6 +265,22 @@ class InputEdidTest(unittest.TestCase):
         # an EDID without HDR10 is left alone: HDR10+ is HDR10 with more
         self.assertNotIn('HDR10', E.summary(SAMSUNG)['hdr'])
         self.assertEqual(X.add_hdr10plus(SAMSUNG), SAMSUNG)
+
+    def test_hdr10_offered_for_an_sdr_display(self):
+        import edidedit as X
+        self.display = SAMSUNG                         # an SDR TV: no HDR10
+        x = self.make(); x.refresh()
+        got = self.loads[-1]
+        for h in ('HDR10', 'HDR10+', 'Dolby Vision'):
+            self.assertIn(h, E.summary(got)['hdr'], 'HDR10, and HDR10+ and Dolby Vision on it')
+        f = X.features(X.parse(X.to_json(got)))
+        self.assertTrue(f['hdr10'] and f['bt2020'])
+        self.assertFalse(f['hlg'], 'only HDR10 is added')
+        self.assertEqual(E.summary(got)['modes'], E.summary(SAMSUNG)['modes'], 'the display\'s modes, untouched')
+        self.assertEqual(X.add_hdr10(got), got, 'offered once')
+        self.store.change(lambda d: d['processor'].update(edid_hdr10plus='edid', edid_dv='edid'))
+        self.assertEqual(self.loads[-1], SAMSUNG, 'as the EDID has it: the exact copy again')
+        self.assertEqual(X.add_hdr10(TV21), TV21, 'a display with HDR10 is left as it is')
 
     def test_engine_lldv_target_is_the_one_served(self):
         import edidedit as X

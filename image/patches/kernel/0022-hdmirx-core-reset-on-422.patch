@@ -1,0 +1,75 @@
+SymphonyVP: the receiver core reset when a signal turns to YCbCr 4:2:2
+
+A Dune Real Vision 4K going from a film's HDR10 intro (YCbCr 4:4:4) to the
+film in Dolby Vision low latency (YCbCr 4:2:2, the same 2160p24 timing)
+sometimes left the receiver decoding the new picture wrongly: posterised,
+false colours, mostly green (2026-12-19, about one start in three on the
+Staten bench). Everything the drivers report was the same as for a good
+start: the receiver's colour space at Sig ready, its AVI and VSIF
+infoframes, its info, vdin's whole state. Both of vdin's paths showed it
+(the 12-bit tunnel, patch 0013, and the 10-bit one), and stopping and
+starting the capture did not mend it. A hot-plug pulse did, and so did the
+receiver's own core reset (debug "reset3", TOP_SW_RESET) with no hot-plug:
+the source was sending the right picture.
+
+Here, when the main state machine (the T7's) finds a stable signal in YCbCr
+4:2:2 and the last signal it made ready was another colour space, it resets
+the core once instead of making it ready; the signal is unstable for a moment
+and locks again (0.4 s measured), now with 4:2:2 recorded, and is made ready
+as usual. Not for the first signal after boot. aml_media parameters:
+vp_rx_cs_reset (1, the default: on; 0 off, to compare) and vp_rx_cs_resets
+(the resets made).
+
+diff -ru a/common_drivers/drivers/media/vin/tvin/hdmirx/hdmi_rx_wrapper.c b/common_drivers/drivers/media/vin/tvin/hdmirx/hdmi_rx_wrapper.c
+--- a/common_drivers/drivers/media/vin/tvin/hdmirx/hdmi_rx_wrapper.c	2026-12-18 20:21:17
++++ b/common_drivers/drivers/media/vin/tvin/hdmirx/hdmi_rx_wrapper.c	2026-12-18 20:21:17
+@@ -114,6 +114,16 @@
+ MODULE_PARM_DESC(hpd_to_esm, "\n hpd_to_esm\n");
+ module_param(hpd_to_esm, bool, 0664);
+ 
++/* SymphonyVP: see rx_main_state_machine, FSM_SIG_WAIT_STABLE */
++static bool vp_rx_cs_reset = true;
++module_param(vp_rx_cs_reset, bool, 0664);
++MODULE_PARM_DESC(vp_rx_cs_reset, "\n reset the receiver core once when a signal comes back as YCbCr 4:2:2 after another colour space\n");
++static uint vp_rx_cs_resets;
++module_param(vp_rx_cs_resets, uint, 0444);
++MODULE_PARM_DESC(vp_rx_cs_resets, "\n receiver core resets made for vp_rx_cs_reset\n");
++#define VP_CS_NONE 0xff
++static u8 vp_ready_cs[4] = { VP_CS_NONE, VP_CS_NONE, VP_CS_NONE, VP_CS_NONE };
++
+ int hdcp22_kill_esm;
+ MODULE_PARM_DESC(hdcp22_kill_esm, "\n hdcp22_kill_esm\n");
+ module_param(hdcp22_kill_esm, int, 0664);
+@@ -5392,6 +5402,32 @@
+ 					 rx[port].var.dvi_check_en = false;
+ 					break;
+ 				}
++				/* SymphonyVP: a source that turns from another colour
++				 * space to YCbCr 4:2:2 at the same timing (a Dune player
++				 * going from an HDR10 4:4:4 intro to a Dolby Vision low
++				 * latency 4:2:2 film) sometimes left the receiver core
++				 * decoding it wrongly: posterised, false colours (green),
++				 * with the colour space, infoframes and vdin's settings
++				 * all the same as a good start, and in both of vdin's
++				 * paths. A recapture did not mend it; a core reset
++				 * (debug "reset3") or a hot-plug did, every time (seen
++				 * 2026-12-19, about one start in three). The core is
++				 * reset once here and the signal locks again (0.4 s).
++				 */
++				if (vp_rx_cs_reset && rx_info.chip_id == CHIP_ID_T7 &&
++				    rx[port].pre.colorspace == E_COLOR_YUV422 &&
++				    vp_ready_cs[port] != VP_CS_NONE &&
++				    vp_ready_cs[port] != E_COLOR_YUV422) {
++					vp_ready_cs[port] = rx[port].pre.colorspace;
++					vp_rx_cs_resets++;
++					rx_pr("vp: now YCbCr 4:2:2: receiver core reset\n");
++					hdmirx_wr_top(TOP_SW_RESET, 1, port);
++					udelay(1);
++					hdmirx_wr_top(TOP_SW_RESET, 0, port);
++					rx[port].var.sig_stable_cnt = 0;
++					break;
++				}
++				vp_ready_cs[port] = rx[port].pre.colorspace;
+ 				rx[port].var.sig_stable_cnt = 0;
+ 				rx[port].skip = 0;
+ 				rx[port].var.mute_cnt = 0;

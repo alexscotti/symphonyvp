@@ -195,20 +195,32 @@ static void measure(const struct pend *p)
 			u8 tun[4];
 			int cr, cg, cb;
 
-			if (p->tunnel) {	/* the pair as Y0 Cb Y1 Cr */
-				u8 c0 = row[tun_at(x * 3)], c1 = row[tun_at(x * 3 + 3)];
+			u8 c0 = 0, c1 = 0, cp = 0, cn = 0, yp = 0, yn = 0;
 
+			if (p->tunnel) {	/* the pair as Y0 Cb Y1 Cr */
+				c0 = row[tun_at(x * 3)];
+				c1 = row[tun_at(x * 3 + 3)];
+				/* the samples of the other kind either side (tun_rgb) */
 				tun[0] = row[tun_at(x * 3 + 1)];
 				tun[1] = cr_first ? c1 : c0;
 				tun[2] = row[tun_at(x * 3 + 4)];
 				tun[3] = cr_first ? c0 : c1;
+				cp = x ? row[tun_at(x * 3 - 3)] : c1;
+				yp = x ? row[tun_at(x * 3 - 2)] : tun[2];
+				cn = x + 2 < p->w ? row[tun_at(x * 3 + 6)] : c0;
+				yn = x + 2 < p->w ? row[tun_at(x * 3 + 7)] : tun[0];
 				m = tun; yi = 0; ui = 1; y2 = 2; vi = 3;
+				tun_rgb(tun[0], c0, c1, tun[2], cp, yp, cr_first, &cr, &cg, &cb);
+			} else {
+				rgb_of(m[yi], m[ui], m[vi], &cr, &cg, &cb);
 			}
-			rgb_of(m[yi], m[ui], m[vi], &cr, &cg, &cb);
 			r->hist[bin_of(cr, cg, cb)]++;
 			if (luma_row && !((x - x0) & 2))
 				r->lhist[lbin_of(cr, cg, cb)]++;
-			rgb_of(m[y2], m[ui], m[vi], &cr, &cg, &cb);
+			if (p->tunnel)
+				tun_rgb(tun[2], c1, c0, tun[0], cn, yn, !cr_first, &cr, &cg, &cb);
+			else
+				rgb_of(m[y2], m[ui], m[vi], &cr, &cg, &cb);
 			r->hist[bin_of(cr, cg, cb)]++;
 			if (luma_row && !((x - x0) & 2))
 				r->lhist[lbin_of(cr, cg, cb)]++;

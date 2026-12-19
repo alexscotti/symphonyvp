@@ -61,7 +61,9 @@ class TonemapLogicTest(unittest.TestCase):
 
     def test_tunnel_copy(self):
         for n in ('tun_at word 0', 'tun_at word 1', 'tun_at line end',
-                  'tun_copy third', 'tun_copy quarter', 'tun_copy shape'):
+                  'tun_copy third', 'tun_copy quarter', 'tun_copy shape',
+                  'tun_edge_takes_the_same_surface', 'tun_edge_either_order', 'tun_thin_stroke_no_colour_borrowed',
+                  'tun_own_sample_kept', 'tun_area_colour_kept', 'tun_smaller_of_two'):
             with self.subTest(n):
                 self.check(n)
 

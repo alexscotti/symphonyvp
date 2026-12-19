@@ -20,6 +20,42 @@ static inline void rgb_of(int y, int u, int v, int *r, int *g, int *b)
 	*b = Y + (int)(((s64)Cb * 123299) >> 16);
 }
 
+/* One pixel of the 12-bit tunnel's copy to R'G'B'. The copy keeps every third
+ * pixel of the frame, so a pixel brings one chroma sample of its own (`own`,
+ * Cr when `own_cr`) and not the other: that is its neighbours' in the copy
+ * (`a`, `b`, their luma `ya`, `yb`), from pixels 3 to the side, which across
+ * an edge are of another colour: white text on an AM9's LLDV menu
+ * (2026-12-19) read as up to 1300 nits of blue at its edges, with luma at
+ * 300 and the frame's own histogram at 600. A neighbour's sample is taken
+ * only when its luma is within TUN_NEAR of this pixel's (the same surface),
+ * of two the one giving the smaller max(R',G',B'); with neither, the other
+ * colour difference is taken as none. Blue rests on Cb alone and red on Cr,
+ * so each pixel still measures its own one exactly. On film (Bullet Train,
+ * 10 frames) the share of pixels above 200-500 nits was the same with and
+ * without the rule. */
+#define TUN_NEAR 8
+static inline void tun_rgb(int y, int own, int a, int ya, int b, int yb, bool own_cr,
+			   int *r, int *g, int *bl)
+{
+	int r2, g2, b2, best = -1;
+
+	if (abs(ya - y) <= TUN_NEAR) {
+		rgb_of(y, own_cr ? a : own, own_cr ? own : a, r, g, bl);
+		best = max(*r, max(*g, *bl));
+	}
+	if (abs(yb - y) <= TUN_NEAR) {
+		rgb_of(y, own_cr ? b : own, own_cr ? own : b, &r2, &g2, &b2);
+		if (best < 0 || max(r2, max(g2, b2)) < best) {
+			*r = r2;
+			*g = g2;
+			*bl = b2;
+			best = 0;
+		}
+	}
+	if (best < 0)
+		rgb_of(y, own_cr ? 128 : own, own_cr ? own : 128, r, g, bl);
+}
+
 /* The 12-bit tunnel's copy is stored in 8-byte words, last byte first: where
  * byte p of a line is. */
 static inline unsigned int tun_at(unsigned int p)

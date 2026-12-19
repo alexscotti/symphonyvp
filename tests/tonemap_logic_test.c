@@ -70,6 +70,29 @@ int main(void)
 		CHECK("tun_at line end", tun_at(3839) == 3832, "%u", tun_at(3839));
 		CHECK("tun_copy third", tun_copy_ok(3840, 1280, 3840), "3840 -> 1280 refused");
 		CHECK("tun_copy quarter", !tun_copy_ok(4096, 1024, 3072) && !tun_copy_ok(3840, 960, 2880), "a quarter taken");
+		/* the AM9's LLDV menu (2026-12-19), copy bytes: blue Y 78 Cb 164, white text Y 150 Cb 128, Cr 128 */
+		int r, g, b, r2, g2, b2;
+		rgb_of(150, 128, 128, &r2, &g2, &b2);
+		tun_rgb(150, 128, 164, 78, 128, 151, 1, &r, &g, &b);	/* Cr its own; blue one side, white the other */
+		CHECK("tun_edge_takes_the_same_surface", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, white %u",
+		      bin_of(r, g, b), bin_of(r2, g2, b2));
+		tun_rgb(150, 128, 128, 151, 164, 78, 1, &r, &g, &b);
+		CHECK("tun_edge_either_order", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u", bin_of(r, g, b));
+		tun_rgb(150, 128, 150, 110, 154, 100, 1, &r, &g, &b);	/* a thin stroke: both sides edge pixels */
+		CHECK("tun_thin_stroke_no_colour_borrowed", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, white %u",
+		      bin_of(r, g, b), bin_of(r2, g2, b2));
+		tun_rgb(78, 164, 128, 79, 128, 77, 0, &r, &g, &b);	/* the blue itself: Cb its own */
+		rgb_of(78, 164, 128, &r2, &g2, &b2);
+		CHECK("tun_own_sample_kept", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, blue %u",
+		      bin_of(r, g, b), bin_of(r2, g2, b2));
+		tun_rgb(150, 128, 160, 146, 160, 155, 0, &r, &g, &b);	/* inside a red area: its Cr */
+		rgb_of(150, 128, 160, &r2, &g2, &b2);
+		CHECK("tun_area_colour_kept", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, red %u",
+		      bin_of(r, g, b), bin_of(r2, g2, b2));
+		tun_rgb(150, 128, 160, 150, 120, 150, 0, &r, &g, &b);	/* two surfaces alike in luma: the smaller */
+		rgb_of(150, 128, 120, &r2, &g2, &b2);
+		CHECK("tun_smaller_of_two", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, %u", bin_of(r, g, b),
+		      bin_of(r2, g2, b2));
 		CHECK("tun_copy shape", !tun_copy_ok(3840, 1280, 3832) && !tun_copy_ok(3840, 1280, 3844) &&
 		      !tun_copy_ok(3, 1, 8) && !tun_copy_ok(0, 0, 0), "a short, unaligned or odd copy taken");
 	}

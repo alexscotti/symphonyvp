@@ -96,7 +96,7 @@ Limits:
 
 Brightness and Dark Scene Boost scale the shot's figures as they scale the other curves' peak and average. Shadow Lift and the trims apply on top of it. Scene Adaptation, Contrast and the Curve Shape settings do nothing to it. The room the output keeps for a curve's lift toward black is this curve's own while it is in use, so Curve has no say in its shadows. Static mode uses Curve.
 
-The metadata arrives whole only if the player sends the picture without converting it to 4:2:2. If no frame has valid metadata after 2 seconds, the box asks the player to restart its output, once, then reports the picture as damaged. If frames with metadata stop coming for 2 seconds, the last metadata read stays in use and the status reports `no_metadata` until they come again. A CoreELEC player needs its own Dolby Vision setting on TV-led.
+The metadata arrives whole only if the player sends the picture without converting it to 4:2:2. If no frame has valid metadata after 2 seconds, the box asks the player to restart its output, once, then reports the picture as damaged. If frames with metadata stop coming for 2 seconds, the last metadata read stays in use and the status reports `no_metadata` until they come again. Frames without metadata are shown either way (the video layer's own check, which would drop them and black the screen out, is off for such an input). A CoreELEC player needs its own Dolby Vision setting on TV-led.
 
 ### Dolby Vision LLDV (low latency)
 

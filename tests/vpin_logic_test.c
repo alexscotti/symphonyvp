@@ -279,5 +279,10 @@ int main(void)
 		      "%d", dv_word(1, 1, 285, 1304, 0));
 		CHECK("dv_word_again", dv_word(1, 1, 286, 0, 0) == 1, "%d", dv_word(1, 1, 286, 0, 0));
 	}
+	{	/* the video layer's metadata check (dv_crc_mask) */
+		CHECK("dv_crc_off_tvled", dv_crc_mask(2, 1, 1) == 0x82, "%x", dv_crc_mask(2, 1, 1));
+		CHECK("dv_crc_on_other_input", dv_crc_mask(0x82, 1, 0) == 2 && dv_crc_mask(0x82, 0, 1) == 2, "other");
+		CHECK("dv_crc_other_bits", dv_crc_mask(0x1102, 1, 1) == 0x1182 && dv_crc_mask(0x1182, 0, 0) == 0x1102, "bits");
+	}
 	return fails != 0;
 }

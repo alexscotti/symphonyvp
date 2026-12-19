@@ -513,6 +513,7 @@ static int stamp_same(struct fstamp a, struct fstamp b)
 #define LLDV_OVER 1.05		/* an LLDV picture's peak may read this much above its target */
 #define LLDV_DISTRUST 1.25	/* ... but not this much: the player did not map to our target */
 #define LLDV_DISTRUST_FRAMES 96	/* measurements that far above it before the target is dropped */
+#define LLDV_RETRUST_FRAMES 7200	/* ... and in a row within it before it is believed again (5 min at 24p) */
 
 /* Is the LLDV target to be believed? The player maps to the peak in the EDID
  * IT reads, which is ours only if nothing between rewrites it (an HDMI
@@ -520,22 +521,37 @@ static int stamp_same(struct fstamp a, struct fstamp b)
  * Vertex2 showing the player 320 nits while the box advertised 3857). A
  * target below the player's would cut the highlights off, so when the
  * picture keeps reading well above the target it is dropped until the target
- * changes. A target above the player's does no harm and cannot be seen. */
+ * changes, or until the picture has read within it for LLDV_RETRUST_FRAMES
+ * in a row: a dropped target costs the whole play, so one misread stretch
+ * (a menu's coloured edges, 2026-12-19) must not, and a player truly mapping
+ * elsewhere goes over again soon after (LLDV_DISTRUST_FRAMES of highlights
+ * held to the target). A target above the player's does no harm and cannot
+ * be seen. */
 static struct {
 	double target;
-	int over, dropped;
+	int over, dropped, inside;
 } lldv;
 
 static int lldv_trusted(const struct opts *o, double measured_peak_nits, int count)
 {
 	if (o->lldv_target != lldv.target) {
 		lldv.target = o->lldv_target;
-		lldv.over = lldv.dropped = 0;
+		lldv.over = lldv.dropped = lldv.inside = 0;
 	}
 	if (o->lldv_target <= 0)
 		return 0;
-	if (!count || lldv.dropped)
+	if (!count)
 		return !lldv.dropped;
+	if (lldv.dropped) {
+		if (measured_peak_nits > o->lldv_target * LLDV_DISTRUST)
+			lldv.inside = 0;
+		else if (++lldv.inside >= LLDV_RETRUST_FRAMES) {
+			lldv.dropped = lldv.over = lldv.inside = 0;
+			fprintf(stderr, "vpd: the picture has kept within the LLDV target (%.0f nits) for %d frames: "
+				"the target is used again\n", o->lldv_target, LLDV_RETRUST_FRAMES);
+		}
+		return !lldv.dropped;
+	}
 	/* a leaky count: a picture that stays above the target still reaches
 	 * it, scattered bright frames across a film do not add up */
 	if (measured_peak_nits <= o->lldv_target * LLDV_DISTRUST) {

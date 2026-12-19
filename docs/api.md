@@ -268,7 +268,8 @@ INPUT, the input EDID, `edid_mode`:
   `input.lldv_target_trusted`: false when the picture kept reading more than
   a quarter above the target, which means the player maps to another EDID (a
   switch or AVR between it and the box that presents its own); the engine
-  then ignores the target until it changes.
+  then ignores the target until it changes, or until the picture has read
+  within it for 7200 frames in a row (5 minutes at 24 frames a second).
 
 - `edid_hdr10plus`, HDR10 and HDR10+, whichever mode: `on` (the default)
   first makes that EDID offer HDR10 when it does not (PQ in its HDR static

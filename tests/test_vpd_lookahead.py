@@ -433,6 +433,15 @@ class LookaheadTest(unittest.TestCase):
         got = self.replay(0, long, lldv_target=320)
         self.assertAlmostEqual(got[10]['sp'], 320 * 1.05, delta=3, msg='believed at first')
         self.assertGreater(got[179]['sp'], 1200, 'dropped: the measured peak')
+        # dropped, then within the target for 7200 frames in a row: believed again; one frame over restarts the run
+        # (bin 82, about 370 nits: above the target's 5 % to spare, inside its quarter)
+        within = [{'f': 180 + i, 't': (180 + i) / 24, 'h': self.hist(b40=1000000, b82=3000)} for i in range(7300)]
+        got = self.replay(0, long + within, lldv_target=320)
+        self.assertGreater(got[180 + 7100]['sp'], 320 * 1.05 + 3, 'not yet: the measured peak, above the target')
+        self.assertAlmostEqual(got[180 + 7299]['sp'], 320 * 1.05, delta=3, msg='believed again')
+        broken = within[:3000] + [dict(long[0], f=3180, t=3180 / 24)] + within[3001:]
+        got = self.replay(0, long + broken, lldv_target=320)
+        self.assertGreater(got[180 + 7299]['sp'], 320 * 1.05 + 3, 'the run restarted at the frame over')
         # bright moments scattered through a film do not add up: 60 frames over, 200 inside, 60 over
         bright, inside = self.hist(b40=1000000, b100=3000), self.hist(b40=1000000, b70=3000)
         mixed = [{'f': i, 't': i / 24, 'h': bright if i < 60 or i >= 260 else inside} for i in range(320)]

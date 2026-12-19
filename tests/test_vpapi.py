@@ -941,3 +941,21 @@ def test_hdr10plus_figures_from_tonemaps_counts(monkeypatch):
     state['t'] = None
     assert vpapi.hdr10plus_figures(now=1021.0) == {}
 
+
+def test_input_eotf_survives_the_receivers_flag_gap(monkeypatch):
+    """The receiver's HDR EOTF reads SDR for a moment about every ten frames of
+    an HDR10 input: one such reading must not make the input SDR."""
+    info = 'Hactive: 3840\nVactive: 2160\nFrame Rate: 2397\nColor Space: 2-YUV444\nColor Depth: 10\nDolby Vision: 0\nHDR EOTF: %s\n'
+    reads = []
+    def fake(path, seq):
+        if path.endswith('hdmirx0/info'):
+            reads.append(1)
+            return info % seq[min(len(reads), len(seq)) - 1]
+        return None
+    monkeypatch.setattr(vpapi, 'LLDV_REREAD_S', 0)
+    monkeypatch.setattr(vpapi, 'hdr_metadata', lambda: {})
+    for seq, want, n in ((['SMPTE_ST_2048'], 'PQ', 1), (['SDR', 'SMPTE_ST_2048'], 'PQ', 2),
+                         (['SDR', 'SDR', 'HLG'], 'HLG', 3), (['SDR'], 'SDR', 3)):
+        reads.clear()
+        monkeypatch.setattr(vpapi, 'read_text', lambda path, seq=seq: fake(path, seq))
+        assert (vpapi.input_signal()['eotf'], len(reads)) == (want, n), seq

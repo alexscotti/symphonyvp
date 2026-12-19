@@ -1145,6 +1145,17 @@ def input_signal():
     if cs and 'YUV420' in cs:
         width *= 2                       # the receiver counts 4:2:0 at half width
     eotf = field('HDR EOTF') or ''
+    # The receiver clears its packet flags about every ten frames, the HDR
+    # infoframe's with them: for some 10 ms in 400 an HDR10 input's EOTF reads
+    # SDR (seen on the Cube 2026-12-19: 6 of 200 readings 10 ms apart, and a
+    # status that said SDR in the middle of a film). So, as for LLDV, a reading
+    # of SDR is taken twice more, 12 ms apart, and any HDR one counts.
+    for attempt in range(2):
+        if '2048' in eotf or '2084' in eotf or 'HLG' in eotf:
+            break
+        time.sleep(LLDV_REREAD_S)
+        m = re.search(r'^HDR EOTF:\s*(.+)$', read_text('/sys/class/hdmirx/hdmirx0/info') or '', re.M)
+        eotf = m.group(1).strip() if m else eotf
     # The receiver's Color Depth is the link's deep colour mode. HDMI carries
     # 4:2:2 at 12 bits a component in the 8-bit mode, so it reads 8 there.
     depth = int(field('Color Depth')) if (field('Color Depth') or '').isdigit() else None

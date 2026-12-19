@@ -30,6 +30,13 @@
  *   23     bit 7 graphics overlay, bit 6 no delay
  *
  * A figure of 255 steps is "this much or more" (4080 nits).
+ *
+ * A packet whose checksum (the fourth byte handed on: the header, the
+ * checksum and the 27 bytes after it sum to 0) does not add up is not taken:
+ * the receiver keeps packets that fail it. A Dune Real Vision 4K sends such
+ * packets with every HDR10+ disc (seen 2026-12-19 on the Staten bench: the
+ * figures all zero, or one set unchanged through a film, while the disc's own
+ * change with each scene), where the AM9's through the same receiver add up.
  */
 #ifndef VP_HP_MATH_H
 #define VP_HP_MATH_H
@@ -40,8 +47,20 @@
 #define HP_OUI 0x90848b
 #define HP_BODY 8		/* where the figures start */
 
+/* Whether the packet's bytes add up to its checksum. */
+static inline bool hp_sum_ok(const u8 *raw)
+{
+	u8 sum = raw[0] + raw[1] + raw[2];
+	int i;
+
+	for (i = 4; i < HP_RAW; i++)
+		sum += raw[i];
+	return sum == 0;
+}
+
 /* The packet's figures into a record's fields; false (and the fields zero)
- * when the bytes are not an HDR10+ packet of application version 1. */
+ * when the bytes are not an HDR10+ packet of application version 1 whose
+ * checksum adds up. */
 static inline bool hp_parse(const u8 *raw, struct vp_tm_hp *h)
 {
 	const u8 *b = raw + HP_BODY;
@@ -49,7 +68,8 @@ static inline bool hp_parse(const u8 *raw, struct vp_tm_hp *h)
 	int i;
 
 	memset(h, 0, sizeof(*h));
-	if (raw[0] != 0x81 || raw[2] != 27 || oui != HP_OUI || b[0] >> 6 != 1)
+	if (raw[0] != 0x81 || raw[2] != 27 || oui != HP_OUI || b[0] >> 6 != 1 ||
+	    !hp_sum_ok(raw))
 		return false;
 	h->flags = VP_TM_HP_VALID | (b[23] & 0x80 ? VP_TM_HP_OVERLAY : 0) | (b[23] & 0x40 ? VP_TM_HP_NO_DELAY : 0);
 	h->target = ((b[0] >> 1) & 31) * 32;

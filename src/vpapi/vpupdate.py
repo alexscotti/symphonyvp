@@ -29,6 +29,9 @@ the box reboots into it. A kernel that does not boot at all never reaches
 `check`: then put the boot stick in a computer and set slot.ini to the other
 slot (vpslot=A or vpslot=B).
 
+A slot whose version failed its trial is remembered (SLOT_<S>.failed, until
+an install writes the slot again): going back to it starts it on trial again.
+
   vpupdate.py sync     at boot, first: /storage's layers match the running slot
   vpupdate.py check    at boot, last: keep a slot on trial, or go back
   vpupdate.py status
@@ -54,6 +57,7 @@ LAYERS = ('.vp', '.symphony')
 CHUNK = 1 << 20
 TRIAL_S = 330            # check's own limit (the unit's TimeoutStartSec=300) and a little
 MARGIN = 32 << 20        # space left over after an update's files
+HEALTH_SAMPLES = 7       # healthy(): this many good samples in a row (30 s at its 5 s step)
 
 
 class UpdateError(Exception):
@@ -69,6 +73,56 @@ def tree_size(path):
             except OSError:
                 pass
     return n
+
+
+def read_back(path):
+    """The sha256 of `path` as the disk holds it: the file's pages are dropped
+    from the cache first (it was fsynced, so they are clean), or the read
+    would only return what was just written from memory. Where the system
+    has no posix_fadvise (a test host) the read is the cache's."""
+    h = hashlib.sha256()
+    with open(path, 'rb') as fh:
+        if hasattr(os, 'posix_fadvise'):
+            try:
+                os.posix_fadvise(fh.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+            except OSError:
+                pass
+        while True:
+            chunk = fh.read(CHUNK)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class _Hashed:
+    """A file written through, with the sha256 of what went in."""
+
+    def __init__(self, fh):
+        self.fh, self.sha = fh, hashlib.sha256()
+
+    def write(self, data):
+        self.sha.update(data)
+        return self.fh.write(data)
+
+
+def tar_verified(dest, root, names):
+    """`dest`: a tar of the directories `names` of `root` that are there,
+    written beside it, read back from the disk and only then put in place."""
+    tmp = dest + '.tmp'
+    with open(tmp, 'wb') as fh:
+        out = _Hashed(fh)
+        with tarfile.open(fileobj=out, mode='w|') as t:
+            for name in names:
+                p = os.path.join(root, name)
+                if os.path.isdir(p):
+                    t.add(p, arcname=name)
+        fh.flush()
+        os.fsync(fh.fileno())
+    if read_back(tmp) != out.sha.hexdigest():
+        os.remove(tmp)
+        raise UpdateError(f'{os.path.basename(dest)} did not read back as written: the boot stick may be failing')
+    os.replace(tmp, dest)
 
 
 def parse_kv(text):
@@ -163,6 +217,17 @@ class Box:
         tr = self.trial()
         return bool(tr and tr.get('trial') == self.running_slot() and self.uptime() < TRIAL_S)
 
+    def failed(self, slot):
+        """Did this slot's version fail its trial (SLOT_<slot>.failed, written
+        when it did; an install into the slot removes it)? Also true when the
+        last result recorded is that failure (a box from before the file)."""
+        r = self.last_result() or {}
+        return os.path.exists(self.f(f'SLOT_{slot}.failed')) or (r.get('result') == 'failed' and r.get('slot') == slot)
+
+    def mark_failed(self, slot, version):
+        if slot in ('A', 'B'):
+            self.write_text(self.f(f'SLOT_{slot}.failed'), f'VERSION={version}\n')
+
     def last_result(self):
         try:
             with open(self.result_path) as fh:
@@ -203,14 +268,7 @@ class Box:
 
     def snapshot_layers(self, dest):
         """A tar of /storage's layers now (for a slot installed before LAYERS existed)."""
-        with tarfile.open(dest + '.tmp', 'w') as t:
-            for name in LAYERS:
-                p = os.path.join(self.storage, name)
-                if os.path.isdir(p):
-                    t.add(p, arcname=name)
-        with open(dest + '.tmp', 'rb+') as fh:
-            os.fsync(fh.fileno())
-        os.replace(dest + '.tmp', dest)
+        tar_verified(dest, self.storage, LAYERS)
 
     def apply_layers(self, tar_path, version):
         """Put a slot's layers in /storage (whole directories swapped) and
@@ -392,7 +450,18 @@ class Updater:
                 if not os.path.exists(b.f(f'LAYERS_{run}.tar')):
                     # the running slot predates per-slot layers: keep what runs now with it
                     b.snapshot_layers(b.f(f'LAYERS_{run}.tar'))
-                for n in (f'kernel_{o}.img', f'SYSTEM_{o}', f'SLOT_{o}.manifest', f'LAYERS_{o}.tar'):
+                # Nothing may send the next start to the other slot while it is taken
+                # apart (a power cut would start half of it): slot.ini names the running
+                # slot, and a trial that check never settled (it names the running slot,
+                # long after the start, and a start from power-on then goes to the
+                # other one) is closed. In this order: slot.ini first.
+                if b.next_slot() != run:
+                    b.set_next(run)
+                    os.sync()
+                if os.path.exists(b.f('trial.ini')):
+                    os.remove(b.f('trial.ini'))
+                    os.sync()
+                for n in (f'kernel_{o}.img', f'SYSTEM_{o}', f'SLOT_{o}.manifest', f'LAYERS_{o}.tar', f'SLOT_{o}.failed'):
                     for leftover in (n, n + '.vpnew', n + '.tmp'):
                         if os.path.exists(b.f(leftover)):
                             os.remove(b.f(leftover))
@@ -467,14 +536,7 @@ class Updater:
             out.flush()
             os.fsync(out.fileno())
         # read back what the stick now holds
-        r = hashlib.sha256()
-        with open(tmp, 'rb') as fh:
-            while True:
-                chunk = fh.read(CHUNK)
-                if not chunk:
-                    break
-                r.update(chunk)
-        if r.hexdigest() != h.hexdigest():
+        if read_back(tmp) != h.hexdigest():
             os.remove(tmp)
             raise UpdateError(f'{os.path.basename(dest)} did not read back as written: the boot stick may be failing')
         os.replace(tmp, dest)
@@ -498,14 +560,7 @@ class Updater:
             cur = os.path.join(self.box.storage, '.symphony')
             if os.path.isdir(cur):
                 shutil.copytree(cur, os.path.join(work, '.symphony'), symlinks=True)
-        with tarfile.open(dest + '.tmp', 'w') as out:
-            for layer in LAYERS:
-                p = os.path.join(work, layer)
-                if os.path.isdir(p):
-                    out.add(p, arcname=layer)
-        with open(dest + '.tmp', 'rb+') as fh:
-            os.fsync(fh.fileno())
-        os.replace(dest + '.tmp', dest)
+        tar_verified(dest, work, LAYERS)
         shutil.rmtree(work, ignore_errors=True)
         return dest
 
@@ -536,9 +591,23 @@ class Updater:
             except Exception as e:
                 self.restore_layers(run)
                 raise UpdateError(f'could not go back to slot {o}: {e}')
+            # A slot whose version failed its trial is started on trial again, so a
+            # start that fails still comes back here (cfgload starts vpprevious, check
+            # goes back). The version is the one vpapi will answer with: the layers'.
+            tr = b.trial()
+            guard = b.failed(o) and not (tr and tr.get('trial') == o)
+            try:
+                with open(os.path.join(b.storage, '.vp', 'VERSION')) as fh:
+                    lv = fh.read().strip()
+            except OSError:
+                lv = ''
             b.flash_rw(True)
             try:
-                if os.path.exists(b.f('trial.ini')):
+                if tr and tr.get('trial') == o:
+                    pass                              # just installed, its restart pending: its trial stays
+                elif guard and lv:
+                    b.write_text(b.f('trial.ini'), f'vptrial={o}\nvpprevious={run}\nvpversion={lv}\n')
+                elif os.path.exists(b.f('trial.ini')):
                     os.remove(b.f('trial.ini'))
                 b.set_next(o)                         # the switch, last
                 os.sync()
@@ -570,6 +639,7 @@ def settle_failed_trial(box):
     box.flash_rw(True)
     try:
         box.set_next(run)
+        box.mark_failed(tr.get('trial'), ver)
         os.remove(box.f('trial.ini'))
         os.sync()
     finally:
@@ -603,20 +673,43 @@ def sync(box):
     return f'layers of {want} restored; restarting'
 
 
-def healthy(box, version, timeout=180, step=5):
-    end = time.time() + timeout
-    while time.time() < end:
+def health_sample(box):
+    """(vpapi's version, the input service's state, how often systemd has
+    restarted the two services); raises while vpapi does not answer."""
+    with urllib.request.urlopen(box.api, timeout=5) as r:
+        info = json.load(r)
+    inp = subprocess.run(['systemctl', 'is-active', 'symphonyvp-input'], capture_output=True, text=True)
+    n = subprocess.run(['systemctl', 'show', '-p', 'NRestarts', 'symphonyvp-input', 'symphonyvp-api'],
+                       capture_output=True, text=True)
+    return info.get('version'), inp.stdout.strip(), ' '.join(n.stdout.split())
+
+
+def healthy(box, version, timeout=180, step=5, need=HEALTH_SAMPLES, sample=health_sample,
+            clock=time.time, sleep=time.sleep):
+    """Healthy: `need` samples in a row, `step` apart, each with vpapi
+    answering as `version` and the input service active, and neither service
+    restarted between them (a service that starts, stops and is started
+    again reads active most of the time). Within `timeout`, which with the
+    going back after it stays inside the check unit's TimeoutStartSec."""
+    end = clock() + timeout
+    good, first, why = 0, None, ''
+    while clock() < end:
         try:
-            with urllib.request.urlopen(box.api, timeout=5) as r:
-                info = json.load(r)
-            inp = subprocess.run(['systemctl', 'is-active', 'symphonyvp-input'], capture_output=True, text=True)
-            if info.get('version') == version and inp.stdout.strip() == 'active':
-                return True, ''
-            why = f"running {info.get('version')}, input service {inp.stdout.strip()}"
+            ver, state, restarts = sample(box)
+            if ver == version and state == 'active':
+                if good and restarts != first:
+                    good, why = 0, 'a service was restarted'
+                if not good:
+                    first = restarts
+                good += 1
+                if good >= need:
+                    return True, ''
+            else:
+                good, why = 0, f"running {ver}, input service {state}"
         except Exception as e:
-            why = f'the web service does not answer ({e})'
-        time.sleep(step)
-    return False, why
+            good, why = 0, f'the web service does not answer ({e})'
+        sleep(step)
+    return False, why or 'not steady yet'
 
 
 def check(box, health=healthy):
@@ -630,11 +723,20 @@ def check(box, health=healthy):
         return settled
     run, slot, prev, ver = box.running_slot(), tr.get('trial'), tr.get('previous'), tr.get('version', '')
     ok, why = health(box, ver)
+    if prev not in ('A', 'B'):
+        prev = box.other(run)
     box.flash_rw(True)
     try:
-        os.remove(box.f('trial.ini'))
         if not ok:
+            # slot.ini first: a power cut between the two then starts the previous
+            # slot with the trial still named, which sync settles. The other way
+            # round it would start the failed slot, on no trial, for good.
             box.set_next(prev)
+            box.mark_failed(slot, ver)
+            os.sync()
+        os.remove(box.f('trial.ini'))
+        if ok and os.path.exists(box.f(f'SLOT_{slot}.failed')):
+            os.remove(box.f(f'SLOT_{slot}.failed'))     # an earlier try of this slot
         os.sync()
     finally:
         box.flash_rw(False)

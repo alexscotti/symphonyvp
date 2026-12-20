@@ -129,6 +129,50 @@ class UpdateFileTest(unittest.TestCase):
         self.check(make_update('v2', extra={'evil.sh': b'x'}), "'evil.sh'")
 
 
+class HealthTest(unittest.TestCase):
+    def run_health(self, samples, need=3, timeout=100):
+        t, it = [0], iter(samples)
+        def sample(box):
+            v = next(it)
+            if isinstance(v, Exception):
+                raise v
+            return v
+        def sleep(s):
+            t[0] += s
+        ok, why = U.healthy(None, 'v2', timeout=timeout, step=5, need=need, sample=sample,
+                            clock=lambda: t[0], sleep=sleep)
+        return ok, why, t[0]
+
+    def test_steady(self):
+        ok, _, took = self.run_health([('v2', 'active', 'NRestarts=0 NRestarts=0')] * 3)
+        self.assertTrue(ok)
+        self.assertEqual(took, 10, 'three samples, 5 s apart')
+
+    def test_one_good_sample_is_not_enough(self):
+        # an input service that starts, stops and is started again reads active now and then
+        loop = [('v2', 'active', 'NRestarts=%d NRestarts=0' % (i // 2)) for i in range(40)]
+        ok, why, _ = self.run_health(loop)
+        self.assertFalse(ok)
+        self.assertIn('restarted', why)
+        flap = [('v2', 'active', 'n'), ('v2', 'activating', 'n')] * 20
+        ok, why, _ = self.run_health(flap)
+        self.assertFalse(ok)
+        self.assertIn('activating', why)
+
+    def test_late_but_steady(self):
+        s = [OSError('refused')] * 4 + [('v1', 'active', 'n')] + [('v2', 'active', 'n')] * 3
+        ok, _, took = self.run_health(s)
+        self.assertTrue(ok)
+        self.assertEqual(took, 35)
+
+    def test_inside_the_unit_timeout(self):
+        # the default: 30 s of good samples, and no more than 180 s in all (the unit allows 300)
+        self.assertEqual((U.HEALTH_SAMPLES - 1) * 5, 30)
+        ok, _, took = self.run_health([('v2', 'failed', 'n')] * 100, need=U.HEALTH_SAMPLES, timeout=180)
+        self.assertFalse(ok)
+        self.assertEqual(took, 180)
+
+
 class InstallTest(unittest.TestCase):
     def setUp(self):
         self.b = PretendBox('B', 'v1')
@@ -221,6 +265,132 @@ class InstallTest(unittest.TestCase):
         self.assertIn('switched off and on', self.b.box.last_result()['message'])
         self.b.boot('B')
         self.assertEqual(U.check(self.b.box, health=lambda box, v: (True, '')), 'no update on trial')
+
+    def test_failed_trial_repoints_the_slot_before_closing_the_trial(self):
+        # a power cut between the two must not leave the failed slot next with no trial
+        self.install(make_update('v2'))
+        self.b.boot('A')
+        seen, real = [], os.remove
+        def remove(path):
+            if path.endswith('trial.ini'):
+                seen.append(self.b.box.next_slot())
+            real(path)
+        os.remove = remove
+        try:
+            U.check(self.b.box, health=lambda box, v: (False, 'no answer'))
+        finally:
+            os.remove = real
+        self.assertEqual(seen, ['B'], 'slot.ini named the previous slot when trial.ini went')
+        self.assertTrue(self.b.box.failed('A'))
+
+    def test_power_cut_after_the_slot_is_repointed(self):
+        # check got as far as slot.ini: the bootloader starts B, the trial still names A
+        self.install(make_update('v2'))
+        self.b.box.set_next('B')
+        self.b.boot('B', 'cold_boot')
+        U.sync(self.b.box)
+        self.assertIsNone(self.b.box.trial())
+        self.assertEqual((self.b.box.next_slot(), self.b.vp_version()), ('B', 'v1'))
+        self.assertTrue(self.b.box.failed('A'))
+
+    def test_go_back_to_a_failed_version_is_a_trial(self):
+        self.install(make_update('v2'))
+        self.b.boot('A')
+        U.check(self.b.box, health=lambda box, v: (False, 'no answer'))
+        self.b.boot('B'); U.sync(self.b.box)
+        self.assertIsNone(self.b.box.trial())
+        self.u.go_back(reboot=False)                   # to the version that failed
+        self.assertEqual(self.b.box.next_slot(), 'A')
+        self.assertEqual(self.b.box.trial(), {'trial': 'A', 'previous': 'B', 'version': 'v2'})
+        self.b.boot('B', 'kernel_panic')               # it fails again: the bootloader comes back
+        U.sync(self.b.box)
+        self.assertEqual((self.b.box.next_slot(), self.b.vp_version()), ('B', 'v1'))
+        self.u.go_back(reboot=False)                   # and once more, this time it comes up
+        self.b.boot('A')
+        self.assertEqual(U.check(self.b.box, health=lambda box, v: (True, '')), 'v2 kept')
+        self.assertFalse(self.b.box.failed('A'))
+        self.b.boot('A'); U.sync(self.b.box)
+        self.u.go_back(reboot=False)                   # B never failed: no trial
+        self.assertIsNone(self.b.box.trial())
+
+    def test_go_back_right_after_an_install_keeps_its_trial(self):
+        self.install(make_update('v2'))                # its restart is still to come
+        self.u.go_back(reboot=False)
+        self.assertEqual(self.b.box.next_slot(), 'A')
+        self.assertEqual(self.b.box.trial(), {'trial': 'A', 'previous': 'B', 'version': 'v2'})
+
+    def test_go_back_from_a_version_on_trial_closes_the_trial(self):
+        self.install(make_update('v2'))
+        self.b.boot('A')
+        self.u.go_back(reboot=False)
+        self.assertEqual(self.b.box.next_slot(), 'B')
+        self.assertIsNone(self.b.box.trial())
+
+    def test_install_closes_a_trial_nobody_settled_before_it_writes(self):
+        # check died: trial.ini still names the running slot, and a start from power-on
+        # would go to the other slot, the one this install takes apart
+        self.install(make_update('v2'))
+        self.b.boot('A')
+        self.b.box.uptime = lambda: 4000
+        state = []
+        real = self.u.copy_verified
+        def copy(t, member, dest):
+            state.append((self.b.box.trial(), self.b.box.next_slot()))
+            real(t, member, dest)
+        self.u.copy_verified = copy
+        self.install(make_update('v3'))
+        self.assertEqual(state[0], (None, 'A'), 'no trial, and the running slot next, while slot B is written')
+        self.assertEqual(self.b.box.trial(), {'trial': 'B', 'previous': 'A', 'version': 'v3'})
+
+    def test_install_names_the_running_slot_while_it_writes(self):
+        self.b.box.set_next('A')                       # as tools/vpdeploy --no-reboot leaves it
+        state = []
+        real = self.u.copy_verified
+        def copy(t, member, dest):
+            state.append(self.b.box.next_slot())
+            real(t, member, dest)
+        self.u.copy_verified = copy
+        self.install(make_update('v2'))
+        self.assertEqual(state[0], 'B')
+        self.assertEqual(self.b.box.next_slot(), 'A')
+
+    def test_install_forgets_that_the_slot_failed(self):
+        self.install(make_update('v2'))
+        self.b.boot('A')
+        U.check(self.b.box, health=lambda box, v: (False, 'no answer'))
+        self.b.boot('B'); U.sync(self.b.box)
+        self.install(make_update('v3'))
+        self.assertFalse(os.path.exists(os.path.join(self.b.flash, 'SLOT_A.failed')))
+
+    def test_read_back_differs(self):
+        # the stick does not hold what was written: nothing is switched, the running slot stays
+        real = U.read_back
+        U.read_back = lambda path: 'no'
+        try:
+            with self.assertRaises(U.UpdateError) as c:
+                self.install(make_update('v2'))
+        finally:
+            U.read_back = real
+        self.assertIn('did not read back', str(c.exception))
+        self.assertEqual(self.b.box.next_slot(), 'B')
+        self.assertIsNone(self.b.box.trial())
+        self.assertEqual([n for n in os.listdir(self.b.flash) if n.startswith('LAYERS') or n.endswith('.vpnew')], [],
+                         'nothing that did not read back is kept')
+
+    def test_layers_are_read_back(self):
+        real, seen = U.read_back, []
+        def rb(path):
+            seen.append(os.path.basename(path))
+            return real(path)
+        U.read_back = rb
+        try:
+            self.install(make_update('v2'))
+        finally:
+            U.read_back = real
+        self.assertIn('LAYERS_A.tar.tmp', seen)
+        self.assertIn('LAYERS_B.tar.tmp', seen, "the running slot's snapshot too")
+        with tarfile.open(os.path.join(self.b.flash, 'LAYERS_A.tar')) as t:
+            self.assertIn('.vp/VERSION', t.getnames())
 
     def test_go_back_and_forth(self):
         self.install(make_update('v2'))

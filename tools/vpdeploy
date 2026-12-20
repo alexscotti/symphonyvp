@@ -82,7 +82,7 @@ case "$cmd" in
     have=$(box "df -k /flash | tail -1 | awk '{print \$4*1024}'")
     old=$(box "s=0; for f in /flash/kernel_$o.img /flash/SYSTEM_$o; do [ -f \$f ] && s=\$((s+\$(stat -c%s \$f))); done; echo \$s")
     [ $((have + old)) -gt $((need + 16*1024*1024)) ] || die "/flash has $(( (have+old)/1048576 ))M for slot $o, needs $((need/1048576))M"
-    box "mount -o remount,rw /flash && rm -f /flash/kernel_$o.img /flash/SYSTEM_$o /flash/SLOT_$o.manifest /flash/LAYERS_$o.tar /flash/trial.ini /flash/*.vpnew"
+    box "mount -o remount,rw /flash && rm -f /flash/kernel_$o.img /flash/SYSTEM_$o /flash/SLOT_$o.manifest /flash/LAYERS_$o.tar /flash/SLOT_$o.failed /flash/trial.ini /flash/*.vpnew"
     put "$B/kernel.img" "/flash/kernel_$o.img.vpnew"; put "$B/SYSTEM" "/flash/SYSTEM_$o.vpnew"
     km="$(cut -d' ' -f1 "$B/kernel.img.md5")"; sm="$(cut -d' ' -f1 "$B/SYSTEM.md5")"
     box "[ \"\$(md5sum < /flash/kernel_$o.img.vpnew | cut -d' ' -f1)\" = $km ] && [ \"\$(md5sum < /flash/SYSTEM_$o.vpnew | cut -d' ' -f1)\" = $sm ]" \

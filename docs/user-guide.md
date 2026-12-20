@@ -506,9 +506,13 @@ shows both, which one is running, and which one starts next.
   minutes after it starts), another update is refused: the previous version
   is the one to fall back to.
 - If the new version does not come up properly within three minutes (its web
-  page does not answer, or the video input does not start), the box goes back
-  to the previous version by itself, and the page says what happened.
-- **Go back to <version>**: start the other slot's version again.
+  page does not answer, or the video input does not start or keeps
+  restarting), the box goes back to the previous version by itself, and the
+  page says what happened. A version is kept once it has run steadily for
+  about half a minute.
+- **Go back to <version>**: start the other slot's version again. A version
+  that failed its check before is checked again in the same way, so the box
+  still comes back by itself if it fails again.
 
 Your settings, profiles and input EDID are kept across updates and going back.
 

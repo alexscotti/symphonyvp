@@ -14,6 +14,7 @@ frame; with lookahead 0 (the reactive engine) it lags the highlight.
 
   python3 tests/test_vpd_lookahead.py
 """
+import gzip
 import json
 import math
 import os
@@ -201,6 +202,34 @@ class LookaheadTest(unittest.TestCase):
             got = self.replay(la, frames, governor=3)
             self.assertEqual([i for i in range(1, 120) if got[i]['cut']], [], f'lookahead {la}')
             self.assertLessEqual(max(got[i]['gstep'] for i in range(1, 120)), math.log1p(0.03) + 0.002, f'lookahead {la}')
+
+    # Mad Max: Fury Road (HDR10) as the Cube captured it, 14 stretches of 21 frames, each after a gap
+    # (judged alone): the cuts found on the disc's own frames and checked by eye. Cuts between shots
+    # of like histograms, cuts beside fast motion, through a dark frame and into motion; no cut at a
+    # subtitle, light changing in a shot or through a fade, nor where PICTURE_CUT alone made one.
+    FURY_CUTS = [10, 31, 52, 73, 94, 115, 121, 175, 184, 195, 203, 237, 262, 283]
+
+    def test_cuts_from_the_frames_after(self):
+        with gzip.open(os.path.join(HERE, 'data', 'cuts_furyroad.jsonl.gz'), 'rt') as f:
+            frames = [json.loads(x) for x in f]
+        def cuts(got):		# each stretch's first frame is a cut (the gap)
+            return [i for i in sorted(got) if got[i]['cut'] and i % 21]
+        self.assertEqual(cuts(self.replay(21, frames)), self.FURY_CUTS)
+        # PICTURE_CUT, one frame against the one before, cannot
+        self.assertNotEqual(cuts(self.replay(0, frames)), self.FURY_CUTS)
+
+    def test_black_is_measured(self):
+        # a shot fades to black, holds, and fades back in: black frames' zones are all 0 and measured;
+        # no cut (taken as not measured, the fade-in fell back to PICTURE_CUT, a cut out of black)
+        frames = []
+        for i in range(80):
+            lv = 1 if i < 20 else max(0, 1 - (i - 20) / 8) if i < 40 else min(1, (i - 50) / 8) if i >= 50 else 0
+            b = int(round(40 * lv))
+            h = self.hist(**{f'b{b}': 1000000}) if b else self.hist(b0=1000000)
+            z = [int(b * 512 * (0.5 + (k % 16) / 30)) for k in range(144)]
+            frames.append({'f': i, 't': i / 24, 'h': h, 'z': z})
+        got = self.replay(21, frames)
+        self.assertEqual([i for i in sorted(got) if got[i]['cut']], [])
 
     def test_scene_cut_off(self):
         # Scene Cut Off (0/0): a small wobble of the average and a peak that keeps moving: no frame is a

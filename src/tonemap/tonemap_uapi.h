@@ -75,13 +75,17 @@
 #include <linux/types.h>
 
 #define VP_TM_DEVICE "/dev/symphonyvp_tm"
-#define VP_TM_VERSION 7
+#define VP_TM_VERSION 8
 #define VP_TM_QUEUE 128
 #define VP_TM_SHOWN 0
 #define VP_TM_CAPTURED 1
 #define VP_TM_CURVE_SEQ 1
 #define VP_TM_POINTS 149
 #define VP_TM_BINS 128
+#define VP_TM_ZX 16
+#define VP_TM_ZY 9
+#define VP_TM_ZONES (VP_TM_ZX * VP_TM_ZY)
+#define VP_TM_ZONE_ONE 512      /* a zone's level: its mean PQ bin times this (0..127 * 512) */
 #define VP_TM_GAIN_ONE 64
 #define VP_TM_GAIN_MIN 1
 #define VP_TM_GAIN_MAX 4095
@@ -126,6 +130,11 @@ struct vp_tm_frame {
 	__u16 dv_l3;            /* 1: dv_min, dv_max and dv_avg include the picture's level 3 offsets */
 	__u16 dv_pad;
 	struct vp_tm_hp hp;
+	/* CAPTURED: the picture (inside the bars) in VP_TM_ZX x VP_TM_ZY zones, row by
+	 * row from the top left: each zone's mean max(R,G,B) bin times VP_TM_ZONE_ONE.
+	 * For telling a cut from motion: what changed where. */
+	__u16 zone[VP_TM_ZONES];
+	__u32 zones;            /* VP_TM_ZONES: zone[] measured (a black picture is all 0); 0: not */
 };
 
 #define VP_TM_LUT3D_SIDE 17

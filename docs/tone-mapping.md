@@ -152,13 +152,19 @@ Within a scene the curve moves slowly; at a cut it jumps straight to the new sce
 
 The smoothed values are then pulled toward the frame by the score: a score of 1 resets them to the frame's values, 0.5 moves them halfway. These thresholds match libplacebo's scene detection. Off means smoothing only, with no detected cuts.
 
+The average alone never makes a full cut. A frame whose picture changed less than a cut's moves the curve at most that share of the way, so a slow pan or the sky leaving the frame cannot walk the average across the line and snap the curve on an ordinary frame.
+
+**Picture cuts.** A cut to a different picture is a cut whatever its brightness, so two shots alike in average but not in highlights do not ease from one to the other.
+
+- *Without Look-ahead,* a frame is a cut when its histogram is far from the frame before's (half the summed difference of their shares at least 0.2) and the frame before had moved less than half that (a fade moves every frame that far, and is not a cut on every frame).
+- *With Look-ahead,* the box knows the frames after each frame too, and also measures the picture's layout: its brightness in 16 by 9 zones. A frame is a cut when the zones changed widely (not a subtitle or one figure moving) and the frames before it are further from the frames after it than either side's frames are from each other, and the picture does not come back within three frames (a flash). A cut through one passing frame (a dark frame, a blur) and a cut into fast motion are found the same way, from the steady frames on one side. Light changing inside a shot keeps the layout, and is not a cut. Measured on ten minutes of *Mad Max: Fury Road* against the disc's own frames: 156 cuts of 156 found and none false, where the histogram test alone found 146, with one false. Then, on five minutes of *Blade Runner 2049* it was not tuned on: 43 of 43, none false. Each frame is decided three frames after it is captured, well before it is shown. The first frames after a gap, and any frame the module did not measure in zones, take the histogram test.
+
 **Cuts that are always made,** whatever Scene Cut says:
 
 - A change of the Dolby Vision L1 max (standard Dolby Vision).
 - A change of the HDR10+ scene figures, or HDR10+ figures starting or stopping. Changes the box knows to be inside one shot are not cuts.
 - A gap in the frames: an HDMI re-sync or a new stream. Nothing carries over from before it.
 
-Detection uses only the average. A cut between two shots of similar brightness is not seen, though then smoothing matters little. Fast-cut action sequences reset often, as they do in libplacebo.
 
 **Without Look-ahead,** a detected cut takes effect one frame late: the cut frame itself is measured as it is shown, and the reset applies from the next frame. With Look-ahead on, every cut, detected or from metadata, changes the curve on the cut frame itself.
 
@@ -198,20 +204,20 @@ The average is the mean over the N frames either side, also within the scene. A 
 
 Preparing and carrying over are right within a shot and wrong across a cut. At a cut, the whole picture changes anyway, so a curve step there is invisible. Look-ahead therefore never prepares or carries over across a scene boundary. **Look-ahead Scene Break** decides where those boundaries are.
 
-Every frame already has a cut score from 0 to 1 (see Smoothing and scene cuts). A frame starts a new look-ahead scene when its score reaches this setting:
+Every picture cut (see Smoothing and scene cuts) is a boundary. Every frame also has a cut score from 0 to 1 for its change of average brightness; below 1.0 this setting makes that a boundary too, when the score reaches it:
 
-- **1.0 (default):** only full cuts. On Scene Cut Medium, a jump of 3% PQ or more in average brightness.
-- **0.5:** on Medium, a jump of about 2% PQ or more.
+- **1.0 (default):** picture cuts only.
+- **0.5:** also, on Scene Cut Medium, a jump of about 2% PQ or more in average brightness.
 - **0.2:** almost any noticeable change.
 
 Metadata cuts and signal gaps are always boundaries.
 
-Example: a dim interior with a 200-nit peak cuts to a shot with a 1,000-nit window, at similar overall brightness, scoring 0.5. Look-ahead is 10 frames.
+Example: inside one shot, a door opens onto a 1,000-nit window, raising the average enough to score 0.5. Look-ahead is 10 frames.
 
-- At 1.0 this is not a boundary. The interior's last 10 frames dim as the curve prepares for the window. Cutting back, the interior starts dim and recovers over about 20 frames.
-- At 0.5 it is a boundary. Each shot keeps its own curve, and the curve switches on the cut frame.
+- At 1.0 this is not a boundary. The frames before the door opens dim gradually as the curve prepares for the window.
+- At 0.5 it is a boundary. The curve switches on the frame the door opens.
 
-Lower values also turn changes inside a shot into boundaries: a light switching on, a pan onto a window, an explosion. There the curve steps rather than eases. Highlights still do not clip, because a frame's own peak always counts, but the rest of the picture visibly jumps.
+Lower values turn changes inside a shot into boundaries: a light switching on, a pan onto a window, an explosion. There the curve steps rather than eases. Highlights still do not clip, because a frame's own peak always counts, but the rest of the picture visibly moves.
 
 ## The curve
 

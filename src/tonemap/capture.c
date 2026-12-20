@@ -15,7 +15,10 @@
  * every other line) also go into a second histogram, of luminance: R'G'B' to
  * light (pq_tables.h), Y = 0.2627 R + 0.6780 G + 0.0593 B, and the PQ bin of
  * Y, for a gain indexed by luminance. The black bars the display-side search
- * found are left out.
+ * found are left out. The same pixels' bins are also averaged in 16 x 9 zones
+ * of the picture (VP_TM_ZONES): where the picture changed, for vpd's cut
+ * detection (a cut changes the zones everywhere at once; a pan, a truck
+ * entering or a flare changes some, or over several frames).
  *
  * Measured on the Cube 2026-12-07 (4K24 HDR10 in, a paused frame of 2568
  * nits): a frame takes 2.6 ms at step 2 and 9.1 ms at step 1, and the
@@ -50,6 +53,7 @@
 #include <linux/dma-direction.h>
 #include <linux/kernel.h>
 #include <linux/kthread.h>
+#include <linux/math64.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
@@ -103,6 +107,39 @@ static char capture_state[96] = "idle";
 module_param_string(capture_state, capture_state, sizeof(capture_state), 0444);
 static char dw_lanes[64] = "";
 module_param_string(dw_lanes, dw_lanes, sizeof(dw_lanes), 0444);
+
+/* Zone sums for one frame (the zones of the area measured). */
+struct zacc {
+	u32 sum[VP_TM_ZONES], n[VP_TM_ZONES];
+	u32 x0, xw, y0, yh;	/* the area: first pixel, width; first line, height */
+};
+static void zacc_init(struct zacc *z, u32 x0, u32 x1, u32 y0, u32 y1)
+{
+	memset(z, 0, sizeof(*z));
+	z->x0 = x0;
+	z->xw = x1 > x0 ? x1 - x0 : 1;
+	z->y0 = y0;
+	z->yh = y1 > y0 ? y1 - y0 : 1;
+}
+static inline unsigned int zacc_row(const struct zacc *z, u32 y)
+{
+	return min_t(u32, (y - z->y0) * VP_TM_ZY / z->yh, VP_TM_ZY - 1) * VP_TM_ZX;
+}
+static inline void zacc_add(struct zacc *z, unsigned int row, u32 x, unsigned int bin)
+{
+	unsigned int i = row + min_t(u32, (x - z->x0) * VP_TM_ZX / z->xw, VP_TM_ZX - 1);
+
+	z->sum[i] += bin;
+	z->n[i]++;
+}
+static void zacc_put(const struct zacc *z, struct vp_tm_frame *r)
+{
+	unsigned int i;
+
+	for (i = 0; i < VP_TM_ZONES; i++)
+		r->zone[i] = z->n[i] ? (u16)div_u64((u64)z->sum[i] * VP_TM_ZONE_ONE, z->n[i]) : 0;
+	r->zones = VP_TM_ZONES;
+}
 
 #define PENDING 8
 static struct pend {
@@ -159,6 +196,7 @@ void capture_frame(struct vframe_s *vf, u32 seq)
 static void measure(const struct pend *p)
 {
 	struct vp_tm_frame *r;
+	struct zacc *z;
 	u8 *base;
 	u32 t, l, bot, rt, fw, fh, y0, y1, x0, x1, x, y, pixels = 0;
 	u64 lane[4] = { 0 }, lanes_n = 0, t0 = ktime_get_ns();
@@ -178,17 +216,23 @@ static void measure(const struct pend *p)
 		return;
 	}
 	r = kzalloc(sizeof(*r), GFP_KERNEL);
-	if (!r)
+	z = kmalloc(sizeof(*z), GFP_KERNEL);
+	if (!r || !z) {
+		kfree(r);
+		kfree(z);
 		return;
+	}
 	/* what vdin wrote, not what an earlier read of this buffer left in the cache */
 	codec_mm_dma_flush(base, p->stride * p->h, DMA_FROM_DEVICE);
 
 	/* the bars found on the shown frames, scaled to the copy */
 	tm_bars(&t, &l, &bot, &rt, &fw, &fh);
 	bar_rows(t, l, bot, rt, fw, fh, p->w, p->h, &y0, &y1, &x0, &x1);
+	zacc_init(z, x0, x1, y0, y1);
 	for (y = y0; y < y1; y += step) {
 		const u8 *row = base + (size_t)y * p->stride;
 		bool luma_row = luma && !((y - y0) & 1);
+		unsigned int zrow = zacc_row(z, y);
 
 		for (x = x0; x + 1 < x1; x += 2 * step) {	/* a pixel pair: Y0 Y1 with one Cb Cr */
 			const u8 *m = row + x * 2;
@@ -214,14 +258,24 @@ static void measure(const struct pend *p)
 			} else {
 				rgb_of(m[yi], m[ui], m[vi], &cr, &cg, &cb);
 			}
-			r->hist[bin_of(cr, cg, cb)]++;
+			{
+				unsigned int b = bin_of(cr, cg, cb);
+
+				r->hist[b]++;
+				zacc_add(z, zrow, x, b);
+			}
 			if (luma_row && !((x - x0) & 2))
 				r->lhist[lbin_of(cr, cg, cb)]++;
 			if (p->tunnel)
 				tun_rgb(tun[2], c1, c0, tun[0], cn, yn, !cr_first, &cr, &cg, &cb);
 			else
 				rgb_of(m[y2], m[ui], m[vi], &cr, &cg, &cb);
-			r->hist[bin_of(cr, cg, cb)]++;
+			{
+				unsigned int b = bin_of(cr, cg, cb);
+
+				r->hist[b]++;
+				zacc_add(z, zrow, x + 1, b);
+			}
 			if (luma_row && !((x - x0) & 2))
 				r->lhist[lbin_of(cr, cg, cb)]++;
 			pixels += 2;
@@ -237,8 +291,11 @@ static void measure(const struct pend *p)
 	if (!hold_is_queued(p->seq)) {
 		n_skip++;
 		kfree(r);
+		kfree(z);
 		return;
 	}
+	zacc_put(z, r);
+	kfree(z);
 	r->version = VP_TM_VERSION;
 	r->frame = p->seq;
 	r->time_ns = ktime_get_ns();
@@ -270,6 +327,7 @@ void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
 		const s32 *a, const s32 *g, const struct dvm_info *d)
 {
 	struct vp_tm_frame *r;
+	struct zacc *z;
 	u8 *base;
 	u32 t, l, bot, rt, fw, fh, y0, y1, x0, x1, x, y, pixels = 0, n_row = 0;
 	u64 t0 = ktime_get_ns();
@@ -289,14 +347,20 @@ void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
 		return;
 	}
 	r = kzalloc(sizeof(*r), GFP_KERNEL);
-	if (!r)
+	z = kmalloc(sizeof(*z), GFP_KERNEL);
+	if (!r || !z) {
+		kfree(r);
+		kfree(z);
 		return;
+	}
 	tm_bars(&t, &l, &bot, &rt, &fw, &fh);
 	bar_rows(t, l, bot, rt, fw, fh, w, h, &y0, &y1, &x0, &x1);
+	zacc_init(z, x0, x1, y0, y1);
 	for (y = y0; y < y1; y += ys, n_row++) {
 		const u8 *row = base + (size_t)y * stride;
 		bool luma_row = luma && !(n_row & 1);
 		u32 n_pair = 0;
+		unsigned int zrow = zacc_row(z, y);
 
 		/* what vdin wrote, not what an earlier read of this line left in the cache */
 		codec_mm_dma_flush((void *)row, stride, DMA_FROM_DEVICE);
@@ -308,10 +372,12 @@ void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
 
 			dvm_pixel_bins(a, g, (i0 << 4) | (m0 & 15), p12, t12, &b, &lb);
 			r->hist[b]++;
+			zacc_add(z, zrow, x, b);
 			if (luma_row && !(n_pair & 1))
 				r->lhist[lb]++;
 			dvm_pixel_bins(a, g, (i1 << 4) | (m1 & 15), p12, t12, &b, &lb);
 			r->hist[b]++;
+			zacc_add(z, zrow, x + 1, b);
 			if (luma_row && !(n_pair & 1))
 				r->lhist[lb]++;
 			pixels += 2;
@@ -322,8 +388,11 @@ void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
 	if (!hold_is_queued(seq)) {
 		n_skip++;
 		kfree(r);
+		kfree(z);
 		return;
 	}
+	zacc_put(z, r);
+	kfree(z);
 	r->version = VP_TM_VERSION;
 	r->frame = seq;
 	r->time_ns = ktime_get_ns();

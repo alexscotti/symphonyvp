@@ -680,6 +680,8 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 		for (i = 0; i < VP_TM_BINS; i++)
 			r->hist[i] = hist && hist[i] > 0 ? hist[i] : 0;
 		memset(r->lhist, 0, sizeof(r->lhist));
+		memset(r->zone, 0, sizeof(r->zone));
+		r->zones = 0;
 		tm_meta(&r->max_cll);
 		dvmeta_fill(shown, r);
 		hp_fill(shown, r);

@@ -108,7 +108,8 @@ max(R,G,B); `luminance`; `balanced`: by luminance with the curve's peak half
 way between the two), `peak_limit` (`off` / `maxcll` / `mastering`: caps the
 measured peak), `lookahead_cut` (0.2-1: how much of a scene-change blend
 starts a new scene for the look-ahead; 1 = full cuts only), `governor` (0-10: the most
-the curve changes in a frame inside a shot, %; 0 = no limit), `mode` (dynamic / fixed source
+the curve changes in a frame inside a shot, %; 0 = no limit), `governor_cut` (0-4: the most it changes at
+a cut, times, the rest at the governor's rate; 0 = no limit, 1 = as any frame), `mode` (dynamic / fixed source
 peak), `fixed_source_peak`, `peak_percentile`, `smoothing` (frames),
 `scene_cut` (off/low/medium/high), `measure` (group MEASUREMENT: `bars`,
 the default, the picture without black bars, found automatically; `bars_subs`,

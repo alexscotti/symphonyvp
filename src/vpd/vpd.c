@@ -1544,8 +1544,10 @@ static int hp_room_frame(const struct opts *o, const struct vp_tm_frame *f)
 
 /* Whether the pictures are mapped with Dolby's own curve, for the room
  * (curve_room_set): at once when a frame is, and not until DV_ROOM_HOLD
- * frames have not been. 1: it changed, the output curve and the gains are
- * to be made for the new scale. */
+ * frames have not been. Every record is looked at, but only the frames shown
+ * are counted: with the look-ahead each frame comes twice, captured and
+ * shown, and the hold was half as long. 1: it changed, the output curve and
+ * the gains are to be made for the new scale. */
 #define DV_ROOM_HOLD 240
 static int dv_room_frame(const struct opts *o, const struct vp_tm_frame *f)
 {
@@ -1560,7 +1562,7 @@ static int dv_room_frame(const struct opts *o, const struct vp_tm_frame *f)
 		dv_input = 1;
 		return 1;
 	}
-	if (!dv_input || ++idle < DV_ROOM_HOLD)
+	if (!dv_input || f->kind != VP_TM_SHOWN || ++idle < DV_ROOM_HOLD)
 		return 0;
 	dv_input = 0;
 	idle = 0;
@@ -1599,9 +1601,10 @@ static double trim_need(const struct opts *o, const double t[4])
 
 /* The room for this frame's trim: it grows at once (the look-ahead sees the
  * frame before it is shown) and is given up when the settings change or no
- * frame has carried a trim for TRIM_ROOM_HOLD frames (so it is the most any
- * shot of the film so far has needed). 1: the room changed, the
- * output curve and the gains are to be made for the new scale. */
+ * frame has carried a trim for TRIM_ROOM_HOLD frames shown (counted as
+ * dv_room_frame counts; so it is the most any shot of the film so far has
+ * needed). 1: the room changed, the output curve and the gains are to be
+ * made for the new scale. */
 #define TRIM_ROOM_HOLD 240
 static double trim_last[5] = { 1, 0, 1, 1, 0 };
 static int trim_room_frame(const struct opts *o, const struct vp_tm_frame *f)
@@ -1621,7 +1624,7 @@ static int trim_room_frame(const struct opts *o, const struct vp_tm_frame *f)
 	 * curve under the frames on the screen each time, as hp_room_frame says) */
 	if (need >= trim_room || (o->dv_trim > 0 && f->dv_trims > 0))
 		idle = 0;
-	else if (++idle >= TRIM_ROOM_HOLD) {
+	else if (f->kind == VP_TM_SHOWN && ++idle >= TRIM_ROOM_HOLD) {
 		trim_room = need;
 		idle = 0;
 		return 1;
@@ -2201,6 +2204,15 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
  * from a gap in the frames until the next cut, frames leave without figures:
  * they are mapped as HDR10 is. The frames held here are part of the
  * look-ahead's count: its window is that much shorter (hpr_hold).
+ *
+ * A frame that comes without figures while the film sends them (a packet lost,
+ * or one whose checksum fails: hp_math.h) is taken to carry the last ones,
+ * for HPR_JITTER frames in a row at most. One such frame used to end the
+ * figures for every frame held and until the next cut: the scene's peak and
+ * curve gone in the middle of a shot. Figures that have really stopped are
+ * found HPR_JITTER frames later, which the hold has to spare: the frames
+ * leave without figures from the one the figures stopped for, `delay` before
+ * the first frame without (found at once, it was HPR_JITTER frames sooner).
  */
 #define HPR_MAX 32
 #define HPR_SEARCH 16
@@ -2215,6 +2227,9 @@ struct hpr {
 	unsigned int head, count;
 	uint32_t prev_hist[VP_TM_BINS];
 	uint32_t prev_scene;		/* the last frame pushed: its figures (0: none) */
+	struct vp_tm_hp prev_hp;
+	unsigned int lost;		/* frames in a row taken to carry prev_hp, sent without figures */
+	double lvl[HPR_MAX];		/* light modulation: the level each frame held needs, as far as known */
 	int have_prev;
 	unsigned int since_cut;		/* frames pushed since the last picture cut */
 	uint64_t last_ns;
@@ -2268,8 +2283,11 @@ static void hpr_sample(struct hpr *h, int d)
 static int hpr_push(struct hpr *h, const struct vp_tm_frame *f)
 {
 	unsigned int at = (h->head + h->count) % HPR_MAX;
-	uint32_t scene = f->hp.flags & VP_TM_HP_VALID ? hp_scene_of(&f->hp) : 0;
 	int gap = h->last_ns && f->time_ns > h->last_ns && f->time_ns - h->last_ns > GAP_NS;
+	/* without figures inside a film's: the last ones (see above) */
+	int lost = !(f->hp.flags & VP_TM_HP_VALID) && h->prev_scene && !gap && h->lost < HPR_JITTER;
+	struct vp_tm_hp hp = lost ? h->prev_hp : f->hp;
+	uint32_t scene = hp.flags & VP_TM_HP_VALID ? hp_scene_of(&hp) : 0;
 	int cut = gap || (h->have_prev && hist_far(h->prev_hist, f->hist) > HPR_CUT);
 	int chg = h->have_prev && !gap && scene != h->prev_scene;
 
@@ -2281,12 +2299,16 @@ static int hpr_push(struct hpr *h, const struct vp_tm_frame *f)
 	if (chg && scene && h->prev_scene && h->since_cut <= HPR_SEARCH)
 		hpr_sample(h, (int)h->since_cut);
 	h->q[at] = *f;
+	h->q[at].hp = hp;
 	h->cut[at] = cut;
 	h->chg[at] = chg;
 	h->used[at] = 0;
+	h->lvl[at] = 0;
 	h->count++;
 	memcpy(h->prev_hist, f->hist, sizeof(h->prev_hist));
 	h->prev_scene = scene;
+	h->prev_hp = hp;
+	h->lost = lost ? h->lost + 1 : 0;
 	h->have_prev = 1;
 	h->last_ns = f->time_ns;
 	return 1;
@@ -3459,7 +3481,33 @@ static unsigned int la_window(const struct opts *o)
 	return n > 2 * LA_EARLY ? n - LA_EARLY : n;
 }
 
-static void la_drain(int fd, struct la *la, const struct opts *o, const struct pl_tone_map_function *fn,
+/* Frames from now until the look-ahead's frame leaving is shown. The module
+ * shows a frame `lookahead` frames after it was captured (hold.c), and
+ * `after` frames have been captured since: those still in the window and
+ * those hpr holds. */
+static unsigned int la_shown_in(const struct opts *o, unsigned int after)
+{
+	unsigned int n = o->lookahead > 0 ? (unsigned int)o->lookahead : 0;
+
+	return n > after ? n - after : 0;
+}
+
+/* Light modulation: the level a frame just measured by `e` (its step `st`)
+ * will need, as far as known when it is captured. */
+static double level_at_capture(const struct opts *o, const struct pl_tone_map_function *fn,
+			       const struct engine *e, const struct step *st, const struct vp_tm_frame *f)
+{
+	struct opts ob = *o;
+
+	ob.boost_ev = dark_boost_ev(o, pq_to_nits(e->s_raw));
+	opts_trim(&ob, st);
+	return light_need(&ob, fn, st->src_peak, e->s_cavg, f,
+			  curve_out(&ob, fn, st->src_peak, e->s_cavg, pq_to_nits(st->raw_peak_pq)));
+}
+
+/* `held`: the frames captured after the window's, not in it yet (hpr). */
+static void la_drain(int fd, struct la *la, const struct hpr *held, const struct opts *o,
+		     const struct pl_tone_map_function *fn,
 		     double out_scale, unsigned int n, int flush, double mono, FILE *rec)
 {
 	struct la_frame x;
@@ -3482,9 +3530,13 @@ static void la_drain(int fd, struct la *la, const struct opts *o, const struct p
 			double need = x.lvl;
 			for (unsigned int q = 0; q < la->count; q++)
 				need = fmax(need, la->w[(la->head + q) % LA_MAX].lvl);
+			for (unsigned int q = 0; q < held->count; q++)
+				need = fmax(need, held->lvl[(held->head + q) % HPR_MAX]);
 			light_step(o, need, mono);
 		}
-		struct opts oc = light_opts(o, now_real() + la->count * light.frame_s);
+		/* (the frame leaving is the next one shown, not the last: timed la->count
+		 * frames on, the compensation ran a look-ahead early) */
+		struct opts oc = light_opts(o, now_real() + la_shown_in(o, la->count + held->count) * light.frame_s);
 		oc.boost_ev = boost;
 		opts_trim(&oc, &x.st);
 		make_curve(&oc, fn, out_scale, pk, avg, x.f.frame, &tc);
@@ -3592,6 +3644,9 @@ int main(int argc, char **argv)
 	double captured_at = -10;             /* monotonic s of the last captured record */
 	la_reset(&la);
 	hpr_init(&hpr);
+	/* light modulation: the frames hpr holds, measured as HDR10 is (their
+	 * figures are not on them yet), for the level each will need */
+	struct engine held_eng = { .s_peak = -1, .lldv_quiet = 1 };
 	FILE *rec = NULL;                     /* a recording in progress */
 	double rec_until = 0;
 	uint32_t house_every = 0, status_every = 0, s_n = 0, s_applied = 0, s_cuts = 0;
@@ -3681,9 +3736,10 @@ int main(int argc, char **argv)
 
 					while (hpr_pop(&hpr, 0, 1, &g))
 						la_push(&la, &o, &g);
-					la_drain(fd, &la, &o, fn, out_scale, 0, 1, mono, rec);
+					la_drain(fd, &la, &hpr, &o, fn, out_scale, 0, 1, mono, rec);
 					la_reset(&la);
 					hpr_reset(&hpr);
+					held_eng.s_peak = -1;
 				}
 				lut3d_request(fd, &o);
 			}
@@ -3735,16 +3791,27 @@ int main(int argc, char **argv)
 						continue;
 					if (light.on) {		/* the level the new frame will need, as far as known now */
 						struct la_frame *nf = &la.w[(la.head + la.count - 1) % LA_MAX];
-						struct opts ob = o;
-						ob.boost_ev = dark_boost_ev(&o, pq_to_nits(la.e.s_raw));
-						opts_trim(&ob, &nf->st);
-						nf->lvl = light_need(&ob, fn, nf->st.src_peak, la.e.s_cavg, &nf->f,
-								     curve_out(&ob, fn, nf->st.src_peak, la.e.s_cavg,
-									       pq_to_nits(nf->st.raw_peak_pq)));
+
+						nf->lvl = level_at_capture(&o, fn, &la.e, &nf->st, &nf->f);
 					}
 				}
+				if (light.on && hpr.count) {
+					/* The frame just captured is held for its figures (hpr), not
+					 * in the window yet: its level now, or the light rose for a
+					 * highlight only as its frame left hpr, with most of the
+					 * look-ahead gone (all of it at a look-ahead of the hold's
+					 * depth). */
+					struct vp_tm_frame plain = f;
+					struct vp_tm_curve unused;
+					struct step hs;
+
+					memset(&plain.hp, 0, sizeof(plain.hp));
+					hpr.lvl[(hpr.head + hpr.count - 1) % HPR_MAX] =
+						engine_frame(&held_eng, &o, NULL, 1, &plain, &unused, &hs) ?
+						level_at_capture(&o, fn, &held_eng, &hs, &f) : 0;
+				}
 				/* the frames hpr holds are part of the look-ahead's count */
-				la_drain(fd, &la, &o, fn, out_scale, win - (hpr.count < win ? hpr.count : win), 0, mono, rec);
+				la_drain(fd, &la, &hpr, &o, fn, out_scale, win - (hpr.count < win ? hpr.count : win), 0, mono, rec);
 			}
 			if (rec) {
 				struct step cs = { 0 };
@@ -3765,6 +3832,7 @@ int main(int argc, char **argv)
 			if (!ahead) {
 				la_reset(&la);
 				hpr_reset(&hpr);
+				held_eng.s_peak = -1;
 			}
 			gov_reset(&gov_live);
 			printf("vpd: look-ahead %s\n", ahead ? "on: curves made before frames are shown"
@@ -3881,6 +3949,9 @@ int main(int argc, char **argv)
 	lut3d.cw = 0;
 	snprintf(o.gamut, sizeof(o.gamut), "bt2020");		/* no 3D LUT without us */
 	send_lut3d(fd, &o);
+	/* ... nor a shot's chroma weight: with the gamut bt2020 all along the base
+	 * is the one there (send_lut3d sends nothing), the weight still on it */
+	lut3d_emit(fd, 0);
 	close(fd);
 	set_oe("2.2", 1, o.display_peak, 0);	/* the kernel's own curve again (build_oe: black 0) */
 	printf("vpd: stopped (tonemap.ko returns to its fixed curve)\n");

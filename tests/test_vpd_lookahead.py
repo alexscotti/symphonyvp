@@ -398,6 +398,32 @@ class LookaheadTest(unittest.TestCase):
             got, off = self.replay(la, frames, hp_peak=1, hp_curve=1), self.replay(la, frames, hp_peak=0, hp_curve=0)
             self.assertEqual([round(v['sp'], 1) for v in got.values()], [round(v['sp'], 1) for v in off.values()], f'look-ahead {la}')
 
+    def test_hdr10plus_a_frame_without_figures(self):
+        """A frame that comes without figures inside a film's (a packet lost, or one whose
+        checksum fails) carries the last ones, two such frames in a row too: nothing changes
+        (one ended the figures for the frames held and until the next cut, in the middle of a
+        shot). Three in a row: the figures have stopped, and the frames leave without them
+        from the one they stopped for, as far before the last packet's as they come late."""
+        peaks = [592, 1200, 400, 800, 592, 1200, 400, 800, 592, 1200]
+        late, at = 8, 30 * 7 + 20                       # inside shot 7, no change of figures near
+
+        def without(n):
+            return [{k: v for k, v in x.items() if k != 'hp'} if at <= i < at + n else x
+                    for i, x in enumerate(frames)]
+
+        def key(got):
+            return [(round(got[i]['sp'], 1), got[i]['cut']) for i in range(len(frames))]
+
+        frames = self.shots(peaks, late)
+        whole = key(self.replay(12, frames, hp_peak=1))
+        for n in (1, 2):
+            self.assertEqual(key(self.replay(12, without(n), hp_peak=1)), whole, f'{n} without figures')
+        self.assertNotEqual(key(self.replay(12, without(3), hp_peak=1)), whole)
+        ended = self.replay(12, without(len(frames)), hp_peak=1)
+        self.assertEqual(key(ended)[:at - late], whole[:at - late], 'its figures up to the frame they stopped for')
+        self.assertEqual(ended[at - late]['cut'], 1, 'and none from it on')
+        self.assertEqual(sum(ended[i]['cut'] for i in range(at - late + 1, 30 * 8)), 0)
+
     def test_hdr10plus_film_curve(self):
         """A shot that sends its own curve is mapped with it from its first frame, whatever curve
         the settings name; a shot without one, or hp_curve off, with the settings' curve."""

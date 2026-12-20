@@ -65,8 +65,9 @@ class LookaheadTest(unittest.TestCase):
         self.assertEqual(len(la), 130, 'every frame comes out (the window is flushed)')
         sp = [la[i]['sp'] for i in range(130)]
         self.assertLess(react[48]['sp'], 300, 'reactive: lags the highlight')
-        self.assertAlmostEqual(sp[35], sp[30], delta=1, msg='before the window reaches it: unchanged')
-        rise = [sp[i + 1] - sp[i] for i in range(35, 48)]
+        # risen to over the frames whose opened peak is known: lookahead less la_open - 1 (12 - 2)
+        self.assertAlmostEqual(sp[37], sp[30], delta=1, msg='before the window reaches it: unchanged')
+        rise = [sp[i + 1] - sp[i] for i in range(37, 48)]
         self.assertTrue(all(r > 0 for r in rise), 'rises on every frame before the highlight')
         self.assertLess(max(rise), 0.15 * sp[48], 'no step')
         self.assertTrue(all(abs(sp[i] - sp[48]) < 1 for i in range(48, 60)), 'holds through the highlight')
@@ -146,20 +147,19 @@ class LookaheadTest(unittest.TestCase):
         got = self.replay(12, shot(3))
         self.assertGreater(got[50]['sp'], 3 * got[30]['sp'], '3 frames: risen to')
 
-    def test_flare_steps_on_its_frame(self):
+    def test_flare_is_risen_to_ahead(self):
         # a dim shot (bin 60 highlight) into which a flare (bin 110, a small area) bursts at frame 60: no
-        # cut, and the shot is not darkened ahead of it; the curve changes on the flare's frame. A
-        # smaller rise (bin 70) is still risen to ahead, as before.
+        # cut, and the curve rises to it across the window, never stepping in one frame. Stepping on
+        # the flare's own frame instead made the sky jump 2.2x on Mad Max: Fury Road at 10:40.
         def shot(hi):
             return [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, **{f'b{hi if i >= 60 else 60}': 3000})}
                     for i in range(100)]
         got = self.replay(12, shot(110))
         sp = [got[i]['sp'] for i in range(100)]
         self.assertEqual(sum(got[i]['cut'] for i in range(100)), 0)
-        self.assertTrue(all(abs(sp[i] - sp[40]) < 1 for i in range(40, 60)), f'held to the flare: {sp[40:61]}')
-        self.assertGreater(sp[60], 5 * sp[59], 'the flare on its own frame')
-        small = self.replay(12, shot(70))
-        self.assertGreater(small[57]['sp'], small[45]['sp'] * 1.05, 'a smaller rise is risen to ahead')
+        self.assertGreater(sp[57], 2 * sp[40], f'risen to ahead: {sp[40:61]}')
+        steps = [sp[i + 1] / sp[i] for i in range(99)]
+        self.assertLess(max(steps), 1.6, f'a step: {sp[40:61]}')
 
     def test_scene_cut_off(self):
         # Scene Cut Off (0/0): a small wobble of the average and a peak that keeps moving: no frame is a

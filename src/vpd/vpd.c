@@ -327,7 +327,6 @@ struct opts {
 	double shadow_lift;	/* stops added to the darkest part of the picture (below 1 nit, none from 5) */
 	double la_cut;		/* look-ahead: a new scene from this much of a scene-change blend (1: full cuts only) */
 	double la_open;		/* look-ahead: a peak held fewer frames than this is not risen to (1: every peak) */
-	double la_step;		/* look-ahead: a rise of this much PQ in a frame is not risen to ahead (> 1: none) */
 	double la_fall;		/* look-ahead: a fall inside a scene takes this many times Smoothing's frames */
 	double peak_limit;	/* the measured peak is at most: 0 itself, 1 MaxCLL, 2 the mastering peak */
 	double dv_peak;		/* a standard Dolby Vision picture: 1 its own shot peak is the peak, 0 the measured one */
@@ -425,7 +424,6 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "shadow_lift", &o->shadow_lift, 0, 2 },
 		{ "la_cut", &o->la_cut, 0.05, 1 },
 		{ "la_open", &o->la_open, 1, 5 },
-		{ "la_step", &o->la_step, 0.05, 2 },
 		{ "la_fall", &o->la_fall, 1, 50 },
 		{ "peak_limit", &o->peak_limit, 0, 2 },
 		{ "dv_peak", &o->dv_peak, 0, 1 },
@@ -1769,8 +1767,7 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
  *              frame;
  *              for a frame up to LA_MAX behind: p_j - s d: after a brighter
  *              frame it falls at slope s;
- *            never across a cut, nor across a highlight that enters a shot
- *            at once (LA_STEP_PQ: the curve changes on its frame);
+ *            never across a cut;
  *            each p_j is the frame's peak opened in time (LA_OPEN);
  *   average: the mean of the scene's frames within N either side.
  * s = LA_RAMP_PQ / (smoothing * LA_FALL): a fall of LA_RAMP_PQ (about 1000
@@ -1778,14 +1775,11 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
  * lookahead 0 the reactive engine runs as before, Smoothing as it is.
  */
 #define LA_RAMP_PQ 0.17
-/* A frame whose peak is this much above the frame before's (PQ): fire or a
- * flare bursting into a shot. The rise ahead would darken the shot for a
- * whole window while nothing in it has changed yet (Mad Max: Fury Road,
- * 2026-12-19: a 100-nit shot darkened 3x over 0.9 s before a 4800-nit flare,
- * +0.34 PQ in one frame); the curve changes on the flare's own frame instead,
- * where the flare hides it. Sparks and flicker inside a shot rose 0.13 PQ at
- * most and still rise ahead. */
-#define LA_STEP_PQ 0.2
+/* Every rise inside a shot is risen to across the window, a flare bursting
+ * in too. Changing the curve on the flare's own frame instead (0.2 PQ in a
+ * frame, tried 2026-12-19) stepped the whole picture 2.2x in one frame
+ * where the flare covered only part of it: Mad Max: Fury Road 10:40, the
+ * sky jumped (2026-12-20). */
 /* A frame's peak as the look-ahead takes it: the most that it and its
  * neighbours all reach over LA_OPEN frames in a row (a morphological opening
  * in time). A spark, a muzzle flash, a glint lasting one or two frames is no
@@ -1869,10 +1863,10 @@ static int la_peak_at(const struct la *la, int d, unsigned int scene, int raw, d
 }
 
 /* Frame d's peak opened in time: the largest, over each run of la_open frames
- * holding it, of the run's lowest. A run reaching into another scene or
- * before the frames kept does not count; frames not captured yet are left out
- * of a run (at the window's far end a spike is taken as it is, at almost no
- * weight). */
+ * holding it, of the run's lowest. A run reaching into another scene, before
+ * the frames kept or past the frames captured does not count: at the window's
+ * far end a spike is judged by the run ending on it, not taken as it is (a
+ * one-frame spike there brightened the curve 16% for a frame). */
 static double la_opened(const struct la *la, const struct opts *o, int d, unsigned int scene, int raw)
 {
 	int k = (int)o->la_open;
@@ -1889,9 +1883,9 @@ static double la_opened(const struct la *la, const struct opts *o, int d, unsign
 		for (int j = s; j < s + k && ok; j++) {
 			int r = la_peak_at(la, j, scene, raw, &p);
 
-			if (r == 0)
+			if (r != 1)
 				ok = 0;
-			else if (r == 1)
+			else
 				m = fmin(m, p);
 		}
 		if (ok)
@@ -1910,9 +1904,13 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 	*out = la->w[la->head];
 	double slope = LA_RAMP_PQ / (o->smoothing * o->la_fall);
 	double own = la_opened(la, o, 0, out->scene, 0), own_r = la_opened(la, o, 0, out->scene, 1);
-	double pk = own, rk = own_r, sum = 0, last = own;
+	double pk = own, rk = own_r, sum = 0;
 	unsigned int m = 0;
-	int risen = 1;			/* still rising to what is ahead: no LA_STEP_PQ rise between */
+	/* Risen to: the frames ahead whose opened peak is known, their whole runs
+	 * captured (la_open - 1 short of the window), weighted from 0 at the
+	 * last of them, so a flare entering is eased in from its first frame. */
+	unsigned int k = o->la_open > 1 ? (unsigned int)o->la_open - 1 : 0;
+	unsigned int reach = n > k ? n - k : n;
 
 	for (unsigned int d = 0; d <= n && d < la->count; d++) {	/* ahead (and itself) */
 		const struct la_frame *x = &la->w[(la->head + d) % LA_MAX];
@@ -1920,15 +1918,10 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 			break;
 		sum += x->st.curve_avg_pq;
 		m++;
-		if (!d || !risen)
+		if (!d || d > reach)
 			continue;
 		double p = la_opened(la, o, (int)d, out->scene, 0);
-		if (p - last > o->la_step) {	/* a flare ahead: the curve changes on its frame */
-			risen = 0;
-			continue;
-		}
-		last = p;
-		double w = 1 - d / (n + 1.0);
+		double w = 1 - d / (reach + 1.0);
 		pk = fmax(pk, own + (p - own) * w);
 		rk = fmax(rk, own_r + (la_opened(la, o, (int)d, out->scene, 1) - own_r) * w);
 	}
@@ -3182,7 +3175,7 @@ int main(int argc, char **argv)
 		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
 		.gain_min = VP_TM_GAIN_MIN,
 		.knee_default = 0.4, .knee_min = 0.1, .knee_max = 0.8, .slope_tuning = 1.5,
-		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .la_open = LA_OPEN, .la_step = LA_STEP_PQ, .la_fall = LA_FALL, .dv_peak = 1, .hp_peak = 1, .hp_curve = 2, .dv_curve = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
+		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .la_open = LA_OPEN, .la_fall = LA_FALL, .dv_peak = 1, .hp_peak = 1, .hp_curve = 2, .dv_curve = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL, *dump_lut = NULL;
 	for (int a = 1; a < argc; a++) {

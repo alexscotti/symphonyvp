@@ -183,6 +183,14 @@ PROFILE_SCHEMA = [
      'default': 'medium', 'when': {'mode': 'dynamic'},
      'help': 'How readily a jump in scene brightness resets the smoothing. A cut to a different '
              'picture always does. Off: nothing does; the peak is always smoothed.'},
+    {'key': 'meta_scene_detect', 'group': 'DYNAMICS', 'label': 'Scene Detection in DV/HDR10+',
+     'type': 'choice', 'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off',
+     'when': {'mode': 'dynamic'},
+     'help': "A Dolby Vision (display-led) or HDR10+ film names its own shots or scenes: the "
+             "colourist's cuts. Off: those are the only cuts while the film sends them; within one "
+             'the picture is smoothed, as with Scene Cut Off. On: cuts are also found in the picture, '
+             'as Scene Cut decides, inside the film\'s scenes too. Low latency Dolby Vision and HDR10 '
+             'name none: their cuts are always found in the picture.'},
     {'key': 'peak_limit', 'group': 'DYNAMICS', 'label': 'Source Peak Limit', 'type': 'choice',
      'choices': [['off', 'Off'], ['maxcll', 'MaxCLL'], ['mastering', 'Mastering peak']], 'default': 'off',
      'when': {'mode': 'dynamic'},
@@ -741,7 +749,7 @@ class Store:
                  f"linear_knee={p['mobius_knee']}", f"shadow_lift={p['shadow_lift']}",
                  f"index_luma={HIGHLIGHT[p['highlight_colour']][0]}",
                  f"peak_mix={HIGHLIGHT[p['highlight_colour']][1]}",
-                 f"peak_limit={PEAK_LIMIT[p['peak_limit']]}", f"la_cut={p['lookahead_cut']}", f"governor={p.get('governor', 3)}",
+                 f"peak_limit={PEAK_LIMIT[p['peak_limit']]}", f"la_cut={p['lookahead_cut']}", f"governor={p.get('governor', 3)}", f"meta_detect={1 if p.get('meta_scene_detect', 'off') == 'on' else 0}",
                  f"dv_trim={1 if p.get('dv_trims') == 'on' else 0}",
                  f"hp_curve={HP_CURVE[p.get('hdr10plus_curve', 'hdr10plus')]}",
                  f"dv_curve={1 if p.get('dv_curve', 'dolby') == 'dolby' else 0}",

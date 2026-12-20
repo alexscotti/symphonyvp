@@ -329,6 +329,7 @@ struct opts {
 	double la_open;		/* look-ahead: a peak held fewer frames than this is not risen to (1: every peak) */
 	double la_fall;		/* look-ahead: a fall inside a scene takes this many times Smoothing's frames */
 	double governor;	/* the most the curve changes on a frame not a cut, % (0: no limit) */
+	double meta_detect;	/* 1: scenes detected in the picture too while Dolby Vision or HDR10+ metadata gives them; 0 (default): the metadata's alone */
 	double peak_limit;	/* the measured peak is at most: 0 itself, 1 MaxCLL, 2 the mastering peak */
 	double dv_peak;		/* a standard Dolby Vision picture: 1 its own shot peak is the peak, 0 the measured one */
 	double dv_trim;		/* ... 1: its trims (level 2) are applied to the curve; 0 (default): not */
@@ -427,6 +428,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "la_open", &o->la_open, 1, 5 },
 		{ "la_fall", &o->la_fall, 1, 50 },
 		{ "governor", &o->governor, 0, 100 },
+		{ "meta_detect", &o->meta_detect, 0, 1 },
 		{ "peak_limit", &o->peak_limit, 0, 2 },
 		{ "dv_peak", &o->dv_peak, 0, 1 },
 		{ "dv_trim", &o->dv_trim, 0, 1 },
@@ -859,6 +861,7 @@ struct step {
 	int hp_plain;		/* an HDR10+ scene without one, mapped with a curve of that form (hp_curve 2) */
 	double dvc[3];		/* the shot's level 1 for Dolby's curve (frame_dvc; all 0: none) */
 	int pic_cut;		/* PICTURE_CUT's test said cut (engine.defer: not acted on; the look-ahead's fallback) */
+	int meta_scenes;	/* the picture's metadata gives its scenes, none are detected (meta_detect 0) */
 	int gap;		/* a gap in the frames, or the picture's metadata changing scene: cut at once */
 };
 
@@ -1121,6 +1124,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 
 		r->peak_pq = fmax(shot, peak_floor(o));
 		r->raw_peak_pq = shot;
+		r->meta_scenes = o->meta_detect <= 0;
 		dv_cut = e->dv_max && e->dv_max != f->dv_max;
 		e->dv_max = f->dv_max;
 	} else {
@@ -1134,6 +1138,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	if ((o->hp_peak > 0 || o->hp_curve > 0) && (f->hp.flags & VP_TM_HP_VALID)) {
 		uint32_t scene = hp_scene_of(&f->hp);
 
+		r->meta_scenes = o->meta_detect <= 0;
 		/* (HP_SOFT: figures that change inside a shot, hpr_pop: no cut) */
 		hp_cut = e->hp_scene != scene && !(f->hp.flags & HP_SOFT);	/* figures begin: a cut too */
 		if (o->hp_peak > 0 && f->hp.peak > 0 && f->hp.peak < HP_PEAK_TOP) {
@@ -1172,6 +1177,11 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	e->prev_far = gap ? 1 : far;
 	if (dv_cut || hp_cut)
 		gap = 1;
+	/* Dolby Vision's shots and HDR10+'s scenes: by default the colourist's
+	 * cuts are the only ones (meta_detect); the picture is smoothed within
+	 * them, as with Scene Cut Off */
+	if (r->meta_scenes)
+		pic_cut = 0;
 	r->gap = gap;
 	r->pic_cut = pic_cut;
 	/* the look-ahead decides this frame's picture cut, knowing the frames
@@ -1197,7 +1207,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 		e->s_raw += k * (r->raw_peak_pq - e->s_raw);
 		e->s_cavg += k * (r->curve_avg_pq - e->s_cavg);
 		/* Scene Cut Off is 0/0: no cuts (smoothstep(0, 0, x) would be 1) */
-		double mix = o->scene_low > 0 && o->scene_high > 0 ?
+		double mix = o->scene_low > 0 && o->scene_high > 0 && !r->meta_scenes ?
 			smoothstep(o->scene_low * 1e-2, o->scene_high * 1e-2,
 				   r->active * fabs(r->avg_pq - e->s_avg)) : 0;
 		/* The average alone is no cut: a frame whose picture moved less
@@ -2008,8 +2018,8 @@ static void la_decide(struct la *la, const struct opts *o, unsigned int d)
 {
 	struct la_frame *x = &la->w[(la->head + d) % LA_MAX];
 
-	if (x->st.gap || o->scene_low <= 0 || o->scene_high <= 0)
-		return;			/* cut already, or Scene Cut off */
+	if (x->st.gap || x->st.meta_scenes || o->scene_low <= 0 || o->scene_high <= 0)
+		return;			/* cut already, the metadata's scenes, or Scene Cut off */
 	if (!has_zones(&x->f))
 		return;			/* the engine decided (not deferred) */
 	int c = la_cut_test(la, (int)d);

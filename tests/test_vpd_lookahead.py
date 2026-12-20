@@ -218,6 +218,24 @@ class LookaheadTest(unittest.TestCase):
         # PICTURE_CUT, one frame against the one before, cannot
         self.assertNotEqual(cuts(self.replay(0, frames)), self.FURY_CUTS)
 
+    def test_metadata_scenes(self):
+        # standard Dolby Vision: one shot figure (L1 max) over a picture cut at frame 40, a new one at 80.
+        # By default the metadata's cut alone; with meta_detect the picture's too. Without the figures
+        # (Dolby Vision Peak off: no shots named) the picture's cut is found either way.
+        frames = []
+        for i in range(120):
+            b = 30 if i < 40 else 70
+            frames.append({'f': i, 't': i / 24, 'h': self.hist(**{f'b{b}': 1000000, f'b{b + 20}': 3000}),
+                           'z': [b * 512 + (k % 16) * 900 * (1 if i < 40 else -1) + 20000 for k in range(144)],
+                           'dvmax': 2800 if i < 80 else 3200})
+        for la in (0, 21):
+            def cuts(**kw):
+                got = self.replay(la, frames, **kw)
+                return [i for i in sorted(got) if got[i]['cut']]
+            self.assertEqual(cuts(), [80], f'lookahead {la}')
+            self.assertEqual(cuts(meta_detect=1), [40, 80], f'lookahead {la}')
+            self.assertEqual(cuts(dv_peak=0), [40], f'lookahead {la}')
+
     def test_black_is_measured(self):
         # a shot fades to black, holds, and fades back in: black frames' zones are all 0 and measured;
         # no cut (taken as not measured, the fade-in fell back to PICTURE_CUT, a cut out of black)

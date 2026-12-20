@@ -15,6 +15,7 @@ frame; with lookahead 0 (the reactive engine) it lags the highlight.
   python3 tests/test_vpd_lookahead.py
 """
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -182,6 +183,24 @@ class LookaheadTest(unittest.TestCase):
         got, off = self.replay(0, cut, governor=3), self.replay(0, cut, governor=0)
         self.assertEqual(got[60]['cut'], 1)
         self.assertAlmostEqual(got[60]['g50'], off[60]['g50'], delta=1e-4, msg='a cut: at once')
+
+    def test_average_alone_is_no_cut(self):
+        # a shot whose sky (bin 60) leaves the frame over two seconds, then one frame where a fifth of the
+        # picture turns dark at once (a truck entering, Mad Max: Fury Road 10:45.7): the average walks away
+        # from the smoothed one and that frame crossed Scene Cut's line. No cut: the picture never moved
+        # as far as a cut's (PICTURE_CUT), and the curve sent moves no more than the governor's rate.
+        frames = []
+        for i in range(120):
+            sky = 450000 - 300000 * min(i, 100) / 100
+            h = {'b60': int(sky), 'b30': int(1000000 - sky), 'b100': 3000 if 20 <= i < 26 else 0}
+            if i >= 100:
+                h['b30'] -= 200000
+                h['b5'] = 200000
+            frames.append({'f': i, 't': i / 24, 'h': self.hist(**{k: v for k, v in h.items() if v})})
+        for la in (0, 21):
+            got = self.replay(la, frames, governor=3)
+            self.assertEqual([i for i in range(1, 120) if got[i]['cut']], [], f'lookahead {la}')
+            self.assertLessEqual(max(got[i]['gstep'] for i in range(1, 120)), math.log1p(0.03) + 0.002, f'lookahead {la}')
 
     def test_scene_cut_off(self):
         # Scene Cut Off (0/0): a small wobble of the average and a peak that keeps moving: no frame is a

@@ -817,7 +817,8 @@ static double hist_far(const uint32_t *a, const uint32_t *b)
  * not a cut on every frame (the curve would follow the fading peak and undo
  * the fade). A cut the average alone misses
  * (two shots alike in average, unlike in highlights) eased the curve from one
- * to the other over a second or more: the picture pumped. */
+ * to the other over a second or more: the picture pumped. Nor is the
+ * average alone a cut any more: it needs the picture to move as far. */
 #define PICTURE_CUT 0.2
 
 /* The engine's state across frames, and what one frame gave. */
@@ -1183,8 +1184,17 @@ static int engine_frame(struct engine *e, const struct opts *o,
 		double mix = o->scene_low > 0 && o->scene_high > 0 ?
 			smoothstep(o->scene_low * 1e-2, o->scene_high * 1e-2,
 				   r->active * fabs(r->avg_pq - e->s_avg)) : 0;
+		/* The average alone is no cut: a frame whose picture moved less
+		 * than a cut's (hist_far) moves the curve at most that share of
+		 * the way. A gradual change (a pan, the sky leaving the frame)
+		 * walks the frame's average away from the smoothed one until one
+		 * ordinary frame crosses Scene Cut's line: Mad Max: Fury Road
+		 * 10:45.7, a truck entering a road shot, 0.11 from the frame
+		 * before, made a cut and the sky jumped 2.2x. */
 		if (pic_cut)
 			mix = 1;
+		else if (far < PICTURE_CUT)
+			mix = fmin(mix, far / PICTURE_CUT);
 		e->s_peak += mix * (r->peak_pq - e->s_peak);
 		e->s_avg += mix * (r->avg_pq - e->s_avg);
 		e->s_raw += mix * (r->raw_peak_pq - e->s_raw);

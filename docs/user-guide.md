@@ -225,8 +225,8 @@ curve for each frame is made knowing what comes next: the picture makes room
 for a bright highlight before it is shown instead of reacting after it,
 holds while it is on screen, and a scene cut changes the curve on exactly its
 first frame. A highlight that bursts into a shot all at once (fire, a flare,
-an explosion) is the exception: the curve changes on its first frame, where
-the burst hides the change, rather than darkening the shot before it. A spark
+an explosion) is prepared for like any other, over the frames before it: a
+curve changed on its first frame made the whole picture jump. A spark
 or flash lasting a frame or two is left to clip rather than dimming the
 picture around it, and inside a shot the picture brightens back slowly after
 a highlight leaves (Smoothing sets how slowly; with Look-ahead it is eight

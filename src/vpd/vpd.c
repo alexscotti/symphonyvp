@@ -1170,8 +1170,17 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	/* A picture cut (unless Scene Cut Off is off): a cut however alike the
 	 * two shots' averages */
 	double far = e->have_hist ? hist_far(e->prev_hist, f->hist) : 1;
+	/* A captured frame measured over another part of the picture than the one
+	 * before (area_new: the bars found, lost or changed): what its histogram
+	 * differs by is the area's doing, not the picture's. No picture cut and no
+	 * cut by the average, on it or (the frame before a cut must have been
+	 * still) because of it on the next; the frames after are compared with
+	 * its histogram, the new area's. */
+	if (f->area_new)
+		far = 0;
 	int pic_cut = !gap && e->have_hist && o->scene_low > 0 && o->scene_high > 0 &&
 		far > PICTURE_CUT && e->prev_far < PICTURE_CUT / 2;
+	double prev_far = e->prev_far;
 	memcpy(e->prev_hist, f->hist, sizeof(e->prev_hist));
 	e->have_hist = 1;
 	e->prev_far = gap ? 1 : far;
@@ -1221,6 +1230,12 @@ static int engine_frame(struct engine *e, const struct opts *o,
 			mix = 1;
 		else if (far < PICTURE_CUT)
 			mix = fmin(mix, far / PICTURE_CUT);
+		else if (prev_far >= PICTURE_CUT)
+			/* ... nor inside a fade, where every frame moves a cut's
+			 * distance (PICTURE_CUT) after one that did: the average made
+			 * each a cut, and the curve followed the fading peak. Such a
+			 * frame is smoothed like any other inside a shot. */
+			mix = 0;
 		e->s_peak += mix * (r->peak_pq - e->s_peak);
 		e->s_avg += mix * (r->avg_pq - e->s_avg);
 		e->s_raw += mix * (r->raw_peak_pq - e->s_raw);
@@ -2037,6 +2052,15 @@ static void la_decide(struct la *la, const struct opts *o, unsigned int d)
 	la->scene++;
 }
 
+/* Frame d's picture cut is la_decide's to find, and not found yet. */
+static int la_undecided(const struct la *la, const struct opts *o, unsigned int d)
+{
+	const struct la_frame *x = &la->w[(la->head + d) % LA_MAX];
+
+	return d >= la->dec && has_zones(&x->f) && !x->st.gap && !x->st.meta_scenes &&
+	       o->scene_low > 0 && o->scene_high > 0;
+}
+
 /* A captured frame into the window; 0 if empty (not measurable: dropped). */
 static int la_push(struct la *la, const struct opts *o, const struct vp_tm_frame *f)
 {
@@ -2120,7 +2144,9 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 {
 	if (!la->count || (!flush && la->count <= n))
 		return 0;
-	if (!la->dec)		/* leaving before the frames after it came: decided on what there is */
+	/* leaving before the frames after it came: decided on what there is (with
+	 * flush, every frame: no more are coming) */
+	while (la->dec < (flush ? la->count : 1))
 		la_decide(la, o, la->dec++);
 	*out = la->w[la->head];
 	double slope = LA_RAMP_PQ / (o->smoothing * o->la_fall);
@@ -2132,8 +2158,22 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 	 * last of them, so a flare entering is eased in from its first frame. */
 	unsigned int k = o->la_open > 1 ? (unsigned int)o->la_open - 1 : 0;
 	unsigned int reach = n > k ? n - k : n;
+	/* ... and not past the frames whose cut is decided (la_decide): one still
+	 * to be decided may be another shot's first. Taken for this scene's, a
+	 * cut to a brighter shot was risen to for the one frame that had it in
+	 * reach and not yet decided, then not: a step down and back in the
+	 * picture, some frames before every such cut. */
+	unsigned int known = la->count;
 
-	for (unsigned int d = 0; d <= n && d < la->count; d++) {	/* ahead (and itself) */
+	for (unsigned int d = la->dec; d < la->count; d++)
+		if (la_undecided(la, o, d)) {
+			known = d;
+			break;
+		}
+	if (known < la->count && reach >= known)
+		reach = known - 1;	/* (the frame leaving is decided: known >= 1) */
+
+	for (unsigned int d = 0; d <= n && d < known; d++) {	/* ahead (and itself) */
 		const struct la_frame *x = &la->w[(la->head + d) % LA_MAX];
 		if (x->scene != out->scene)
 			break;
@@ -2288,7 +2328,8 @@ static int hpr_push(struct hpr *h, const struct vp_tm_frame *f)
 	int lost = !(f->hp.flags & VP_TM_HP_VALID) && h->prev_scene && !gap && h->lost < HPR_JITTER;
 	struct vp_tm_hp hp = lost ? h->prev_hp : f->hp;
 	uint32_t scene = hp.flags & VP_TM_HP_VALID ? hp_scene_of(&hp) : 0;
-	int cut = gap || (h->have_prev && hist_far(h->prev_hist, f->hist) > HPR_CUT);
+	/* (area_new: the measured area changed, not the picture: engine_frame) */
+	int cut = gap || (h->have_prev && !f->area_new && hist_far(h->prev_hist, f->hist) > HPR_CUT);
 	int chg = h->have_prev && !gap && scene != h->prev_scene;
 
 	if (h->count == HPR_MAX)
@@ -2439,6 +2480,8 @@ static void frame_json_fields(FILE *j, uint32_t frame, double t, const struct st
 				fprintf(j, "%s%u", i ? "," : "", f->zone[i]);
 			fprintf(j, "]");
 		}
+		if (f->area_new)
+			fprintf(j, ",\"an\":1");
 	}
 }
 
@@ -2474,11 +2517,27 @@ static char *json_val(char *line, const char *key)
  * picture. Above it, levels nothing was shown at take the new curve (a flare
  * entering is not held back), kept rising. Saturation the same. At a cut, a
  * gap or a source change the curve is taken as it is. The engine's own state
- * is untouched: held back, the curve catches up at the limit. */
+ * is untouched: held back, the curve catches up at the limit.
+ *
+ * What is governed is the picture as the eye sees it: a gain times `seen`,
+ * the output scale its curve was made for (white at 1/out_scale of the output
+ * curve's input) times the projector's light when the frame is shown
+ * (light=1). So a curve that follows the light is not held, nor one made for
+ * a new output scale (a Dolby Vision trim's room, a film's own curve's, a
+ * setting): its gains are the old ones over the scales' ratio for the same
+ * picture, and held to the limit they left the picture that ratio too bright
+ * or too dark, for a second at 2x.
+ *
+ * The gains sent stay within gain_min and VP_TM_GAIN_MAX, whatever the limit
+ * says: the first is a setting, the second the most there is. The levels are
+ * kept in order within the limit: a level is raised to the one below it only
+ * as far as its own limit lets it. That is always far enough when the curve
+ * before was in order; where it was not (its gains' rounding), the limit
+ * stands and the level stays as far out of order as it was shown. */
 #define GOVERNOR 3
 struct gov {
 	int have;
-	double g[VP_TM_POINTS];		/* the gains last sent */
+	double g[VP_TM_POINTS];		/* the gains last sent, times `seen` */
 	double sat;
 	double peak_nits;		/* the frame before's raw peak */
 };
@@ -2492,31 +2551,33 @@ static void gov_reset(struct gov *gv)
 /* Governs c in place; *raw_step / *step (if not NULL): the largest change
  * (ln) asked for / sent at a governed level. */
 static void govern(struct gov *gv, const struct opts *o, struct vp_tm_curve *c, int boundary,
-		   double raw_peak_nits, double light_share, double *raw_step, double *step)
+		   double raw_peak_nits, double seen, double *raw_step, double *step)
 {
 	double lim = o->governor > 0 ? log1p(o->governor / 100) : -1, rs = 0, ss = 0;
 	double g[VP_TM_POINTS];
 
-	/* as the eye sees it: the gains times the projector's light (light=1)
-	 * when the frame is shown, so a curve that follows the light is not held */
 	for (int i = 0; i < VP_TM_POINTS; i++)
-		g[i] = c->gain[i] * light_share;
+		g[i] = c->gain[i] * seen;
 	if (gv->have && !boundary) {
 		double prev_out = 0;
 
 		for (int i = 1; i < VP_TM_POINTS; i++) {
+			double most = INFINITY;		/* the limit, where one holds */
+
 			if (x_nits[i] <= gv->peak_nits && gv->g[i] > 0 && g[i] > 0) {
 				double d = log(g[i] / gv->g[i]);
 
 				rs = fmax(rs, fabs(d));
-				if (lim >= 0)
+				if (lim >= 0) {
 					g[i] = gv->g[i] * exp(fmin(lim, fmax(-lim, d)));
+					most = gv->g[i] * exp(lim);
+				}
 			}
 			/* the picture's levels kept in order (a level above the
 			 * governed ones never shown darker than one below) */
 			if (g[i] * x_nits[i] < prev_out)
-				g[i] = prev_out / x_nits[i];
-			g[i] = fmin(g[i], VP_TM_GAIN_MAX * light_share);
+				g[i] = fmin(prev_out / x_nits[i], most);
+			g[i] = fmin(fmax(g[i], o->gain_min * seen), VP_TM_GAIN_MAX * seen);
 			prev_out = g[i] * x_nits[i];
 			if (x_nits[i] <= gv->peak_nits && gv->g[i] > 0 && g[i] > 0)
 				ss = fmax(ss, fabs(log(g[i] / gv->g[i])));
@@ -2531,7 +2592,7 @@ static void govern(struct gov *gv, const struct opts *o, struct vp_tm_curve *c, 
 			ss = fmax(ss, fabs(log(c->sat / gv->sat)));
 		}
 		for (int i = 0; i < VP_TM_POINTS; i++)
-			c->gain[i] = (uint32_t)lround(g[i] / light_share);
+			c->gain[i] = (uint32_t)fmin(fmax(lround(g[i] / seen), o->gain_min), VP_TM_GAIN_MAX);
 	}
 	/* kept unrounded: a slow change is not lost to the gains' steps */
 	memcpy(gv->g, g, sizeof(g));
@@ -2573,7 +2634,7 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 		ob.boost_ev = dark_boost_ev(o, raw);
 		opts_trim(&ob, &x.st);
 		make_curve(&ob, fn, out_scale, pk, avg, x.f.frame, &c);
-		govern(&gov_replay, o, &c, x.st.la_break || x.st.cut, pq_to_nits(x.st.raw_peak_pq), 1, &rs, &ss);
+		govern(&gov_replay, o, &c, x.st.la_break || x.st.cut, pq_to_nits(x.st.raw_peak_pq), out_scale, &rs, &ss);
 		printf("{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
 		       "\"act\":%.3f,\"cut\":%d,\"boost\":%.3f,\"omax\":%.4f", x.f.frame, x.f.time_ns / 1e9,
 		       pq_to_nits(x.st.peak_pq), pq_to_nits(x.st.avg_pq), pk, pk, x.st.active, x.st.cut, ob.boost_ev,
@@ -2608,7 +2669,7 @@ static int replay(const char *path, const struct opts *o)
 	}
 	const struct pl_tone_map_function *fn = pl_find_tone_map_function(o->curve);
 	curve_room_set(o);
-	double out_scale = output_scale(o->display_peak, lift_of(o));
+	double out_scale = output_scale(o->display_peak, lift_of(o)), scale0 = out_scale;
 	struct engine e = { .s_peak = -1 };
 	static char line[1 << 16];
 	unsigned frames = 0;
@@ -2626,6 +2687,12 @@ static int replay(const char *path, const struct opts *o)
 		struct vp_tm_frame f = { .version = VP_TM_VERSION };
 		f.frame = (uint32_t)strtoul(fp, NULL, 10);
 		double t = tp ? strtod(tp, NULL) : 0;
+		/* for tests: the output scale times this from this line on, as when a
+		 * room in the shadows begins or ends in the live loop (no recording
+		 * has it) */
+		char *osx = json_val(line, "osx");
+		if (osx && strtod(osx, NULL) > 0)
+			out_scale = scale0 * strtod(osx, NULL);
 		f.time_ns = (uint64_t)(t * 1e9);
 		char *q = h + 1;
 		int i;
@@ -2681,6 +2748,8 @@ static int replay(const char *path, const struct opts *o)
 					q++;
 			}
 		}
+		if ((m = json_val(line, "an")))
+			f.area_new = strtoul(m, NULL, 10) != 0;
 		if ((m = json_val(line, "z")) && *m == '[') {
 			char *end;
 			q = m + 1;
@@ -2728,7 +2797,7 @@ static int replay(const char *path, const struct opts *o)
 		struct step r;
 		if (engine_frame(&e, o, fn, out_scale, &f, &c, &r)) {
 			double rs, ss;
-			govern(&gov_replay, o, &c, r.cut, pq_to_nits(r.raw_peak_pq), 1, &rs, &ss);
+			govern(&gov_replay, o, &c, r.cut, pq_to_nits(r.raw_peak_pq), out_scale, &rs, &ss);
 			frame_json_fields(stdout, f.frame, t, &r, &e, NULL);
 			printf(",\"g50\":%.4f,\"graw\":%.4f,\"gstep\":%.4f", gov_out(&c, out_scale, 50), rs, ss);
 			struct opts ob = *o;
@@ -3541,7 +3610,7 @@ static void la_drain(int fd, struct la *la, const struct hpr *held, const struct
 		opts_trim(&oc, &x.st);
 		make_curve(&oc, fn, out_scale, pk, avg, x.f.frame, &tc);
 		govern(&gov_live, o, &tc, x.st.la_break || x.st.cut, pq_to_nits(x.st.raw_peak_pq),
-		       oc.display_peak / o->display_peak, NULL, NULL);
+		       out_scale * oc.display_peak / o->display_peak, NULL, NULL);
 		tc.seq = x.f.seq;
 		tc.flags = VP_TM_CURVE_SEQ;
 		if (write(fd, &tc, sizeof(tc)) != sizeof(tc))
@@ -3906,7 +3975,7 @@ int main(int argc, char **argv)
 		}
 		if (!ahead)
 			govern(&gov_live, &o, &c, st.cut, pq_to_nits(st.raw_peak_pq),
-			       oc.display_peak / o.display_peak, NULL, NULL);
+			       out_scale * oc.display_peak / o.display_peak, NULL, NULL);
 		if (!ahead && write(fd, &c, sizeof(c)) != sizeof(c))	/* look-ahead wrote its own */
 			printf("vpd: write: %s\n", strerror(errno));
 		if (!ahead)

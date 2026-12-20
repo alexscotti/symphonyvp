@@ -249,6 +249,69 @@ class LookaheadTest(unittest.TestCase):
         got = self.replay(21, frames)
         self.assertEqual([i for i in sorted(got) if got[i]['cut']], [])
 
+    def test_fade_without_zones_is_not_a_cut_on_every_frame(self):
+        # the same fade to black and back with no zones (no look-ahead, or a module that sends none): the
+        # frame the fade begins on may be a cut (one frame against the one before cannot tell), the
+        # frames inside it are not (the average made every one of them a cut: the curve followed the fade)
+        frames = []
+        for i in range(80):
+            lv = 1 if i < 20 else max(0, 1 - (i - 20) / 8) if i < 40 else min(1, (i - 50) / 8) if i >= 50 else 0
+            b = int(round(40 * lv))
+            frames.append({'f': i, 't': i / 24, 'h': self.hist(**{f'b{b}': 1000000}) if b else self.hist(b0=1000000)})
+        for la in (0, 21):
+            got = self.replay(la, frames)
+            cuts = [i for i in sorted(got) if got[i]['cut']]
+            self.assertLessEqual(len(cuts), 2, f'lookahead {la}: {cuts}')
+            self.assertTrue(set(cuts) <= {21, 51}, f'lookahead {la}: {cuts}')
+
+    def test_no_rise_to_a_frame_not_yet_decided(self):
+        # a cut to a brighter shot, zones on every frame: the cut is decided three frames after it is
+        # captured, and until then its frames are not taken for the shot before's (the one frame that
+        # had the cut in reach and not yet decided rose toward it: a step down and back in the
+        # picture ten frames before the cut)
+        def zones(b, up):
+            return [int(b * 512 * (0.6 + 0.8 * ((k % 16) if up else 15 - (k % 16)) / 15)) for k in range(144)]
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, b74=3000), 'z': zones(30, True)} if i < 60 else
+                  {'f': i, 't': i / 24, 'h': self.hist(b60=1000000, b100=4000), 'z': zones(60, False)}
+                  for i in range(120)]
+        for g in (0, 3):
+            got = self.replay(12, frames, governor=g)
+            self.assertEqual([i for i in sorted(got) if got[i]['cut']], [60])
+            for k in ('sp', 'g50'):
+                v = [got[i][k] for i in range(30, 60)]
+                self.assertLess(max(v) - min(v), 1e-3 * v[0], f'governor {g}: {k} steady up to the cut')
+
+    def test_governor_follows_the_output_scale(self):
+        # a steady picture and the output scale doubled, then put back (a room in the shadows beginning
+        # and ending: "osx", for this test): the gains halve and double at once and the picture stays
+        # (held to the governor's rate, it was twice too bright, then too dark, for most of a second).
+        # Only the darkest levels move, where the gain is the most there is at either scale.
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, b74=3000), 'osx': 2 if 40 <= i < 80 else 1}
+                  for i in range(120)]
+        for la in (0, 12):
+            got = self.replay(la, frames, governor=3)
+            g50 = [got[i]['g50'] for i in range(20, 120)]
+            self.assertLess(max(g50) - min(g50), 0.01 * g50[0], f'lookahead {la}')
+
+    def test_area_measured_changes_is_not_a_cut(self):
+        # a steady shot; from frame 40 it is measured over another area (the bars lost: a quarter of the
+        # histogram's pixels now black). The module says so on that frame ("an": area_new) and sends it
+        # without zones: no cut, with the look-ahead or without. Not said, it is a picture cut (the
+        # histogram moved a quarter): as it was before the module said.
+        def frame(i, said):
+            x = {'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b70=3000) if i < 40 else
+                 self.hist(b0=250000, b40=750000, b70=3000)}
+            if i != 40:
+                x['z'] = [int(40 * 512 * (0.6 + 0.8 * (k % 16) / 15)) for k in range(144)]
+            elif said:
+                x['an'] = 1
+            return x
+        for la in (0, 12):
+            for said in (True, False):
+                got = self.replay(la, [frame(i, said) for i in range(80)])
+                self.assertEqual([i for i in sorted(got) if got[i]['cut']], [] if said else [40],
+                                 f'lookahead {la}, area_new {said}')
+
     def test_scene_cut_off(self):
         # Scene Cut Off (0/0): a small wobble of the average and a peak that keeps moving: no frame is a
         # cut (smoothstep(0, 0, x) made every one a cut), and the curve's peak moves far less than the

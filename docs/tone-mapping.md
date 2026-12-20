@@ -156,8 +156,10 @@ The average alone never makes a full cut. A frame whose picture changed less tha
 
 **Picture cuts.** A cut to a different picture is a cut whatever its brightness, so two shots alike in average but not in highlights do not ease from one to the other.
 
-- *Without Look-ahead,* a frame is a cut when its histogram is far from the frame before's (half the summed difference of their shares at least 0.2) and the frame before had moved less than half that (a fade moves every frame that far, and is not a cut on every frame).
+- *Without Look-ahead,* a frame is a cut when its histogram is far from the frame before's (half the summed difference of their shares at least 0.2) and the frame before had moved less than half that (a fade moves every frame that far, and is not a cut on every frame). Inside a fade the average makes no cut either: a frame that moved that far after one that did is smoothed like any frame inside a shot.
 - *With Look-ahead,* the box knows the frames after each frame too, and also measures the picture's layout: its brightness in 16 by 9 zones. A frame is a cut when the zones changed widely (not a subtitle or one figure moving) and the frames before it are further from the frames after it than either side's frames are from each other, and the picture does not come back within three frames (a flash). A cut through one passing frame (a dark frame, a blur) and a cut into fast motion are found the same way, from the steady frames on one side. Light changing inside a shot keeps the layout, and is not a cut. Measured on ten minutes of *Mad Max: Fury Road* against the disc's own frames: 156 cuts of 156 found and none false, where the histogram test alone found 146, with one false. Then, on five minutes of *Blade Runner 2049* it was not tuned on: 43 of 43, none false. Each frame is decided three frames after it is captured, well before it is shown. The first frames after a gap, and any frame the module did not measure in zones, take the histogram test.
+
+A frame measured over another part of the picture than the frame before it (the black bars found, lost or changed) is not a cut by its histogram or its average: what changed is the area measured, not the picture. With Look-ahead that frame comes without zones, and it and the three frames either side take the histogram test.
 
 **Metadata's scenes.** While a standard Dolby Vision picture sends its shot figures, or an HDR10+ picture its scene figures, those name the cuts, and by default (**Scene Detection in DV/HDR10+** Off) they are the only ones: no cut is detected in the picture, and within a shot or scene the peak and average are smoothed as with Scene Cut Off. On, cuts are also detected as below, inside the metadata's scenes too. Low latency Dolby Vision and HDR10 carry no scenes, and HDR10+ frames go without figures until their delay is learnt; their cuts are always detected.
 
@@ -196,9 +198,9 @@ The frames are held in the box's memory. A length the box cannot hold for the in
 
 When a frame leaves the queue to be shown, its curve's peak is the highest of three things, all limited to that frame's scene:
 
-1. **Its own peak.**
-2. **Prepare:** a ramp toward any brighter frame up to N frames ahead. A highlight d frames ahead counts in proportion 1 - d/(N+1), so the curve rises across the window and reaches the highlight's level on the highlight's first frame. The highlight never clips on arrival, and the picture before it dims gradually rather than in a step.
-3. **Carry over:** after a brighter frame, the peak falls at 0.17 PQ per Smoothing frames (at Smoothing 20, a fall from about 1,000 to 200 nits takes 20 frames). The fall lasts its full length, however long that is.
+1. **Its own peak,** as far as it lasts. A peak counts at the level it and its neighbours all reach over three frames in a row. A spark, a muzzle flash or a glint lasting one or two frames is not prepared for or carried over, and is shown clipped on its own frames: dimming the picture around it for over a second was worse.
+2. **Prepare:** a ramp toward any brighter frame ahead, a flare that bursts into the shot too. With N frames known ahead, the frames counted are those up to R = N - 2 ahead (the last two cannot yet be seen to last three frames), and R = N - 3 where cuts are found in the picture, because the newest three frames may still turn out to be another shot. A highlight d frames ahead counts in proportion 1 - d/(R+1), so the curve rises across the window and reaches the highlight's level on the highlight's first frame. A highlight of three frames or more does not clip on arrival, and the picture before it dims gradually rather than in a step.
+3. **Carry over:** after a brighter frame, the peak falls at 0.17 PQ per 8 x Smoothing frames (at Smoothing 20, a fall from about 1,000 to 200 nits takes 160 frames, nearly 7 seconds at 24 frames a second). The fall lasts its full length, however long that is, and stops at the next cut. It is eight times slower than Smoothing alone because the Look-ahead knows where the cuts are, so a shot can keep one look.
 
 The average is the mean over the N frames either side, also within the scene. A frame's curve is tagged with its frame and loaded in the vsync that shows it.
 
@@ -219,7 +221,17 @@ Example: inside one shot, a door opens onto a 1,000-nit window, raising the aver
 - At 1.0 this is not a boundary. The frames before the door opens dim gradually as the curve prepares for the window.
 - At 0.5 it is a boundary. The curve switches on the frame the door opens.
 
-Lower values turn changes inside a shot into boundaries: a light switching on, a pan onto a window, an explosion. There the curve steps rather than eases. Highlights still do not clip, because a frame's own peak always counts, but the rest of the picture visibly moves.
+Lower values turn changes inside a shot into boundaries: a light switching on, a pan onto a window, an explosion. There the curve steps rather than eases. Highlights of three frames or more still do not clip, because a frame's own peak counts as far as it lasts, but the rest of the picture visibly moves.
+
+### Governor
+
+Whatever the steps above ask for, the curve sent to the hardware changes by at most **Governor** percent from one frame to the next (default 3, 0 to 10, 0: no limit) on a frame that is not a scene boundary. At 3% the picture can double or halve in about a second at 24 frames a second.
+
+- It limits the picture as it is seen: each level's gain times the output's scale and, with Light Modulation, the projector's light when the frame is shown. A curve that only follows the light, or is remade for a new output scale, is not held.
+- It limits the levels the frame before showed, up to that frame's peak. Brighter levels, which nothing was shown at, take the new curve at once, so a flare entering is not held back; they are never shown darker than a level below them.
+- A gain goes up by at most that percentage and down by at most the same ratio; the saturation sent with a Dolby Vision trim is limited the same way.
+- At a boundary (a cut, a Look-ahead Scene Break, a gap in the frames) the curve is taken as it is.
+- The engine's own peak and average are not changed by it: held back, the curve catches up at the limit. It works with and without Look-ahead.
 
 ## The curve
 
@@ -319,6 +331,7 @@ Every setting that changes the tone mapping, in pipeline order. Profile settings
 | Smoothing | Profile | 20 frames | Smoothing, Look-ahead fall | all |
 | Scene Cut | Profile | Medium | Scene cuts | all |
 | Look-ahead Scene Break | Profile | 1.0 | Look-ahead | all |
+| Governor | Profile | 3% | Look-ahead (Governor) | all |
 | Display Peak | Profile | 200 nits | Curve | all |
 | Display Black | Profile | 0.005 nits | Curve | all |
 | Curve | Profile | Spline | Curve | all |

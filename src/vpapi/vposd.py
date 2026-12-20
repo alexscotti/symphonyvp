@@ -528,7 +528,10 @@ class Menu:
             self.close(self.ext_removed.get(f'{self.page[1]}/{self.page[2]}', 'api'))
             return
         w = self.door_wait
-        if w and w['from'] == self.page and self.owner_page(('owner', w['owner'], w['target'])) is not None:
+        # (past its wait the row says Unavailable and the user has moved on: a page
+        # that comes then opens at the next OK on its door, not by itself)
+        if w and w['from'] == self.page and w['until'] > time.time() \
+                and self.owner_page(('owner', w['owner'], w['target'])) is not None:
             self.door_wait = None
             self.enter(('owner', w['owner'], w['target']))
         if self.settings is not None or self.is_owner():

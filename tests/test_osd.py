@@ -509,6 +509,39 @@ class MenuPagesTest(unittest.TestCase):
         self.assertIsNone(self.m.armed, 'moving away disarms it')
 
 
+@unittest.skipIf(vposd is None, 'Pillow not installed')
+class DoorWaitTest(unittest.TestCase):
+    """A door to a page its owner has not published: the menu waits for it,
+    for the page's pending_s and no longer."""
+
+    def menu(self, pages):
+        m = vposd.Menu(FakeApi([]))
+        m.ext = {'sym': pages}
+        m.open_owner('sym', 'root')
+        m.door_wait = {'owner': 'sym', 'target': 'more', 'from': m.page, 'row': 'more', 'until': time.time() + 5}
+        return m
+
+    ROOT = {'title': 'Root', 'rows': [{'id': 'more', 'type': 'door', 'label': 'More', 'page': 'more', 'enabled': True}]}
+    MORE = {'title': 'More', 'rows': [{'id': 'x', 'type': 'action', 'label': 'X', 'enabled': True}]}
+
+    def test_the_page_comes_in_time(self):
+        m = self.menu({'root': self.ROOT})
+        m.ext['sym']['more'] = self.MORE
+        m.check_pages()
+        self.assertEqual(m.page, ('owner', 'sym', 'more'))
+        self.assertIsNone(m.door_wait)
+
+    def test_the_page_comes_after_unavailable(self):
+        m = self.menu({'root': self.ROOT})
+        m.door_wait['until'] = time.time() - 1
+        self.assertEqual(m.rows()[0][1], 'Unavailable')
+        m.ext['sym']['more'] = self.MORE
+        m.check_pages()
+        self.assertEqual(m.page, ('owner', 'sym', 'root'), 'the menu is not pulled into a page it gave up on')
+        m.change(True)                                 # OK on the door: it is there now
+        self.assertEqual(m.page, ('owner', 'sym', 'more'))
+
+
 class CrashApi(FakeApi):
     """FakeApi with a restart the box made by itself."""
     def __init__(self):

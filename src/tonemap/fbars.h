@@ -22,6 +22,7 @@
 
 #include <linux/kthread.h>
 #include <linux/mm.h>
+#include <linux/mutex.h>
 #include <linux/amlogic/media/codec_mm/codec_mm.h>
 #include "capture_math.h"
 #include "fbars_math.h"
@@ -43,6 +44,7 @@ static struct fb_job {
 static bool fb_pending;
 static DEFINE_SPINLOCK(fb_lock);
 static DECLARE_WAIT_QUEUE_HEAD(fb_wait);
+static DEFINE_MUTEX(fb_job_lock);	/* held while a frame is read (fbars_flush) */
 static struct task_struct *fb_worker;
 static unsigned int fb_count;
 static unsigned long fb_done, fb_black, fb_skip;
@@ -68,18 +70,17 @@ static unsigned int fb_luma_dw(void *c, u32 x, u32 y)
 	return f->base[(size_t)y * f->stride + (x & ~1u) * 2 + (x & 1 ? f->y1 : f->y0)];
 }
 
-/* A whole 10-bit 4:2:2 frame (1080p and smaller, not compressed): a pixel
- * pair in 5 bytes, Cr Y1 Cb Y0 from the top bit, in 8-byte words stored last
- * byte first (as vdwdump/grab read it on the Cube); luma's top 8 bits. */
+/* A whole 10-bit 4:2:2 frame (1080p and smaller, not compressed;
+ * capture_math.h's p10_px): luma's top 8 bits. Until 2026-12-20 this read
+ * the pair's 40 bits the other way round and took Cb and Cr for luma (512
+ * in a black bar: not black). */
 static unsigned int fb_luma_p10(void *c, u32 x, u32 y)
 {
 	const struct fb_ctx *f = c;
-	const u8 *row = f->base + (size_t)y * f->stride;
-	u32 p = (x >> 1) * 5;
+	u32 l, cb, cr;
 
-	if (x & 1)		/* Y1: bits 29-20 */
-		return ((row[tun_at(p + 1)] << 8 | row[tun_at(p + 2)]) >> 6) & 255;
-	return ((row[tun_at(p + 3)] & 3) << 6) | (row[tun_at(p + 4)] >> 2);	/* Y0: bits 9-0 */
+	p10_px(f->base + (size_t)y * f->stride, x, &l, &cb, &cr);
+	return l >> 2;
 }
 
 /* A whole 10-bit 4:2:2 frame, read only for aspect ratio switching (the
@@ -89,7 +90,7 @@ static bool fb_p10(const struct vframe_s *vf)
 	const struct canvas_config_s *c = &vf->canvas0_config[0];
 
 	return READ_ONCE(aspect_hold) && !(vf->type & VIDTYPE_COMPRESS) && (vf->type & VIDTYPE_VIU_422) &&
-	       !(vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) && c->width == vf->width * 5 / 2 && !(vf->width & 1);
+	       !(vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) && p10_frame_ok(vf->bitdepth, vf->width, c->width);
 }
 
 /* Interrupt context: a tunnel or compressed frame, if it is to be read (every
@@ -208,6 +209,7 @@ static int fb_thread(void *arg)
 		bool have = false;
 
 		wait_event_interruptible(fb_wait, fb_pending || kthread_should_stop());
+		mutex_lock(&fb_job_lock);	/* before the frame is taken: fbars_flush */
 		spin_lock_irqsave(&fb_lock, flags);
 		if (fb_pending) {
 			j = fb_job;
@@ -219,8 +221,23 @@ static int fb_thread(void *arg)
 		spin_lock_irqsave(&fb_lock, flags);
 		fb_pending = false;
 		spin_unlock_irqrestore(&fb_lock, flags);
+		mutex_unlock(&fb_job_lock);
 	}
 	return 0;
+}
+
+/* Process context (may sleep): vdin is about to free its frames. The frame
+ * waiting is not read and the one being read is waited for; see capture.c's
+ * capture_flush. */
+static void fbars_flush(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&fb_lock, flags);
+	fb_pending = false;
+	spin_unlock_irqrestore(&fb_lock, flags);
+	mutex_lock(&fb_job_lock);
+	mutex_unlock(&fb_job_lock);
 }
 
 static int fbars_init(void)

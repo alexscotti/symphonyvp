@@ -79,6 +79,20 @@ class TonemapLogicTest(unittest.TestCase):
             with self.subTest(n):
                 self.check(n)
 
+    def test_whole_10_bit_frame(self):
+        for n in ('p10_patch', 'p10_pair', 'p10_line_end', 'p10_frame_round_trip', 'p10_letterbox_bars',
+                  'p10_ok_1080', 'p10_ok_720_padded', 'p10_not_8_bit', 'p10_not_packed', 'p10_line_too_short',
+                  'p10_odd_shapes'):
+            with self.subTest(n):
+                self.check(n)
+
+    def test_lut_write_timing(self):
+        for n in ('vsp_unknown_not_steady', 'vsp_24', 'vsp_odd_interval_not_steady',
+                  'vsp_odd_interval_not_averaged', 'vsp_steady_again', 'vsp_rate_change',
+                  'vsp_odd_interval_60', 'vsp_pause_not_steady', 'vsp_after_pause', 'vsp_first_odd_waits', 'vsp_first_odd_corrected'):
+            with self.subTest(n):
+                self.check(n)
+
     def test_tvled_metadata(self):
         for n in ('dvm_crc_check_value', 'dvm_lines', 'dvm_intact_packets', 'dvm_intact_payload',
                   'dvm_damaged_copy', 'dvm_no_first', 'dvm_too_few', 'dvm_short', 'dvm_bad_shape',
@@ -100,7 +114,9 @@ class TonemapLogicTest(unittest.TestCase):
                   'mode4_capture_whole', 'manual_then_bars',
                   'given_at_once', 'given_stays', 'given_wrong_corrected', 'given_changes',
                   'given_uneven_left_to_search', 'given_absurd_left_to_search',
-                  'given_refused_then_found', 'given_with_crop_left_to_search'):
+                  'given_refused_then_found', 'given_with_crop_left_to_search',
+                  'given_scaled_to_output', 'given_scaled_stays', 'given_scaled_columns',
+                  'given_no_size_left_to_search'):
             with self.subTest(n):
                 self.check(n)
 

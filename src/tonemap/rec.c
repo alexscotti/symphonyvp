@@ -37,6 +37,7 @@
 #include <linux/module.h>
 #include <linux/sched/clock.h>
 #include <linux/moduleparam.h>
+#include <linux/mutex.h>
 #include <linux/proc_fs.h>
 #include <linux/sched.h>
 #include <linux/seq_file.h>
@@ -82,6 +83,7 @@ module_param_string(rec_state, rec_state, sizeof(rec_state), 0444);
 #define PEND 16
 #define RING 16384
 #define READ_MAX 2000
+#define REC_LINE 256	/* a record's line is at most 202 bytes (8 rectangles) */
 
 enum { K_PLAIN, K_TUN, K_DW };
 static const char kind_ch[] = "ptd";
@@ -103,6 +105,7 @@ static struct pend pend[PEND];
 static unsigned int p_head, p_count;
 static DEFINE_SPINLOCK(p_lock);
 static DECLARE_WAIT_QUEUE_HEAD(p_wait);
+static DEFINE_MUTEX(job_lock);		/* held while a frame is read (rec_flush) */
 static struct task_struct *worker;
 
 static struct rec *ring;
@@ -141,7 +144,9 @@ void rec_frame(struct vframe_s *vf, u32 seq)
 		}
 	} else if (c->width == vf->width * 3) {
 		kind = K_TUN;
-	} else if (c->width * 2 == vf->width * 5) {
+	} else if ((vf->type & VIDTYPE_VIU_422) && p10_frame_ok(vf->bitdepth, vf->width, c->width)) {
+		/* by the frame's own description: vdin rounds a line up, so a
+		 * 720 wide frame's is not 5 bytes a pair exactly */
 		kind = K_PLAIN;
 	} else {
 		n_skip++;
@@ -190,15 +195,10 @@ static int parse_rects(u32 r[RECTS][4])
 static void px(const struct pend *p, const u8 *row, u32 x, u32 *y, u32 *cb, u32 *cr)
 {
 	if (p->kind == K_PLAIN) {
-		u32 o = (x / 2) * 5;
-		u64 v = 0;
-		int i;
-
-		for (i = 0; i < 5; i++)
-			v = v << 8 | row[tun_at(o + i)];
-		*y = (u32)((x & 1 ? v >> 10 : v >> 30) & 1023) * 4;
-		*cb = (u32)((v >> 20) & 1023) * 4;
-		*cr = (u32)(v & 1023) * 4;
+		p10_px(row, x, y, cb, cr);
+		*y *= 4;
+		*cb *= 4;
+		*cr *= 4;
 	} else if (p->kind == K_TUN) {
 		u32 a = x & ~1u, k;
 		u32 c[2], yy[2];
@@ -295,6 +295,7 @@ static int rec_thread(void *arg)
 		bool have = false;
 
 		wait_event_interruptible(p_wait, p_count || kthread_should_stop());
+		mutex_lock(&job_lock);		/* before the frame is taken: rec_flush */
 		spin_lock_irqsave(&p_lock, flags);
 		if (p_count) {
 			p = pend[p_head];
@@ -305,8 +306,24 @@ static int rec_thread(void *arg)
 		spin_unlock_irqrestore(&p_lock, flags);
 		if (have)
 			measure(&p);
+		mutex_unlock(&job_lock);
 	}
 	return 0;
+}
+
+/* hold.c, process context (may sleep): vdin is about to free its frames. The
+ * frames waiting are not read (counted lost) and the one being read is
+ * waited for: after this no frame's memory is touched. */
+void rec_flush(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&p_lock, flags);
+	n_lost += p_count;
+	p_head = p_count = 0;
+	spin_unlock_irqrestore(&p_lock, flags);
+	mutex_lock(&job_lock);
+	mutex_unlock(&job_lock);
 }
 
 static int rec_show(struct seq_file *m, void *v)
@@ -314,7 +331,11 @@ static int rec_show(struct seq_file *m, void *v)
 	unsigned long flags;
 	int k = 0, i;
 
-	while (k < READ_MAX) {
+	/* A record is taken only while its line is sure to fit: when a line
+	 * does not, seq_file throws the buffer away and calls this again, and
+	 * the records already taken were lost (6 or more rectangles, a
+	 * line of more than the 128 bytes the buffer allowed each). */
+	while (k < READ_MAX && m->size - m->count >= REC_LINE) {
 		struct rec r;
 
 		spin_lock_irqsave(&r_lock, flags);
@@ -336,7 +357,7 @@ static int rec_show(struct seq_file *m, void *v)
 
 static int rec_open(struct inode *inode, struct file *file)
 {
-	return single_open_size(file, rec_show, NULL, READ_MAX * 128);
+	return single_open_size(file, rec_show, NULL, READ_MAX * REC_LINE);
 }
 
 static ssize_t rec_write(struct file *file, const char __user *buf, size_t len, loff_t *off)
@@ -386,6 +407,8 @@ void rec_exit(void)
 	if (worker)
 		kthread_stop(worker);
 	worker = NULL;
+	if (!ring)		/* rec_init failed: no entry to remove */
+		return;
 	remove_proc_entry("tonemap_rec", NULL);
 	vfree(ring);
 	ring = NULL;

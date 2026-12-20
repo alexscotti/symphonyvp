@@ -57,6 +57,7 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
+#include <linux/mutex.h>
 #include <linux/sched.h>
 #include <linux/spinlock.h>
 #include <linux/timekeeping.h>
@@ -151,6 +152,7 @@ static struct pend {
 static unsigned int p_head, p_count;
 static DEFINE_SPINLOCK(p_lock);
 static DECLARE_WAIT_QUEUE_HEAD(p_wait);
+static DEFINE_MUTEX(job_lock);		/* held while a frame is read (capture_flush) */
 static struct task_struct *worker;
 static unsigned long n_done, n_skip;
 static u64 ns_total;
@@ -418,6 +420,7 @@ static int capture_thread(void *arg)
 		bool have = false;
 
 		wait_event_interruptible(p_wait, p_count || kthread_should_stop());
+		mutex_lock(&job_lock);		/* before the frame is taken: capture_flush */
 		spin_lock_irqsave(&p_lock, flags);
 		if (p_count) {
 			p = pending[p_head];
@@ -428,8 +431,25 @@ static int capture_thread(void *arg)
 		spin_unlock_irqrestore(&p_lock, flags);
 		if (have)
 			measure(&p);
+		mutex_unlock(&job_lock);
 	}
 	return 0;
+}
+
+/* hold.c, process context (may sleep): vdin is about to free its frames. A
+ * frame is read by its address, and reading starts with a cache flush of
+ * its memory, which must still be vdin's: the frames waiting are not read
+ * (counted skipped) and the one being read is waited for. */
+void capture_flush(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&p_lock, flags);
+	n_skip += p_count;
+	p_head = p_count = 0;
+	spin_unlock_irqrestore(&p_lock, flags);
+	mutex_lock(&job_lock);
+	mutex_unlock(&job_lock);
 }
 
 int capture_init(void)

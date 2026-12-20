@@ -48,6 +48,7 @@
 
 #include "tonemap_uapi.h"
 #include "hold.h"
+#include "lut3d_math.h"
 
 int aml_read_vcbus(unsigned int reg);
 void aml_write_vcbus(unsigned int reg, unsigned int val);
@@ -275,7 +276,8 @@ module_param(lut3d_lead_us, uint, 0644);
 MODULE_PARM_DESC(lut3d_lead_us, "Vsync-path table write: microseconds before the frame's end it begins (0: at the hook)");
 #define ENCP_VIDEO_MAX_LNCNT	0x1bae
 static struct hrtimer vs_timer;
-static u64 hook_ns, frame_ns;
+static u64 hook_ns;
+static struct vs_period period;	/* the output's frame period (lut3d_math.h) */
 static u32 vs_at;		/* the line the timer's write begins on */
 
 static void vs_write(const u16 *t)
@@ -309,15 +311,20 @@ void lut3d_shown(u32 seq)
 {
 	u64 now = ktime_get_ns();
 	const u16 *vt = READ_ONCE(vs_table);
+	u32 lead_us = READ_ONCE(lut3d_lead_us);
 
-	if (hook_ns && now - hook_ns > 5000000 && now - hook_ns < 70000000)
-		frame_ns = frame_ns ? (frame_ns * 7 + (now - hook_ns)) / 8 : now - hook_ns;
+	if (hook_ns)
+		vsp_step(&period, now - hook_ns);
 	hook_ns = now;
+	/* a timed write waits for a vsync at which the period is known and the
+	 * output still runs at it (after a rate change: two frames). The
+	 * loader gives up after 250 ms and loads the kernel's way. */
 	if (vt && atomic_read(&vs_pending) &&
+	    (!lead_us || vsp_steady(&period)) &&
 	    atomic_cmpxchg(&vs_pending, 1, 2) == 1) {
-		u32 lead_us = READ_ONCE(lut3d_lead_us);
 		u32 total = (aml_read_vcbus(ENCP_VIDEO_MAX_LNCNT) & 0x1fff) + 1;
 		u32 cur = enc_line();
+		u64 frame_ns = period.ns;
 
 		if (lead_us && frame_ns && cur < total / 2) {
 			u64 line_ns = div_u64(frame_ns, total);

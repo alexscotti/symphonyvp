@@ -214,6 +214,17 @@ void hold_reset(void)
 	hp_reset();
 }
 
+/* hold.c, as vdin registers or unregisters (process context, may sleep): the
+ * threads that read frames from memory drop the ones waiting and finish the
+ * one in hand. Each takes only its own lock; none is held here. */
+void hold_frames_gone(void)
+{
+	capture_flush();
+	dvmeta_flush();
+	fbars_flush();
+	rec_flush();
+}
+
 struct aml_tmo_reg_sw *tmo_fw_param_get(void);
 void vp_hdr_hist_window_set(int on, u32 hs, u32 he, u32 vs, u32 ve);	/* patch 0003 */
 bool vp_hdr_hist_window_get(u32 *win);
@@ -659,11 +670,11 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 			top = i;
 	}
 	{
-		u32 named[4];
+		u32 named[4], nw, nh;
 
 		/* a standard Dolby Vision picture names its own bars (window.h) */
-		if (dvmeta_bars_of(shown, named))
-			bars_given(named[0], named[1], named[2], named[3]);
+		if (dvmeta_bars_of(shown, named, &nw, &nh))
+			bars_given(named[0], named[1], named[2], named[3], nw, nh);
 		else if (!dvmeta_active())
 			bars_not_given();
 	}
@@ -894,13 +905,15 @@ static void __exit tonemap_exit(void)
 	dvmeta_exit();
 	capture_exit();
 	WRITE_ONCE(tmo->pre_hdr10_tmo_alg, NULL);
+	/* Let a vsync already inside the hook finish before the code goes
+	 * away, and before what it sets is put back: it asks for a window and
+	 * writes the index, the matrix and the chroma gain table again. */
+	msleep(200);
 	vp_hdr_hist_window_set(0, 0, 0, 0, 0);	/* the whole frame again */
 	index_apply(false);			/* and the kernel's index */
 	sat_restore();				/* and its matrix */
 	if (cg_ours)				/* and its chroma gain table off */
 		aml_write_vcbus(VD1_HDR2_CTRL, aml_read_vcbus(VD1_HDR2_CTRL) & ~(1u | 1u << 12));
-	/* Let a vsync already inside the hook finish before the code goes away. */
-	msleep(200);
 	misc_deregister(&tm_dev);
 	pr_info("tonemap: unhooked\n");
 }

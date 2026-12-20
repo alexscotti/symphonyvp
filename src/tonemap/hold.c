@@ -295,11 +295,18 @@ static int hold_recv_event(int type, void *data, void *arg)
 	switch (type) {
 	case VFRAME_EVENT_PROVIDER_REG:
 		drop_all();
+		hold_frames_gone();
 		vf_reg_provider(&prov);
 		prov_up = true;
 		break;
 	case VFRAME_EVENT_PROVIDER_UNREG:
+		/* vdin frees its buffers when this returns (vdin_stop_dec: the
+		 * provider is out of vfm's table already, so no frame comes
+		 * after the queue is emptied). The threads that read frames by
+		 * address must be done with them first: called from
+		 * vf_unreg_provider, in the stopping process, no lock held. */
 		drop_all();
+		hold_frames_gone();
 		if (prov_up)
 			vf_unreg_provider(&prov);
 		prov_up = false;

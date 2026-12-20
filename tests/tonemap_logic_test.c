@@ -10,6 +10,8 @@
 #include "dvmeta_math.h"
 #include "hp_math.h"
 #include "sat_math.h"
+#include "fbars_math.h"
+#include "lut3d_math.h"
 
 static int fails;
 #define CHECK(name, cond, ...) do { if (cond) printf("ok %s\n", name); \
@@ -33,6 +35,36 @@ static void hp_test_sum(u8 *b)
 	for (i = 5; i < HP_RAW; i++)
 		sum += b[i];
 	b[4] = (u8)-sum;
+}
+
+/* A 10-bit 4:2:2 frame as vdin stores it, the way it was read out of the
+ * Cube's memory on 2026-12-18 (each 8 bytes reversed, then 5 bytes a pixel
+ * pair as one big-endian number: field 3, bits 39-30, read Y; field 2 Cb;
+ * field 1 the second pixel's Y; field 0 Cr). */
+#define P10_W 1920
+#define P10_H 1080
+static u8 *p10_buf;
+static u32 p10_stride;
+
+static void p10_store(u32 x, u32 y, u32 y0, u32 cb, u32 y1, u32 cr)
+{
+	u64 v = (u64)y0 << 30 | (u64)cb << 20 | (u64)y1 << 10 | cr;
+	u8 *row = p10_buf + (size_t)y * p10_stride;
+	int i;
+
+	for (i = 0; i < 5; i++) {
+		u32 p = (x / 2) * 5 + i;
+
+		row[(p & ~7u) + 7 - (p & 7)] = (u8)(v >> (8 * (4 - i)));
+	}
+}
+
+static unsigned int p10_luma(void *c, u32 x, u32 y)
+{
+	u32 l, cb, cr;
+
+	p10_px(p10_buf + (size_t)y * p10_stride, x, &l, &cb, &cr);
+	return l >> 2;
 }
 
 int main(void)
@@ -363,6 +395,95 @@ int main(void)
 			memcpy(b, dune, HP_RAW); hp_test_sum(b);
 			CHECK("hp_parse_sum_mended", hp_parse(b, &h) && h.avg == 31 * 16, "the same packet with its sum right refused");
 		}
+	}
+	/* a whole 10-bit 4:2:2 frame: each pixel's own luma, its pair's chroma */
+	{
+		u32 x, y, l, cb, cr, v[4] = { 0 }, bad = 0;
+
+		p10_stride = 4800;
+		p10_buf = calloc(p10_stride, P10_H);
+		/* the patch of kernel patch 0019's measurement, and a pair of two lumas */
+		p10_store(960, 540, 385, 737, 385, 600);
+		p10_px(p10_buf + (size_t)540 * p10_stride, 960, &l, &cb, &cr);
+		CHECK("p10_patch", l == 385 && cb == 737 && cr == 600, "%u %u %u", l, cb, cr);
+		p10_store(2, 0, 100, 300, 900, 700);
+		p10_px(p10_buf, 2, &l, &cb, &cr);
+		x = l;
+		p10_px(p10_buf, 3, &l, &cb, &cr);
+		CHECK("p10_pair", x == 100 && l == 900 && cb == 300 && cr == 700, "%u %u %u %u", x, l, cb, cr);
+		p10_store(1918, 0, 64, 512, 940, 512);		/* the line's last pair: inside it */
+		p10_px(p10_buf, 1919, &l, &cb, &cr);
+		for (x = 0, bad = 0; x < 8; x++)
+			bad += p10_buf[p10_stride + x] != 0;
+		CHECK("p10_line_end", l == 940 && !bad, "%u, %u bytes of the next line written", l, bad);
+		bad = 0;
+		/* a letterboxed picture: black bars are luma 64 with chroma 512, which is
+		 * not black read as luma (the reader that took chroma for luma saw no bars) */
+		for (y = 0; y < P10_H; y++)
+			for (x = 0; x < P10_W; x += 2) {
+				bool pic = y >= 140 && y < 940;
+
+				p10_store(x, y, pic ? 200 + (x * 7 + y * 3) % 600 : 64, pic ? 400 + x % 200 : 512,
+					  pic ? 200 + (x * 5 + y) % 600 : 64, pic ? 600 - y % 200 : 512);
+			}
+		for (y = 0; y < P10_H && !bad; y += 7)
+			for (x = 0; x < P10_W; x += 2) {
+				bool pic = y >= 140 && y < 940;
+
+				p10_px(p10_buf + (size_t)y * p10_stride, x + 1, &l, &cb, &cr);
+				if (l != (pic ? 200 + (x * 5 + y) % 600 : 64) || cb != (pic ? 400 + x % 200 : 512) ||
+				    cr != (pic ? 600 - y % 200 : 512))
+					bad++;
+			}
+		CHECK("p10_frame_round_trip", !bad, "a pixel read back another value");
+		CHECK("p10_letterbox_bars", fb_bars(p10_luma, NULL, P10_W, P10_H, 4, 8, 28, v) &&
+		      v[0] == 140 && v[1] == 140 && v[2] == 0 && v[3] == 0, "%u %u %u %u", v[0], v[1], v[2], v[3]);
+		free(p10_buf);
+		/* which frames are such: by the frame's depth and full-pack bit (vdin's
+		 * 0x2a02), the line 5 bytes a pair or more (vdin rounds it up to 64) */
+		CHECK("p10_ok_1080", p10_frame_ok(0x2a02, 1920, 4800), "");
+		CHECK("p10_ok_720_padded", p10_frame_ok(0x2a02, 720, 1856), "");
+		CHECK("p10_not_8_bit", !p10_frame_ok(0x0000, 1920, 3840) && !p10_frame_ok(0x0002, 1920, 4800), "");
+		CHECK("p10_not_packed", !p10_frame_ok(0x2a00, 1920, 5760), "");
+		CHECK("p10_line_too_short", !p10_frame_ok(0x2a02, 1920, 4792), "");
+		CHECK("p10_odd_shapes", !p10_frame_ok(0x2a02, 0, 4800) && !p10_frame_ok(0x2a02, 1919, 4800) &&
+		      !p10_frame_ok(0x2a02, 1920, 4804), "");
+	}
+	/* the output's frame period, for timing a 3D LUT write */
+	{
+		struct vs_period p = { 0 };
+		int i, steady_at = -1;
+
+		CHECK("vsp_unknown_not_steady", !vsp_steady(&p), "");
+		for (i = 0; i < 48; i++)
+			vsp_step(&p, 41708333 + (i % 3 - 1) * 20000);
+		CHECK("vsp_24", vsp_steady(&p) && p.ns > 41600000 && p.ns < 41800000, "%llu", (unsigned long long)p.ns);
+		vsp_step(&p, 83416666);			/* one vsync without the hook */
+		CHECK("vsp_odd_interval_not_steady", !vsp_steady(&p), "");
+		CHECK("vsp_odd_interval_not_averaged", p.ns > 41600000 && p.ns < 41800000, "%llu", (unsigned long long)p.ns);
+		vsp_step(&p, 41708333);
+		CHECK("vsp_steady_again", vsp_steady(&p), "");
+		for (i = 0; i < 4; i++) {		/* the output goes to 60 Hz */
+			vsp_step(&p, 16683333);
+			if (vsp_steady(&p) && steady_at < 0)
+				steady_at = i;
+			if (vsp_steady(&p) && (p.ns < 16500000 || p.ns > 16900000))
+				steady_at = 99;		/* steady on a period that is not the output's */
+		}
+		CHECK("vsp_rate_change", steady_at == 1, "steady at interval %d, period %llu", steady_at, (unsigned long long)p.ns);
+		vsp_step(&p, 33366666);			/* a vsync without the hook, at 60 Hz */
+		CHECK("vsp_odd_interval_60", !vsp_steady(&p) && p.ns > 16500000 && p.ns < 16900000, "%llu", (unsigned long long)p.ns);
+		vsp_step(&p, 16683333);
+		vsp_step(&p, 500000000);		/* a pause: no frame */
+		CHECK("vsp_pause_not_steady", !vsp_steady(&p) && p.ns > 16500000 && p.ns < 16900000, "");
+		vsp_step(&p, 16683333);
+		CHECK("vsp_after_pause", vsp_steady(&p), "");
+		p.ns = p.last = 0;
+		vsp_step(&p, 33366666);			/* the first interval an odd one */
+		vsp_step(&p, 16683333);
+		CHECK("vsp_first_odd_waits", !vsp_steady(&p), "");
+		vsp_step(&p, 16683333);
+		CHECK("vsp_first_odd_corrected", vsp_steady(&p) && p.ns == 16683333, "%llu", (unsigned long long)p.ns);
 	}
 	return fails != 0;
 }

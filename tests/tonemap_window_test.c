@@ -153,7 +153,7 @@ int main(void)
 	reset(3840, 2160);
 	bar_t = bar_b = 280;
 	settle(3);			/* the frame learned, the search hardly begun */
-	bars_given(0, 0, 280, 280);
+	bars_given(0, 0, 280, 280, 3840, 2160);
 	{
 		int n = until_published(6);
 		tm_bars(&t, &l, &b, &r, &fw, &fh);
@@ -161,7 +161,7 @@ int main(void)
 		      "published after %d, bars %u %u %u %u, searching %d", n, t, b, l, r, lb.searching);
 		int pub = 0;
 		for (int i = 0; i < 480; i++) {		/* 20 s: the checks agree, nothing is searched again */
-			bars_given(0, 0, 280, 280);
+			bars_given(0, 0, 280, 280, 3840, 2160);
 			pub += step();
 		}
 		tm_bars(&t, &l, &b, &r, &fw, &fh);
@@ -173,14 +173,14 @@ int main(void)
 	bar_t = bar_b = 140;
 	settle(3);
 	for (int i = 0; i < 3000; i++) {
-		bars_given(0, 0, 280, 280);
+		bars_given(0, 0, 280, 280, 3840, 2160);
 		step();
 	}
 	tm_bars(&t, &l, &b, &r, &fw, &fh);
 	CHECK("given_wrong_corrected", t >= 130 && t <= 140 && lb.searching == P_NONE, "top %u searching %d", t, lb.searching);
 	/* the picture names new bars (another shot's): taken at once again */
 	bar_t = bar_b = 0;
-	bars_given(0, 0, 0, 0);
+	bars_given(0, 0, 0, 0, 3840, 2160);
 	step(); step(); step();
 	tm_bars(&t, &l, &b, &r, &fw, &fh);
 	CHECK("given_changes", t == 0 && b == 0, "bars %u %u", t, b);
@@ -188,9 +188,9 @@ int main(void)
 	reset(3840, 2160);
 	bar_t = bar_b = 280;
 	settle(3);
-	bars_given(0, 0, 100, 280);
+	bars_given(0, 0, 100, 280, 3840, 2160);
 	CHECK("given_uneven_left_to_search", lb.top == 0 && lb.searching != P_NONE, "top %u searching %d", lb.top, lb.searching);
-	bars_given(0, 0, 900, 900);
+	bars_given(0, 0, 900, 900, 3840, 2160);
 	CHECK("given_absurd_left_to_search", lb.top == 0, "top %u", lb.top);
 	settle(1500);
 	tm_bars(&t, &l, &b, &r, &fw, &fh);
@@ -199,7 +199,38 @@ int main(void)
 	strcpy(crop, "280 0 0 0");
 	bar_b = 280;
 	settle(3);
-	bars_given(0, 0, 280, 280);
+	bars_given(0, 0, 280, 280, 3840, 2160);
 	CHECK("given_with_crop_left_to_search", lb.top == 0, "top %u", lb.top);
+	/* the bars are named in the source's frame, the window is in the output's:
+	 * a 2160p picture's 276 rows shown at 1080p are 138 */
+	reset(1920, 1080);
+	bar_t = bar_b = 138;
+	settle(3);
+	bars_given(0, 0, 276, 276, 3840, 2160);
+	{
+		int n = until_published(6), pub = 0;
+
+		tm_bars(&t, &l, &b, &r, &fw, &fh);
+		CHECK("given_scaled_to_output", n >= 0 && t == 138 && b == 138 && lb.searching == P_NONE,
+		      "published after %d, bars %u %u, searching %d", n, t, b, lb.searching);
+		for (int i = 0; i < 480; i++) {		/* the checks agree: not searched again */
+			bars_given(0, 0, 276, 276, 3840, 2160);
+			pub += step();
+		}
+		tm_bars(&t, &l, &b, &r, &fw, &fh);
+		CHECK("given_scaled_stays", t == 138 && b == 138 && lb.searching == P_NONE && pub > 400,
+		      "bars %u %u, searching %d, published %d of 480", t, b, lb.searching, pub);
+	}
+	/* a pillarbox the same way, and a frame of unknown size left to the search */
+	reset(1920, 1080);
+	bar_l = bar_r = 240;
+	settle(3);
+	bars_given(480, 480, 0, 0, 3840, 2160);
+	CHECK("given_scaled_columns", lb.left == 240 && lb.searching == P_NONE, "left %u searching %d", lb.left, lb.searching);
+	reset(1920, 1080);
+	bar_t = bar_b = 138;
+	settle(3);
+	bars_given(0, 0, 138, 138, 0, 0);
+	CHECK("given_no_size_left_to_search", lb.top == 0 && lb.searching != P_NONE, "top %u searching %d", lb.top, lb.searching);
 	return fails != 0;
 }

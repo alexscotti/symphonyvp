@@ -63,6 +63,37 @@ static inline unsigned int tun_at(unsigned int p)
 	return (p & ~7u) | (7 - (p & 7));
 }
 
+/* A whole 10-bit 4:2:2 frame (1080p and smaller, not compressed): a pixel
+ * pair in 5 bytes, in 8-byte words stored last byte first; as 40 bits from
+ * the top bit: Y0 Cb Y1 Cr, 10 bits each. Measured on the Cube 2026-12-18
+ * (full-frame patches from a pattern generator through a first box in
+ * Bypass, the frame copied out of memory: limited RGB 512/300/800 read Y 385
+ * Cb 737 Cr 600 in the first, second and fourth field). Pixel x of a line:
+ * its Y, and its pair's Cb and Cr, 10-bit codes. */
+static inline void p10_px(const u8 *row, u32 x, u32 *y, u32 *cb, u32 *cr)
+{
+	u32 o = (x / 2) * 5;
+	u64 v = 0;
+	int i;
+
+	for (i = 0; i < 5; i++)
+		v = v << 8 | row[tun_at(o + i)];
+	*y = (u32)((x & 1 ? v >> 10 : v >> 30) & 1023);
+	*cb = (u32)((v >> 20) & 1023);
+	*cr = (u32)(v & 1023);
+}
+
+/* Is a stored 4:2:2 frame that one? By what vdin says of it (the frame's
+ * bitdepth: 10-bit luma, bit 1 "full pack": vframe.h's BITDEPTH_Y10 and
+ * FULL_PACK_422_MODE), not by its line being exactly 5 bytes a pair: vdin
+ * rounds a line up to 64 bytes, so a 720 wide frame's is 1856, not 1800.
+ * `w` pixels, `stride` bytes a line: an even width, whole 8-byte words. */
+static inline bool p10_frame_ok(u32 bitdepth, u32 w, u32 stride)
+{
+	return (bitdepth & 0x2) && ((bitdepth >> 8) & 3) == 2 &&
+	       w && !(w & 1) && stride >= w / 2 * 5 && !(stride & 7);
+}
+
 /* Can a tunnelled frame's small copy be measured? Only the one made at a
  * third of the frame's width (`comp_w`; the copy `w` pixels, `stride` bytes a
  * line): its pixels are Cb and Cr in turn. At any other ratio (a quarter: a

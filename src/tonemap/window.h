@@ -120,26 +120,37 @@ static void bars_reset(void)
 }
 
 /* Bars the picture names itself (a standard Dolby Vision picture's metadata,
- * level 5: left right top bottom in frame pixels), taken at once instead of
- * searched for: the search needs some 20 probes of 12 frames each. Taken only
+ * level 5: left right top bottom in pixels of the source's frame, sw x sh),
+ * taken at once instead of searched for: the search needs some 20 probes of 12 frames each. Taken only
  * when they change, so what the checks below correct stands until the picture
  * says otherwise; the checks go on as for bars the search found (picture
  * inside a bar: searched again; black inside the edge: searched outward). Not
  * taken, and the search left to it: before the frame is learned, with a crop
  * (the search runs on the part shown), bars that are not the same on both
- * sides (the search's own limit) or wider than it would find. */
-static u32 given[4];
+ * sides (the search's own limit) or wider than it would find.
+ *
+ * The window is in the histogram's frame, which is the output's: a 2160p
+ * picture shown at 1080p names bars of 276 rows that are 138 there. They are
+ * scaled to it (rounded down: a row of bar left in the window is black).
+ * Unscaled, 276 passed for bars of the 1080 rows and the window left out
+ * rows of picture until a check found picture in the bar. */
+static u32 given[6];
 static bool given_have;
 
-static void bars_given(u32 l, u32 r, u32 t, u32 b)
+static void bars_given(u32 l, u32 r, u32 t, u32 b, u32 sw, u32 sh)
 {
-	if (given_have && given[0] == l && given[1] == r && given[2] == t && given[3] == b)
+	if (given_have && given[0] == l && given[1] == r && given[2] == t && given[3] == b &&
+	    given[4] == sw && given[5] == sh)
 		return;
 	if (!lb.w)
 		return;			/* asked again once the frame is learned */
 	given_have = true;
-	given[0] = l; given[1] = r; given[2] = t; given[3] = b;
-	if (crop_t || crop_b || crop_l || crop_r || t != b || l != r || t >= lb.h / 3 || l >= lb.w / 4)
+	given[0] = l; given[1] = r; given[2] = t; given[3] = b; given[4] = sw; given[5] = sh;
+	if (crop_t || crop_b || crop_l || crop_r || t != b || l != r || !sw || !sh)
+		return;
+	t = (u32)((u64)t * lb.h / sh);
+	l = (u32)((u64)l * lb.w / sw);
+	if (t >= lb.h / 3 || l >= lb.w / 4)
 		return;
 	lb.top = t;
 	lb.left = l;

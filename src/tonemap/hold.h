@@ -21,6 +21,10 @@ bool hold_shown_stat(u32 *seq, u32 *sum, u32 *pixels);
 void hold_frame_out(struct vframe_s *vf, u32 seq);
 /* tonemap_main.c: the hold was emptied (a new signal). */
 void hold_reset(void);
+/* tonemap_main.c: vdin is starting or stopping and frees its frames when it
+ * stops (process context, may sleep): when this returns no thread reads a
+ * frame's memory any more. */
+void hold_frames_gone(void);
 /* hold.c: the frames read before a frame is shown: the look-ahead depth and
  * the one the queue runs beyond it. */
 u32 hold_ahead(void);
@@ -35,7 +39,9 @@ void capture_frame(struct vframe_s *vf, u32 seq);
 void capture_dw_luma(u32 *y0, u32 *y1);
 int capture_init(void);
 void capture_exit(void);
+void capture_flush(void);	/* see hold_frames_gone */
 void rec_frame(struct vframe_s *vf, u32 seq);
+void rec_flush(void);
 int rec_init(void);
 void rec_exit(void);
 /* dvmeta.c: a standard Dolby Vision input's metadata, read from each captured
@@ -43,13 +49,15 @@ void rec_exit(void);
 void dvmeta_frame(struct vframe_s *vf, u32 seq);
 void dvmeta_mark(struct vframe_s *vf);
 void dvmeta_reset(void);
+void dvmeta_flush(void);
 /* dvmeta.c: what captured frame `seq`'s metadata says, into a record (the
  * newest read when it is not known); is `vf` a frame dvmeta reads and measures? */
 void dvmeta_fill(u32 seq, struct vp_tm_frame *r);
 bool dvmeta_takes(struct vframe_s *vf);
-/* dvmeta.c: the bars captured frame `seq` names (left right top bottom, frame
- * pixels); false when it names none or is not known. */
-bool dvmeta_bars_of(u32 seq, u32 *four);
+/* dvmeta.c: the bars captured frame `seq` names (left right top bottom, in
+ * pixels of the source's frame, w x h); false when it names none or is not
+ * known. */
+bool dvmeta_bars_of(u32 seq, u32 *four, u32 *w, u32 *h);
 bool dvmeta_active(void);	/* such an input is being read */
 /* capture.c: such a frame measured from the stored picture (dvmeta.c's thread). */
 struct dvm_info;

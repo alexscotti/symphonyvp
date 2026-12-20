@@ -49,6 +49,7 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
+#include <linux/mutex.h>
 #include <linux/proc_fs.h>
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
@@ -99,11 +100,13 @@ static unsigned int p_head, p_count;
 #define DV_L1_RING 64
 static struct {
 	u32 seq;
+	u32 w, h;			/* the frame the metadata's bars are in */
 	struct dvm_info d;
 } l1_of[DV_L1_RING];			/* what each read frame's metadata says, by its capture count */
 static struct dvm_info newest;		/* the last good frame's */
 static DEFINE_SPINLOCK(m_lock);
 static DECLARE_WAIT_QUEUE_HEAD(m_wait);
+static DEFINE_MUTEX(job_lock);		/* held while a frame is read (dvmeta_flush) */
 static struct task_struct *worker;
 static unsigned long n_ok, n_bad, n_run, n_other;	/* n_other: frames described another way */
 static unsigned long n_hw;		/* of n_ok, frames whose payload is the receiver's reading */
@@ -261,6 +264,8 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq, in
 			spin_lock_irqsave(&m_lock, flags);
 			newest = d;
 			l1_of[seq % DV_L1_RING].seq = seq;
+			l1_of[seq % DV_L1_RING].w = w;
+			l1_of[seq % DV_L1_RING].h = h;
 			l1_of[seq % DV_L1_RING].d = d;
 			spin_unlock_irqrestore(&m_lock, flags);
 			/* the look-ahead's measurement of this frame, with its own figures */
@@ -284,6 +289,7 @@ static int dvmeta_thread(void *arg)
 		bool have;
 
 		wait_event_interruptible(m_wait, p_count || kthread_should_stop());
+		mutex_lock(&job_lock);		/* before the frame is taken: dvmeta_flush */
 		spin_lock_irqsave(&m_lock, flags);
 		have = p_count > 0;
 		if (have) {
@@ -299,8 +305,23 @@ static int dvmeta_thread(void *arg)
 		spin_unlock_irqrestore(&m_lock, flags);
 		if (have)
 			read_frame(phys, stride, w, h, seq, hw_size);
+		mutex_unlock(&job_lock);
 	}
 	return 0;
+}
+
+/* hold.c, process context (may sleep): vdin is about to free its frames. The
+ * frames waiting are not read and the one being read (and measured:
+ * capture_dv) is waited for; see capture_flush. */
+void dvmeta_flush(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&m_lock, flags);
+	p_head = p_count = 0;
+	spin_unlock_irqrestore(&m_lock, flags);
+	mutex_lock(&job_lock);
+	mutex_unlock(&job_lock);
 }
 
 /* tonemap_main.c: what captured frame `seq`'s metadata says, into a record
@@ -330,8 +351,9 @@ bool dvmeta_active(void)
 	return READ_ONCE(dv_meta) != 0;
 }
 
-/* tonemap_main.c (the vsync path): the bars the shown frame names. */
-bool dvmeta_bars_of(u32 seq, u32 *four)
+/* tonemap_main.c (the vsync path): the bars the shown frame names, and the
+ * frame they are in (the source's, w x h pixels). */
+bool dvmeta_bars_of(u32 seq, u32 *four, u32 *w, u32 *h)
 {
 	unsigned long flags;
 	bool have = false;
@@ -341,6 +363,8 @@ bool dvmeta_bars_of(u32 seq, u32 *four)
 	spin_lock_irqsave(&m_lock, flags);
 	if (l1_of[seq % DV_L1_RING].seq == seq && l1_of[seq % DV_L1_RING].d.has_bars) {
 		memcpy(four, l1_of[seq % DV_L1_RING].d.bars, 4 * sizeof(u32));
+		*w = l1_of[seq % DV_L1_RING].w;
+		*h = l1_of[seq % DV_L1_RING].h;
 		have = true;
 	}
 	spin_unlock_irqrestore(&m_lock, flags);
@@ -357,6 +381,17 @@ static const struct proc_ops dvtop_ops = {
 	.proc_lseek = default_llseek,
 };
 
+/* /proc/tonemap_dvtop and its buffer away (the entry first: a read in
+ * flight ends before the buffer goes). */
+static void grab_free(void)
+{
+	if (!grab)
+		return;
+	remove_proc_entry("tonemap_dvtop", NULL);
+	vfree(grab);
+	grab = NULL;
+}
+
 int dvmeta_init(void)
 {
 	grab = vzalloc(DV_GRAB_MAX);
@@ -368,6 +403,8 @@ int dvmeta_init(void)
 	payload = kmalloc(DVM_MAX_PAYLOAD, GFP_KERNEL);
 	hw_now = kmalloc(DVM_MAX_PAYLOAD, GFP_KERNEL);
 	if (!pkts || !payload || !hw_now) {
+		/* the module does not load: its /proc entry must not stay */
+		grab_free();
 		kfree(pkts);
 		kfree(payload);
 		kfree(hw_now);
@@ -379,6 +416,7 @@ int dvmeta_init(void)
 		int e = PTR_ERR(worker);
 
 		worker = NULL;
+		grab_free();
 		kfree(pkts);
 		kfree(payload);
 		kfree(hw_now);
@@ -393,11 +431,7 @@ void dvmeta_exit(void)
 	if (worker)
 		kthread_stop(worker);
 	worker = NULL;
-	if (grab) {
-		remove_proc_entry("tonemap_dvtop", NULL);
-		vfree(grab);
-		grab = NULL;
-	}
+	grab_free();
 	kfree(pkts);
 	kfree(payload);
 	kfree(hw_now);

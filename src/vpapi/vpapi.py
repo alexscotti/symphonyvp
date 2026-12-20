@@ -205,6 +205,14 @@ PROFILE_SCHEMA = [
              'count as a new scene, which the curve does not prepare for or carry over. 1.0: a full '
              'scene cut only (as Scene Cut decides it). Lower: smaller changes break the scene too, so '
              'the curve follows them at once and stops easing across them.'},
+    {'key': 'governor', 'group': 'DYNAMICS', 'label': 'Governor', 'type': 'number',
+     'min': 0, 'max': 10, 'step': 1, 'default': 3, 'when': {'mode': 'dynamic'},
+     'help': 'The most the picture may brighten or darken from one frame to the next, in percent, '
+             'on a frame that is not a scene cut. Whatever the curve asks for inside a shot is '
+             'eased to at this rate, so a flare or a change of light never jumps the picture; the '
+             'cost is a bright highlight held back a little, for a moment, while the curve catches '
+             'up. At a scene cut the curve changes at once. 3%: about double or half in a second. '
+             '0: no limit.'},
     {'key': 'measure', 'group': 'MEASUREMENT', 'label': 'Measure', 'type': 'choice',
      'choices': [['bars', 'Picture (without black bars)'], ['bars_subs', 'Picture, without the subtitle band'],
                  ['frame', 'Whole frame']], 'default': 'bars',
@@ -733,7 +741,7 @@ class Store:
                  f"linear_knee={p['mobius_knee']}", f"shadow_lift={p['shadow_lift']}",
                  f"index_luma={HIGHLIGHT[p['highlight_colour']][0]}",
                  f"peak_mix={HIGHLIGHT[p['highlight_colour']][1]}",
-                 f"peak_limit={PEAK_LIMIT[p['peak_limit']]}", f"la_cut={p['lookahead_cut']}",
+                 f"peak_limit={PEAK_LIMIT[p['peak_limit']]}", f"la_cut={p['lookahead_cut']}", f"governor={p.get('governor', 3)}",
                  f"dv_trim={1 if p.get('dv_trims') == 'on' else 0}",
                  f"hp_curve={HP_CURVE[p.get('hdr10plus_curve', 'hdr10plus')]}",
                  f"dv_curve={1 if p.get('dv_curve', 'dolby') == 'dolby' else 0}",

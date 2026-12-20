@@ -161,6 +161,28 @@ class LookaheadTest(unittest.TestCase):
         steps = [sp[i + 1] / sp[i] for i in range(99)]
         self.assertLess(max(steps), 1.6, f'a step: {sp[40:61]}')
 
+    def test_governor(self):
+        # inside a shot (no cut) the highlight jumps from bin 60 to bin 110 with no look-ahead: the
+        # curve sent changes by at most `governor` % a frame at the levels shown, and catches up;
+        # off (0), it follows the engine. A cut is taken at once.
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, **{f'b{110 if i >= 60 else 60}': 3000})}
+                  for i in range(160)]
+        for g in (3, 5):
+            got = self.replay(0, frames, governor=g)
+            self.assertEqual(sum(got[i]['cut'] for i in range(160)), 0)
+            steps = [got[i]['gstep'] for i in range(1, 160)]
+            self.assertLessEqual(max(steps), 1.0001 * __import__('math').log1p(g / 100) + 0.002, f'governor {g}')
+            self.assertGreater(max(got[i]['graw'] for i in range(160)), 2 * __import__('math').log1p(g / 100))
+        off = self.replay(0, frames, governor=0)
+        self.assertGreater(max(off[i]['gstep'] for i in range(160)), 0.1, 'off: the engine as it is')
+        on = self.replay(0, frames, governor=3)
+        self.assertAlmostEqual(on[159]['g50'], off[159]['g50'], delta=0.01 * off[159]['g50'], msg='caught up')
+        cut = [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, b100=3000) if i < 60
+                else self.hist(b20=500000, b40=500000, b74=3000)} for i in range(120)]
+        got, off = self.replay(0, cut, governor=3), self.replay(0, cut, governor=0)
+        self.assertEqual(got[60]['cut'], 1)
+        self.assertAlmostEqual(got[60]['g50'], off[60]['g50'], delta=1e-4, msg='a cut: at once')
+
     def test_scene_cut_off(self):
         # Scene Cut Off (0/0): a small wobble of the average and a peak that keeps moving: no frame is a
         # cut (smoothstep(0, 0, x) made every one a cut), and the curve's peak moves far less than the

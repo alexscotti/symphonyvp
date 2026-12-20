@@ -86,6 +86,16 @@ class TonemapLogicTest(unittest.TestCase):
             with self.subTest(n):
                 self.check(n)
 
+    def test_measured_area_and_record(self):
+        for n in ('area_first_frame_not_new', 'area_bars_found', 'area_bars_lost', 'area_other_copy', 'record_layout'):
+            with self.subTest(n):
+                self.check(n)
+
+    def test_receiver_payload_whole(self):
+        for n in ('dvm_whole_real', 'dvm_whole_cut', 'dvm_whole_longer', 'dvm_whole_hole', 'dvm_whole_other_tail'):
+            with self.subTest(n):
+                self.check(n)
+
     def test_lut_write_timing(self):
         for n in ('vsp_unknown_not_steady', 'vsp_24', 'vsp_odd_interval_not_steady',
                   'vsp_odd_interval_not_averaged', 'vsp_steady_again', 'vsp_rate_change',

@@ -693,6 +693,7 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 		memset(r->lhist, 0, sizeof(r->lhist));
 		memset(r->zone, 0, sizeof(r->zone));
 		r->zones = 0;
+		r->area_new = 0;
 		tm_meta(&r->max_cll);
 		dvmeta_fill(shown, r);
 		hp_fill(shown, r);
@@ -752,6 +753,8 @@ static ssize_t tm_read(struct file *file, char __user *buf, size_t len, loff_t *
 	u32 rd;
 	ssize_t ret;
 
+	/* the record has no padding: every byte copied out is a field's */
+	BUILD_BUG_ON(sizeof(*f) != offsetofend(struct vp_tm_frame, area_new));
 	if (len < sizeof(*f))
 		return -EINVAL;
 	if (!newer_frame(file)) {
@@ -760,7 +763,9 @@ static ssize_t tm_read(struct file *file, char __user *buf, size_t len, loff_t *
 		if (wait_event_interruptible(frame_wait, newer_frame(file)))
 			return -ERESTARTSYS;
 	}
-	f = kmalloc(sizeof(*f), GFP_KERNEL);
+	/* zeroed: a struct assignment need not copy padding, and what is copied
+	 * out is the whole of it */
+	f = kzalloc(sizeof(*f), GFP_KERNEL);
 	if (!f)
 		return -ENOMEM;
 	spin_lock_irqsave(&state_lock, flags);

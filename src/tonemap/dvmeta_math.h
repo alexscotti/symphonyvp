@@ -196,6 +196,31 @@ static inline u32 dvm_level(const u8 *p, u32 size, u32 level, u32 *v, u32 max)
 	return 0;
 }
 
+/* Is a payload whole? Its blocks, walked as dvm_level walks them, end where
+ * the payload does (the two payloads kept in tests/data do, 136 and 216
+ * bytes). For a payload that comes with no CRC of its own (dvmeta.c: the
+ * receiver's reading): one that lost a packet's worth of bytes, or carries
+ * another's tail, walks off its blocks. */
+static inline bool dvm_whole(const u8 *p, u32 size)
+{
+	u32 o = 70, blocks, i;
+
+	if (size < 71)
+		return false;
+	blocks = p[o++];
+	for (i = 0; i < blocks; i++) {
+		u32 len;
+
+		if (o + 5 > size)
+			return false;
+		len = ((u32)p[o] << 24) | ((u32)p[o + 1] << 16) | ((u32)p[o + 2] << 8) | p[o + 3];
+		if (len > size || o + 5 + len > size)
+			return false;
+		o += 5 + len;
+	}
+	return o == size;
+}
+
 /* What the records sent to the daemon carry of a payload: the shot's figures
  * (level 1), the bars (level 5), the source's peak (bytes 66-67) and the
  * trims (every level 2 block, the first VP_TM_TRIMS: six numbers each).

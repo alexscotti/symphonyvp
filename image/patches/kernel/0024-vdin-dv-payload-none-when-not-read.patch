@@ -1,0 +1,72 @@
+SymphonyVP: a frame whose Dolby Vision metadata vdin did not read hands out none
+
+vdin keeps, for each of its buffers, the metadata payload it read from the
+frame in it (vfp->dv_buf, dv_buf_size) and hands it to a receiver that asks
+(VFRAME_EVENT_RECEIVER_GET_AUX_DATA); tonemap.ko asks as it takes each frame
+(dvmeta.c) and uses the answer when the stored picture's own bits give no
+payload. vdin_isr writes and clears that payload only while the input reads
+as standard Dolby Vision (vdin_dv_is_visf_data: Dolby Vision, not low
+latency). On a frame that does not (the source's signalling dropped or
+turned to low latency within one capture) it did neither and set the
+frame's dv_crc_sts true: the buffer still held the payload of the frame it
+carried before, and the receiver was given that as this frame's.
+
+In those two branches the buffer of the frame about to be handed on is now
+left with no payload. It is the frame vdin was writing: no receiver holds it
+yet, so nothing read for an earlier frame changes (a buffer is not written
+again while a receiver holds it). Taken under vfp->dv_lock, the lock
+vdin_event_cb answers under.
+
+Found by reading (2026-12-20); not seen on a box. tonemap.ko's own guards
+(dv_crc_sts, and a payload whose blocks do not end where it does is not
+taken) stay.
+
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c
+@@ -3025,6 +3025,28 @@
+ 		devp->matrix_pattern_mode = 0;
+ 		vdin_set_matrix(devp);
+ 	}
++}
++
++/* SymphonyVP: a frame whose Dolby Vision metadata was not read has none. The
++ * payload vdin keeps for each buffer (vfp->dv_buf, dv_buf_size, handed out
++ * for VFRAME_EVENT_RECEIVER_GET_AUX_DATA) is written and cleared only while
++ * the input reads as standard Dolby Vision (vdin_dv_is_visf_data). On any
++ * other frame the buffer kept the payload of the frame it held last, with
++ * dv_crc_sts true, so a receiver asking for this frame's metadata was given
++ * an earlier frame's. Called for the buffer of the frame about to be handed
++ * on, which no receiver holds yet.
++ */
++static void vp_dv_buf_none(struct vdin_dev_s *devp, unsigned int index)
++{
++	unsigned long flags;
++
++	index &= 0xff;		/* as vdin_event_cb reads it */
++	if (index >= VDIN_CANVAS_MAX_CNT)
++		return;
++	spin_lock_irqsave(&devp->vfp->dv_lock, flags);
++	devp->vfp->dv_buf[index] = NULL;
++	devp->vfp->dv_buf_size[index] = 0;
++	spin_unlock_irqrestore(&devp->vfp->dv_lock, flags);
+ }
+ 
+ /*
+@@ -3233,6 +3255,8 @@
+ 					       devp->curr_wr_vfe->vf.index);
+ 		} else {
+ 			devp->dv.dv_crc_check = true;
++			/* SymphonyVP: not read: no payload left from before */
++			vp_dv_buf_none(devp, devp->last_wr_vfe->vf.index);
+ 		}
+ 
+ 		if (devp->dv.low_latency != devp->vfp->low_latency)
+@@ -3585,6 +3609,8 @@
+ 			vdin_dolby_addr_update(devp, next_wr_vfe->vf.index);
+ 		} else {
+ 			devp->dv.dv_crc_check = true;
++			/* SymphonyVP: not read: no payload left from before */
++			vp_dv_buf_none(devp, curr_wr_vfe->vf.index);
+ 		}
+ 
+ 		/*dv mode always put vframe, if cec check, vpp set video mute*/

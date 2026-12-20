@@ -133,10 +133,23 @@ static inline void zacc_add(struct zacc *z, unsigned int row, u32 x, unsigned in
 	z->sum[i] += bin;
 	z->n[i]++;
 }
-static void zacc_put(const struct zacc *z, struct vp_tm_frame *r)
+/* The zones into a record (zeroed), for a frame measured over `now`. When that
+ * is another area than the frame before's (`last`: each measuring thread's
+ * own, taken as records are sent), the zones are of another grid: compared
+ * with the frame before's every one of them moved, which vpd read as a cut
+ * (2.39 bars found or lost: the top and bottom rows between picture and
+ * black). Such a frame goes without zones and says so (area_new); vpd then
+ * decides it and the three frames either side by the histogram, as it did
+ * before there were zones. */
+static void zacc_put(const struct zacc *z, struct vp_tm_frame *r, struct cap_area *last,
+		     const struct cap_area *now)
 {
 	unsigned int i;
 
+	if (cap_area_new(last, now)) {
+		r->area_new = 1;
+		return;
+	}
 	for (i = 0; i < VP_TM_ZONES; i++)
 		r->zone[i] = z->n[i] ? (u16)div_u64((u64)z->sum[i] * VP_TM_ZONE_ONE, z->n[i]) : 0;
 	r->zones = VP_TM_ZONES;
@@ -296,7 +309,12 @@ static void measure(const struct pend *p)
 		kfree(z);
 		return;
 	}
-	zacc_put(z, r);
+	{
+		static struct cap_area last;	/* this thread's (vp_capture) */
+		const struct cap_area now = { p->w, p->h, x0, x1, y0, y1 };
+
+		zacc_put(z, r, &last, &now);
+	}
 	kfree(z);
 	r->version = VP_TM_VERSION;
 	r->frame = p->seq;
@@ -393,7 +411,12 @@ void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
 		kfree(z);
 		return;
 	}
-	zacc_put(z, r);
+	{
+		static struct cap_area last;	/* this thread's (vp_dvmeta) */
+		const struct cap_area now = { w, h, x0, x1, y0, y1 };
+
+		zacc_put(z, r, &last, &now);
+	}
 	kfree(z);
 	r->version = VP_TM_VERSION;
 	r->frame = seq;

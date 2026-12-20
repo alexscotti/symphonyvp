@@ -75,7 +75,7 @@
 #include <linux/types.h>
 
 #define VP_TM_DEVICE "/dev/symphonyvp_tm"
-#define VP_TM_VERSION 8
+#define VP_TM_VERSION 9
 #define VP_TM_QUEUE 128
 #define VP_TM_SHOWN 0
 #define VP_TM_CAPTURED 1
@@ -135,6 +135,12 @@ struct vp_tm_frame {
 	 * For telling a cut from motion: what changed where. */
 	__u16 zone[VP_TM_ZONES];
 	__u32 zones;            /* VP_TM_ZONES: zone[] measured (a black picture is all 0); 0: not */
+	/* CAPTURED: 1: measured over another part of the picture than the captured
+	 * frame before it (the bars found, lost or changed; a new crop). What its
+	 * histogram differs by from that frame's is then the area's doing, not
+	 * the picture's, and its zones, laid over another area, are not sent
+	 * (zones 0). Until version 9 these four bytes were padding. */
+	__u32 area_new;
 };
 
 #define VP_TM_LUT3D_SIDE 17

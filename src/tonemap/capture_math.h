@@ -129,6 +129,27 @@ static inline unsigned int lbin_of(int r, int g, int b)
 	return bin;
 }
 
+/* The part of a stored picture (w x h) a captured frame was measured over
+ * (bar_rows' answer). */
+struct cap_area {
+	u32 w, h, x0, x1, y0, y1;
+};
+
+/* Is `now` another area than the frame before's (`last`, which becomes
+ * `now`)? The first frame's is not. The bars come from the search on the
+ * shown frames: they are found some seconds into a film, dropped while the
+ * frame is learned again, and move with a crop. A frame measured over another
+ * area differs from the one before in every zone and in its histogram's
+ * black, with the picture the same. */
+static inline bool cap_area_new(struct cap_area *last, const struct cap_area *now)
+{
+	bool is_new = last->w && (last->w != now->w || last->h != now->h || last->x0 != now->x0 ||
+				  last->x1 != now->x1 || last->y0 != now->y0 || last->y1 != now->y1);
+
+	*last = *now;
+	return is_new;
+}
+
 /* The rows and columns of the copy (w x h) to measure: inside the bars
  * found on the shown frames (in frame pixels, fw x fh), scaled to the copy;
  * the whole copy when that leaves too little or the frame is not known.

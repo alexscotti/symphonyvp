@@ -3,6 +3,7 @@
  * Built and run by tests/test_tonemap_logic.py; prints one line per check,
  * "ok <name>" or "FAIL <name>: <why>". */
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -221,6 +222,28 @@ int main(void)
 				CHECK("dvm_cm40_fill", rec.dv_min == 0 && rec.dv_max == 4089 && rec.dv_avg == 738 && rec.dv_l3 == 1 &&
 				      rec.dv_pad == 0 && rec.dv_trims == 3 && rec.dv_trim[0][0] == 2081,
 				      "%u %u %u l3 %u", rec.dv_min, rec.dv_max, rec.dv_avg, rec.dv_l3);
+				/* a payload with no CRC of its own (vdin's reading) is whole when its
+				 * blocks end where it does: not cut short, not longer, not with a
+				 * packet's bytes missing from the middle (what follows moves up and
+				 * the size stays), not with another payload's bytes after its first
+				 * packet's 119 */
+				{
+					static u8 q[512];
+
+					CHECK("dvm_whole_real", wn == 136 && dvm_whole(want, 136) && n40 == 216 && dvm_whole(p40, 216), "");
+					CHECK("dvm_whole_cut", !dvm_whole(want, 100) && !dvm_whole(want, 135) && !dvm_whole(want, 70) &&
+					      !dvm_whole(p40, 215), "a payload cut short passed");
+					memcpy(q, p40, 216);
+					CHECK("dvm_whole_longer", !dvm_whole(q, 217) && !dvm_whole(q, 512), "bytes after the last block passed");
+					memcpy(q, p40, 90);
+					memcpy(q + 90, p40 + 130, 216 - 130);
+					memcpy(q + 90 + 216 - 130, p40 + 100, 40);
+					CHECK("dvm_whole_hole", !dvm_whole(q, 216), "40 bytes missing from the middle passed");
+					memcpy(q, p40, 119);
+					memset(q + 119, 0, 216 - 119);
+					memcpy(q + 119, want + 119, 136 - 119);
+					CHECK("dvm_whole_other_tail", !dvm_whole(q, 216), "another payload's tail passed");
+				}
 				CHECK("dvm_offset_ends", dvm_offset(100, 1900) == 0 && dvm_offset(4000, 2200) == 4095 &&
 				      dvm_offset(1229, 2048) == 1229 && dvm_offset(1229, 1726) == 585, "%u %u %u %u",
 				      dvm_offset(100, 1900), dvm_offset(4000, 2200), dvm_offset(1229, 2048), dvm_offset(1229, 1726));
@@ -449,6 +472,27 @@ int main(void)
 		CHECK("p10_odd_shapes", !p10_frame_ok(0x2a02, 0, 4800) && !p10_frame_ok(0x2a02, 1919, 4800) &&
 		      !p10_frame_ok(0x2a02, 1920, 4804), "");
 	}
+	/* the area a captured frame was measured over: another one than the frame
+	 * before's is told apart (its zones are then not sent) */
+	{
+		struct cap_area last = { 0 };
+		const struct cap_area whole = { 960, 540, 0, 960, 0, 540 }, bars = { 960, 540, 0, 960, 69, 471 },
+				      other = { 1280, 540, 0, 1280, 0, 540 };
+		int first = cap_area_new(&last, &whole), same = cap_area_new(&last, &whole);
+		int found = cap_area_new(&last, &bars), kept = cap_area_new(&last, &bars) || cap_area_new(&last, &bars);
+		int lost = cap_area_new(&last, &whole), size = cap_area_new(&last, &other);
+
+		CHECK("area_first_frame_not_new", !first && !same, "%d %d", first, same);
+		CHECK("area_bars_found", found == 1 && !kept, "%d %d", found, kept);
+		CHECK("area_bars_lost", lost == 1, "%d", lost);
+		CHECK("area_other_copy", size == 1, "%d", size);
+	}
+	/* the record: no padding (what is copied to the reader is all fields), the
+	 * size vpd reads */
+	CHECK("record_layout", sizeof(struct vp_tm_frame) == 1480 &&
+	      offsetof(struct vp_tm_frame, area_new) + sizeof(u32) == sizeof(struct vp_tm_frame) &&
+	      offsetof(struct vp_tm_frame, zones) == 1472 && offsetof(struct vp_tm_frame, zone) == 1184,
+	      "size %zu", sizeof(struct vp_tm_frame));
 	/* the output's frame period, for timing a 3D LUT write */
 	{
 		struct vs_period p = { 0 };

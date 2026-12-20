@@ -141,10 +141,18 @@ void dvmeta_frame(struct vframe_s *vf, u32 seq)
 		/* The receiver's own reading of this frame's metadata (vdin reads
 		 * the packets as they arrive, CRC checked, and keeps the payload
 		 * by buffer until the buffer is written again): a payload, or 4
-		 * bytes when no packet had a right CRC, or nothing. */
+		 * bytes when no packet had a right CRC, or nothing. Taken only
+		 * from a frame vdin did not mark bad (dv_crc_sts, set from its
+		 * check as the frame is handed on: false when the packets'
+		 * CRC or shape was wrong, in one case with a size left that
+		 * is not 4). Stock vdin leaves it true, and the buffer's last
+		 * payload in place, on a frame it did not read as standard
+		 * Dolby Vision at all; nothing on the frame tells that case:
+		 * kernel patch 0024 leaves such a frame with no payload. */
 		p->hw_size = 0;
 		vf_notify_provider_by_name(VDIN_DV_PROVIDER, VFRAME_EVENT_RECEIVER_GET_AUX_DATA, &req);
-		if (req.aux_buf && req.aux_size > DVM_HW_BAD && req.aux_size <= DVM_MAX_PAYLOAD) {
+		if (vf->dv_crc_sts && req.aux_buf && req.aux_size > DVM_HW_BAD &&
+		    req.aux_size <= DVM_MAX_PAYLOAD) {
 			memcpy(p->hw, req.aux_buf, req.aux_size);
 			p->hw_size = req.aux_size;
 		}
@@ -236,8 +244,12 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq, in
 	 * one packet was in the stored frame's top 64 lines, in any bit or
 	 * position (only a black frame at a seek kept them). Before this the
 	 * picture counted as damaged, the input was re-announced and the
-	 * readings stood still until the source went away. */
-	if (r < 0 && hw_size > 0 && hw_size <= DVM_MAX_PAYLOAD) {
+	 * readings stood still until the source went away.
+	 * vdin checks the first and the last packet's CRC only: a payload of
+	 * three or more that lost a middle one comes with its full size and
+	 * the bytes after the hole out of place, so it is taken only when its
+	 * blocks end where it does (dvm_whole). */
+	if (r < 0 && hw_size > 0 && hw_size <= DVM_MAX_PAYLOAD && dvm_whole(hw_now, hw_size)) {
 		memcpy(payload, hw_now, hw_size);
 		r = hw_size;
 		n_hw++;

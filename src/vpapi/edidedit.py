@@ -41,10 +41,35 @@ def parse(text):
     return obj
 
 
+def check_cta(obj):
+    """What the vendored encoder writes without a word, refused here: a data
+    block longer than its 5-bit length can say (it went out with the length
+    wrapped, and what followed read as other blocks), and data blocks and
+    detailed timings that reach byte 127 (the checksum was written over
+    their last byte)."""
+    for n, ext in enumerate(obj.get('extensions') or [], 1):
+        if not isinstance(ext, dict) or ext.get('type') != 'cta-861':
+            continue
+        used = 4
+        for db in ext.get('data_blocks') or []:
+            size = len(edidjson.cta._encode_block(db))
+            if size > 32:
+                raise EditError(f"block {n}: a data block ({db.get('name') or db.get('block')}) of {size - 1} bytes; "
+                                'one holds at most 31')
+            used += size
+        used += 18 * len(ext.get('dtds') or [])
+        if used > 127:
+            raise EditError(f'block {n}: its data blocks and detailed timings take {used - 127} '
+                            f"byte{'s' if used > 128 else ''} more than the block has")
+
+
 def encode(obj):
     """The EDID object -> bytes the input can take (1-4 blocks, checksums)."""
     try:
+        check_cta(obj)
         raw = edidjson.encode(obj)
+    except EditError:
+        raise
     except Exception as e:
         raise EditError(f'encode error: {e}')
     try:
@@ -80,11 +105,17 @@ def find(obj, **match):
     return None
 
 
-def add_block(obj, block):
-    """Add a data block to the first CTA extension it fits in; answers the
-    normalized object (as normalize)."""
+def first_ext(obj):
+    """The CTA extension that is the EDID's second block, as a list (empty:
+    that block is none, or of another kind)."""
+    return [ext for ext in obj.get('extensions', [])[:1] if 'data_blocks' in ext]
+
+
+def add_block(obj, block, exts=None):
+    """Add a data block to the first CTA extension it fits in (of `exts`, when
+    given); answers the normalized object (as normalize)."""
     last = None
-    for ext in cta_exts(obj):
+    for ext in cta_exts(obj) if exts is None else exts:
         ext['data_blocks'].append(block)
         pad = ext.get('padding')
         ext['padding'] = ''
@@ -140,6 +171,15 @@ def three_d(obj):
     return len(raw) >= 1 and bool(raw[0] & 0x80)
 
 
+def hdmi_through_tmds(h):
+    """An HDMI VSDB that ends at its physical address or at the deep colour
+    byte given the bytes up to Max_TMDS_Clock (nothing set in them: what
+    their absence says), or the encoder leaves out every field after them."""
+    for k in ('supports_ai', 'dc_48bit', 'dc_36bit', 'dc_30bit', 'dc_y444', 'dvi_dual'):
+        h.setdefault(k, False)
+    h.setdefault('max_tmds_clock_byte', 0)
+
+
 def set_3d(h, want):
     """Set/clear 3D in the HDMI VSDB's HDMI-Video region ):
     enable = set 3D_present (a minimal region if none); disable = clear
@@ -153,7 +193,9 @@ def set_3d(h, want):
         else:
             # A VSDB that ends at Max_TMDS_Clock has no flags byte: write it
             # whole, or the encoder leaves the HDMI-Video region out (a toggle
-            # would silently do nothing on such a block).
+            # would silently do nothing on such a block). The same for one
+            # that ends before Max_TMDS_Clock.
+            hdmi_through_tmds(h)
             for k in ('latency_present', 'i_latency_present', 'content_type_graphics',
                       'content_type_photo', 'content_type_cinema', 'content_type_game'):
                 h.setdefault(k, False)
@@ -501,6 +543,9 @@ def add_4k(raw):
         if hb.get('hdmi_video_hex') and not _3d_all_to_mask(hb, len(v['svds'])):
             raise EditError('its 3D modes cannot be kept apart from 4K')
         v['svds'].extend({'vic': vic, 'native': False} for vic in VIC_2160P if vic not in have)
+        for e in cta_exts(o):
+            e['padding'] = ''                   # the blocks grow: into the room the extension has
+        hdmi_through_tmds(hb)
         hb['max_tmds_clock_byte'] = max(hb.get('max_tmds_clock_byte') or 0, 60)
         hf = find(o, kind='hdmi_forum')
         if hf is not None:
@@ -518,8 +563,8 @@ def add_4k(raw):
         try:
             need_hf = apply(trial)
             new, trial = normalize(trial)
-            if need_hf:
-                new, trial = add_block(trial, dict(DEFAULT_HF_VSDB))
+            if need_hf:                         # in the second block, as fit_block
+                new, trial = add_block(trial, dict(DEFAULT_HF_VSDB), first_ext(trial))
             return new
         except EditError as e:
             if 'cannot be kept apart' in str(e):
@@ -580,12 +625,13 @@ def _dtd_vic(d):
     return None
 
 
-def _drop_dtd_named_by_svd(obj):
-    """One detailed timing in a CTA extension that the video block already
-    names as a VIC: nothing is lost (the last such first)."""
+def _drop_dtd_named_by_svd(obj, exts=None):
+    """One detailed timing in a CTA extension (of `exts`, when given) that
+    the video block already names as a VIC: nothing is lost (the last such
+    first)."""
     svds = {v.get('vic') for ext in cta_exts(obj) for db in ext['data_blocks']
             if db.get('block') == 'video' for v in db['svds']}
-    for ext in reversed(cta_exts(obj)):
+    for ext in reversed(cta_exts(obj) if exts is None else exts):
         dtds = ext.get('dtds') or []
         for i in range(len(dtds) - 1, -1, -1):
             if dtds[i].get('type') == 'detailed_timing' and _dtd_vic(dtds[i]) in svds:
@@ -667,11 +713,12 @@ def _drop_sads_not_carried(obj):
     return False
 
 
-def _drop_trailing_pixel_repeat(obj):
-    """The pixel repetition SVDs at the end of the video block, past every
-    index another block refers to (so no reference moves)."""
+def _drop_trailing_pixel_repeat(obj, exts=None):
+    """The pixel repetition SVDs at the end of the video block (the first in
+    `exts`, when given), past every index another block refers to (so no
+    reference moves)."""
     top = _svd_refs(obj)
-    for ext in cta_exts(obj):
+    for ext in cta_exts(obj) if exts is None else exts:
         for db in ext['data_blocks']:
             if db.get('block') == 'video':
                 svds = db['svds']
@@ -699,14 +746,18 @@ def fit_block(obj, block):
     1080p60 SDR, another to DVI). EditError when it does not fit, with
     nothing dropped. Answers the normalized object."""
     snapshot = json.loads(json.dumps(obj))
-    for make_room in (None, _drop_dtd_named_by_svd, _drop_dtd_named_by_svd,
-                      _trim_hdr_static_zeros, _drop_interlaced_latency_as_progressive,
-                      _drop_latency_that_cancels,
-                      _drop_sads_not_carried, _drop_trailing_pixel_repeat):
-        if make_room and not make_room(obj):
+    # The second block only, for the block and for the room made (a display's
+    # own third block is as lost behind such a repeater as one added here).
+    second = first_ext(obj)
+    near = dict(obj, extensions=second)         # the same blocks, the first two only
+    for make_room in (None, lambda: _drop_dtd_named_by_svd(obj, second), lambda: _drop_dtd_named_by_svd(obj, second),
+                      lambda: _trim_hdr_static_zeros(near), lambda: _drop_interlaced_latency_as_progressive(near),
+                      lambda: _drop_latency_that_cancels(near),
+                      lambda: _drop_sads_not_carried(near), lambda: _drop_trailing_pixel_repeat(obj, second)):
+        if make_room and not make_room():
             continue
         try:
-            return add_block(obj, block)
+            return add_block(obj, block, second)
         except EditError:
             pass
     obj.clear()

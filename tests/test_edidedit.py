@@ -93,10 +93,14 @@ class EditorTest(unittest.TestCase):
         self.assertEqual(len(blocks), 1, 'one HDR block in all')
         self.assertEqual(v['summary']['hdr'], ['SDR', 'HDR10', 'HLG'])
 
-    def test_dolby_vision_goes_where_it_fits(self):
+    def test_dolby_vision_not_in_a_third_block_that_is_there(self):
+        # the display's own third block has room, its second none: not added (docs/api.md: never in a
+        # third block, which a repeater that keeps 256 bytes drops), and the editor's toggle still can
         raw = self.two_extensions(first_fill=120 - sum(len(d) for d in E.cta_blocks(SAMSUNG[128:256])[0]))
-        got = X.add_dv(raw, 1000, 'low_latency')
-        exts = X.parse(X.to_json(got))['extensions']
+        with self.assertRaises(X.EditError) as c:
+            X.add_dv(raw, 1000, 'low_latency')
+        self.assertIn('first two blocks', str(c.exception))
+        exts = X.parse(edit(raw, 'features', {'dolbyvision': True})['json'])['extensions']
         self.assertTrue(any(db.get('kind') == 'dolby_vision' for db in exts[1].get('data_blocks', [])))
 
     def full_avr_like(self, map420=None):
@@ -307,6 +311,170 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.loads[-1], raw)
         self.assertEqual(self.call('POST', '/api/edid/edit', {'json': '{bad'})[0], 400)
         self.assertEqual(self.call('GET', '/api/edid/custom.json')[1]['features']['hdr10'], True)
+
+
+
+def filled(raw, free):
+    """`raw` with its CTA extension padded with blocks that say nothing (a
+    reserved extended tag) until `free` bytes are left in it."""
+    o = X.parse(X.to_json(raw))
+    e = o['extensions'][0]
+    need = 127 - e['dtd_offset'] - 18 * len(e['dtds']) - free
+    while need > 0:
+        n = min(need, 32)
+        if need - n == 1:
+            n -= 1
+        e['data_blocks'].append({'block': 'extended', 'extended_tag': 0x30, 'payload': 'aa' * (n - 2)})
+        need -= n
+    e['padding'] = ''
+    out = X.encode(o)
+    assert 127 - out[130] - 18 * len(e['dtds']) == free
+    return out
+
+
+class RoomTest(unittest.TestCase):
+    """What fits in an extension: its data blocks and detailed timings end at
+    byte 126 (byte 127 is the checksum), and a data block holds 31 bytes."""
+
+    def test_a_block_that_would_end_on_the_checksum_is_not_added(self):
+        # one byte short of the room a block needs: it used to go in, its last byte the checksum
+        for free, add, what in ((11, lambda r: X.add_dv(r, 1037), 'Dolby Vision'), (5, X.add_hdr10plus, 'HDR10+')):
+            with self.assertRaises(X.EditError, msg=what) as c:
+                add(filled(BUILTIN, free))
+            self.assertIn('first two blocks', str(c.exception))
+        got = X.add_dv(filled(BUILTIN, 12), 1037)              # exactly the room: to byte 126
+        self.assertEqual(got[128 + 2], 127)
+        self.assertEqual(got[128 + 115:128 + 127].hex(), 'eb0146d0004500825798a953', 'the whole block, as asked')
+        self.assertEqual(edit(got)['dv']['max_cdm2'], 1037)
+        got = X.add_hdr10plus(filled(BUILTIN, 6))
+        self.assertEqual(got[128 + 121:128 + 127].hex(), 'e5018b849001')
+
+    def test_a_detailed_timing_is_not_written_over(self):
+        raw = filled(SAMSUNG, 5)                               # three DTDs, 5 bytes free; HDR10+ takes 6
+        o = X.parse(X.to_json(raw))
+        with self.assertRaises(X.EditError) as c:
+            X.add_block(o, dict(X.DEFAULT_HDR10PLUS))
+        self.assertIn('1 byte more', str(c.exception))
+        self.assertEqual(X.encode(o), raw, 'and nothing changed')
+
+    def test_room_is_made_when_one_byte_is_missing(self):
+        # the block did not fit, so fit_block's steps run: a detailed timing the video block names goes
+        o = X.parse(X.to_json(SAMSUNG))
+        o['extensions'][0]['data_blocks'].append(dict(X.DEFAULT_HDR_STATIC, eotf=X.EOTF_SDR | X.EOTF_PQ))
+        o['extensions'][0]['padding'] = ''
+        raw = filled(X.encode(o), 5)                           # offers HDR10; HDR10+ takes 6 bytes
+        got = X.add_hdr10plus(raw)
+        e = X.parse(X.to_json(got))['extensions'][0]
+        self.assertEqual(len(e['dtds']), 2, 'one of three detailed timings made the room')
+        self.assertIn('HDR10+', E.summary(got)['hdr'])
+        self.assertEqual(got[128 + 127], (-sum(got[128:255])) & 0xFF)
+
+    def test_a_data_block_over_31_bytes_is_refused(self):
+        o = X.parse(X.to_json(SAMSUNG))
+        v = X.find(o, block='video')
+        have = {s['vic'] for s in v['svds']}
+        v['svds'] += [{'vic': n, 'native': False} for n in range(60, 100) if n not in have][:32 - len(v['svds'])]
+        for e in o['extensions']:
+            e['padding'], e['dtds'] = '', []
+        with self.assertRaises(X.EditError) as c:
+            X.encode(o)
+        self.assertIn('at most 31', str(c.exception))
+        v['svds'].pop()                                        # 31: the most
+        self.assertEqual(X.encode(o)[128 + 4], 0x40 | 31)
+        o = X.parse(X.to_json(SAMSUNG))
+        o['extensions'][0]['data_blocks'].append({'block': 'extended', 'extended_tag': 0x30, 'payload': 'aa' * 31})
+        o['extensions'][0]['padding'] = ''
+        with self.assertRaises(X.EditError):                   # an extended block: its tag byte counts
+            X.encode(o)
+
+    def many_modes(self, n, hf):
+        """SAMSUNG with `n` modes in its video block, and an HDMI Forum block if `hf`."""
+        o = X.parse(X.to_json(SAMSUNG))
+        e = o['extensions'][0]
+        v = X.find(o, block='video')
+        have = {s['vic'] for s in v['svds']}
+        v['svds'] += [{'vic': x, 'native': False} for x in (1, 2, 3, 6, 7, 17, 18, 21, 22, 33, 34, 39, 60, 61, 62, 63, 64,
+                                                             65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79)
+                      if x not in have][:n - len(v['svds'])]
+        if hf:
+            e['data_blocks'].append(dict(X.DEFAULT_HF_VSDB, max_tmds_char_rate_byte=0, scdc_present=False))
+        e['padding'] = ''
+        return X.encode(o)
+
+    def test_4k_for_a_display_with_many_modes(self):
+        got = X.add_4k(self.many_modes(26, True))              # 26 + 5: the most a video block holds
+        self.assertEqual(got[128 + 4], 0x40 | 31)
+        self.assertIn('3840x2160p', [m['mode'] for m in E.summary(got)['modes']])
+        for hf in (False, True):                               # 27 + 5 used to go out with a length of 0
+            raw = self.many_modes(27, hf)
+            with self.assertRaises(X.EditError):
+                X.add_4k(raw)
+
+    def test_4k_uses_the_room_there_is(self):
+        got = X.add_4k(SAMSUNG)                                # 34 bytes free: nothing has to go
+        e = X.parse(X.to_json(got))['extensions'][0]
+        self.assertEqual(len(e['dtds']), 3, 'every detailed timing kept')
+        self.assertEqual([m for m in E.summary(got)['modes'] if not m['mode'].startswith('3840')],
+                         E.summary(SAMSUNG)['modes'], "the display's own modes as they were")
+        o = X.parse(X.to_json(SAMSUNG))                        # and with nothing that could go
+        o['extensions'][0]['dtds'], o['extensions'][0]['flags']['native_dtd_count'] = [], 0
+        o['extensions'][0]['padding'] = ''
+        got = X.add_4k(X.encode(o))
+        self.assertEqual(E.summary(got)['modes'][0], {'mode': '3840x2160p', 'rates': [24, 25, 30, 50, 60]})
+
+    def short_hdmi(self):
+        """SAMSUNG with an HDMI block that ends at its physical address."""
+        o = X.parse(X.to_json(SAMSUNG))
+        h = X.hdmi_block(o)
+        for k in [k for k in h if k not in ('block', 'oui', 'vendor', 'kind', 'phys_addr')]:
+            del h[k]
+        o['extensions'][0]['padding'] = ''
+        return X.encode(o)
+
+    def test_4k_with_an_hdmi_block_that_ends_at_its_address(self):
+        got = X.add_4k(self.short_hdmi())
+        h = X.hdmi_block(X.parse(X.to_json(got)))
+        self.assertEqual(h['max_tmds_clock_byte'], 60, '300 MHz written')
+        self.assertEqual((h['phys_addr'], h['supports_ai'], h['dc_30bit']), ('3.0.0.0', False, False))
+        self.assertEqual(E.summary(got)['max_tmds_mhz'], 600)
+
+    def test_3d_with_an_hdmi_block_that_ends_at_its_address(self):
+        v = edit(self.short_hdmi(), 'features', {'threed': True})
+        self.assertTrue(v['features']['threed'])
+        v = edit(v['json'], 'features', {'threed': False})
+        self.assertFalse(v['features']['threed'])
+
+    def test_4k_by_hdmi_vic_is_4k(self):
+        # an HDMI 1.4 display's 2160p30 (HDMI_VIC 1, no CTA-861 VIC): it has 4K, and is copied as it is
+        o = X.parse(X.to_json(SAMSUNG))
+        h = X.hdmi_block(o)
+        h['hdmi_video_hex'] = '002001'                          # no 3D, one HDMI_VIC: 1
+        h['max_tmds_clock_byte'] = 60
+        o['extensions'][0]['padding'] = ''
+        raw = X.encode(o)
+        self.assertIn({'mode': '3840x2160p', 'rates': [30]}, E.summary(raw)['modes'])
+        self.assertEqual(X.add_4k(raw), raw)
+        # after the latencies, when the block has them; none without HDMI_Video_present
+        self.assertEqual(E.hdmi_vics(bytes.fromhex('6e030c001000003ca0010100400103')), [1, 3])
+        self.assertEqual(E.hdmi_vics(bytes.fromhex('68030c001000003c00')), [])
+
+    def three_blocks(self, room_in_second):
+        """BUILTIN with a third block (a CTA extension with nothing in it),
+        its second block full unless `room_in_second`."""
+        o = X.parse(X.to_json(BUILTIN if room_in_second else filled(BUILTIN, 0)))
+        o['extensions'].append({'type': 'cta-861', 'revision': 3, 'flags': dict(o['extensions'][0]['flags']),
+                                'dtd_offset': 4, 'data_blocks': [], 'dtds': [], 'padding': ''})
+        return X.encode(o)
+
+    def test_never_in_a_display_s_own_third_block(self):
+        raw = self.three_blocks(False)
+        self.assertEqual(len(raw), 384)
+        with self.assertRaises(X.EditError) as c:
+            X.add_dv(raw, 1037)
+        self.assertIn('first two blocks', str(c.exception))
+        got = X.add_dv(self.three_blocks(True), 1037)
+        self.assertIn(bytes.fromhex('46d000'), got[128:256])
+        self.assertNotIn(bytes.fromhex('46d000'), got[256:])
 
 
 if __name__ == '__main__':

@@ -202,6 +202,20 @@ def dtd_info(t):
     return {'clock_khz': clk, 'w': ha, 'h': va, 'hz': hz, 'interlaced': il}
 
 
+# HDMI 1.4's own 4K modes (HDMI_VIC, in the HDMI VSDB): (width, height, Hz).
+_HDMI_VIC = {1: (3840, 2160, 30), 2: (3840, 2160, 25), 3: (3840, 2160, 24), 4: (4096, 2160, 24)}
+
+
+def hdmi_vics(db):
+    """The HDMI_VICs of an HDMI VSDB (the data block, header byte included)."""
+    if len(db) < 9 or not db[8] & 0x20:           # no HDMI_Video_present
+        return []
+    i = 9 + (2 if db[8] & 0x80 else 0) + (2 if db[8] & 0xC0 == 0xC0 else 0)    # past the latencies
+    if len(db) < i + 2:
+        return []
+    return list(db[i + 2:i + 2 + (db[i + 1] >> 5)])
+
+
 def hf_version_at(t):
     """Where the version byte is in an HF-VSDB (after the OUI) / HF-SCDB payload."""
     return 3 if t == 3 else 2
@@ -265,8 +279,12 @@ def summary(data):
                 p, v = (db[1:] if t == 3 else db[2:]), hf_version_at(t)
                 if len(p) > v + 1: max_tmds = p[v + 1] * 5 or None
                 if len(p) > v + 3: frl = p[v + 3] >> 4
-            elif t == 3 and oui == OUI_HDMI and max_tmds is None and len(db) > 7:
-                max_tmds = db[7] * 5
+            elif t == 3 and oui == OUI_HDMI:
+                if max_tmds is None and len(db) > 7:
+                    max_tmds = db[7] * 5
+                for v in hdmi_vics(db):
+                    if v in _HDMI_VIC:
+                        add(*_HDMI_VIC[v])
     if dv: hdr.append('Dolby Vision')
     if hdr10p: hdr.append('HDR10+')
     order = lambda k: (-int(k.split('x')[1][:-1]), -int(k.split('x')[0]), k)

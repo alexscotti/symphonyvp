@@ -125,6 +125,33 @@ class ScreenTest(unittest.TestCase):
         edge = (h(reference) - hp) / 2
         return (edge if align == 'bottom' else -edge) + trim_pct / 100 * hp
 
+    def test_refreshes_do_not_cross(self):
+        # GET /api/screen reads the settings, a change turns the Screen off, and
+        # only then does the first one hand its placement on: the change's is last
+        self.mode('ratio', screen_ratio=2.4)
+        self.screen.set_client({'picture_ratio': 2.39})
+        self.assertIsNotNone(self.geo.auto)
+        inside, go, state = threading.Event(), threading.Event(), self.screen.state
+
+        def slow_state():
+            st = state()
+            if not inside.is_set():
+                inside.set()
+                go.wait(5)
+            return st
+        self.screen.state = slow_state
+        first = threading.Thread(target=self.screen.refresh)
+        first.start()
+        self.assertTrue(inside.wait(5))
+        self.mode('off')
+        second = threading.Thread(target=self.screen.refresh)
+        second.start()
+        time.sleep(0.2)
+        go.set()
+        first.join(5)
+        second.join(5)
+        self.assertIsNone(self.geo.auto, 'the Screen is off: no placement of the earlier state left')
+
     def test_shift_is_the_old_image_shift(self):
         for picture, ref, align, trim, zoom in ((2.39, 1.9, 'bottom', 0, 100), (2.39, 1.78, 'top', 0, 100),
                                                 (1.78, 1.78, 'bottom', 0, 100), (1.78, 1.78, 'bottom', 0, 97),
@@ -329,6 +356,13 @@ class AspectSwitchTest(unittest.TestCase):
             self.assertEqual(self.tmread('aspect_hold'), frames, setting)
         self.store.change(lambda d: d['processor'].update(screen_mode='off'))
         self.assertEqual(self.tmread('aspect_hold'), '0')
+
+    def test_placements_are_written_whole(self):
+        self.store.change(lambda d: d['processor'].update(screen_mode='ratio', screen_ratio=2.4))
+        self.screen.refresh()
+        run = os.path.dirname(self.screen.placements_path)
+        self.assertEqual([n for n in os.listdir(run) if n.startswith('placements')], ['placements'],
+                         'a file of its own for each write, renamed: none left behind')
 
     def test_placements_one_per_standard_ratio(self):
         self.screen.refresh()

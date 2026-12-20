@@ -299,7 +299,9 @@ function renderLive() {
     ['Measured', measuredText(s.measured)],
   ] : [['Signal', 'none']]);
   const o = s.output;
-  const g = { '2.2': 'gamma 2.2', '2.4': 'gamma 2.4', bt1886: 'BT.1886' }[activeProfile()?.display_gamma];
+  // an HDR10 output is PQ: Display Gamma is for the SDR outputs
+  const g = activeProfile()?.output_mode === 'hdr10' ? 'HDR10 (PQ)'
+    : { '2.2': 'gamma 2.2', '2.4': 'gamma 2.4', bt1886: 'BT.1886' }[activeProfile()?.display_gamma];
   const la = s.lookahead || {};
   kv($('#output-info'), [['Mode', o.mode], ['Format', o.colour_format ? `${o.colour_format}, ${o.depth}-bit` : null],
     ['Audio', audioText(s.audio)],
@@ -516,8 +518,9 @@ async function move(i, d) {
 }
 
 async function copyProfile(p) {
-  const r = await api('POST', '/api/profiles', { copy_from: p.id, name: `${p.name} copy` });
-  state.settings = r;
+  // a name is 40 characters at most: a long one is cut so " copy" still fits
+  try { state.settings = await api('POST', '/api/profiles', { copy_from: p.id, name: `${p.name.slice(0, 35).trim()} copy` }); }
+  catch (err) { toast(err.message); }
   renderProfiles();
 }
 

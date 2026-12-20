@@ -4,8 +4,10 @@
 
   python3 tests/test_vpapi.py
 """
+import http.client
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -15,6 +17,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'vpapi'))
+import remote  # noqa: E402
 import vpapi  # noqa: E402
 
 
@@ -285,7 +288,8 @@ class StoreTest(unittest.TestCase):
         s.change(lambda d: d['processor'].update(audio_offset=20))
         self.assertEqual(audio(), (1, 228))
         s.change(lambda d: d['processor'].update(audio_offset=-200, lookahead_ms=0))
-        self.assertEqual(audio(), (1, 0), 'never negative (vpaudio holds its least)')
+        self.assertEqual(audio(), (1, 50), "never less than vpaudio's least")
+        self.assertEqual(s.audio_delay_ms(), vpapi.AUDIO_DELAY_MIN_MS, 'what the status reports is what is held')
         s.change(lambda d: d['processor'].update(audio='off', audio_offset=0))
         self.assertEqual(audio(), (0, 58))
         path = os.path.join(self.run, 'audio.conf')
@@ -368,6 +372,62 @@ class StoreTest(unittest.TestCase):
         for bad in ({'seconds': 601}, {'seconds': -1}, {'seconds': 'x'}, {'seconds': True}, {}, None):
             with self.assertRaises(ValueError):
                 s.low_latency(bad)
+
+    def test_a_period_renewed_as_its_timer_fires_is_kept(self):
+        # the old period's timer has fired and waits for the lock while the renewal holds it
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        s.low_latency({'seconds': 0.1})
+        s.compare({'seconds': 1})
+        with s.lock:
+            time.sleep(1.3)
+            s.low_latency({'seconds': 60})
+            s.compare({'seconds': 60})
+        time.sleep(0.2)
+        self.assertGreater(s.low_latency_left(), 50, 'the renewal, not the old timer, decides')
+        self.assertGreater(s.compare_left(), 50)
+        self.assertIsNotNone(s.low_latency_timer)
+        self.assertIsNotNone(s.compare_timer)
+        s.low_latency({'seconds': 0})
+        s.compare({'seconds': 0})
+        self.assertEqual((s.low_latency_left(), s.compare_left()), (0, 0))
+
+    def old_store(self, **screen):
+        """A settings file as a box of before 2026-12-18 left it: today's
+        Screen settings gone, the old ones in their place."""
+        for path in (self.settings, self.settings + '.prev'):
+            if os.path.exists(path):
+                os.unlink(path)
+        d = vpapi.Store(self.settings, self.run, kernel_params=self.params).data
+        for k in ('screen_ratio', 'screen_narrower', 'screen_shift'):
+            del d['processor'][k]
+        d['processor'].update({'screen_reference': 1.78, 'screen_align': 'bottom', **screen})
+        with open(self.settings, 'w') as f:
+            json.dump(d, f)
+        return d
+
+    def screen_of(self, proc):
+        return tuple(proc[k] for k in ('screen_mode', 'screen_ratio', 'screen_narrower', 'screen_shift',
+                                       'screen_trim', 'screen_zoom'))
+
+    def test_old_screen_modes_are_read_as_todays_settings(self):
+        load = lambda: vpapi.Store(self.settings, self.run, kernel_params=self.params).data['processor']
+        for mode in ('stretch', 'panorama'):
+            self.old_store(screen_mode=mode, screen_trim=2, screen_zoom=90)
+            self.assertEqual(self.screen_of(load()), ('ratio', 1.78, mode, 'off', 0, 100),
+                             'Screen Ratio 1.78; the old mode had no Trim or Zoom')
+        self.old_store(screen_mode='anamorphic', screen_lens=1.25)
+        proc = load()
+        self.assertEqual((proc['screen_mode'], proc['screen_lens']), ('anamorphic', 1.25), 'as it was')
+        self.old_store(screen_mode='off', screen_reference=2.35)
+        self.assertEqual(self.screen_of(load()), ('off', 1.78, 'pillarbox', 'off', 0, 100),
+                         'the old settings of a mode not in use change nothing')
+
+    def test_a_stored_image_shift_mode_reads_as_off(self):
+        # as decided when Image Shift became a setting: the old mode is not carried over
+        self.old_store(screen_mode='shift', screen_reference=2.35, screen_align='top', screen_trim=0.5,
+                       screen_zoom=97)
+        proc = vpapi.Store(self.settings, self.run, kernel_params=self.params).data['processor']
+        self.assertEqual(self.screen_of(proc), ('off', 1.78, 'pillarbox', 'off', 0.5, 97))
 
     def test_lookahead_no_more_than_the_buffers_carry(self):
         tm = os.path.join(self.tmp.name, 'tonemap')
@@ -520,6 +580,9 @@ class ApiTest(unittest.TestCase):
         self.assertIn('display_peak', [e['key'] for e in s['profile']])
         self.assertEqual(s['groups'], ['DISPLAY', 'OUTPUT', 'PICTURE', 'CURVE SHAPE', 'DYNAMICS', 'MEASUREMENT'])
         self.assertTrue(all(e['group'] in s['groups'] for e in s['profile']))
+        self.assertEqual(s['processor_groups'], ['PROCESSING', 'AUDIO', 'INPUT', 'SCREEN', 'SCALING', '3D', 'LIGHT'])
+        for e in s['processor']:
+            self.assertIn(e['group'], s['processor_groups'], f"{e['key']}: a client drawing the groups shows it")
         code, st = self.call('GET', '/api/settings')
         self.assertEqual(code, 200)
         self.assertEqual(st['active_profile'], st['profiles'][0]['id'])
@@ -587,6 +650,9 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.call('PATCH', '/api/processor', {'audio_offset': 40})[0], 200)
         a = self.call('GET', '/api/status')[1]['audio']
         self.assertEqual(a['delay_ms'], a['picture_ms'] + 40)
+        self.assertEqual(self.call('PATCH', '/api/processor', {'audio_offset': -200})[0], 200)
+        a = self.call('GET', '/api/status')[1]['audio']
+        self.assertEqual((a['picture_ms'], a['delay_ms']), (188, 50), "vpaudio's least, not less")
         self.assertEqual(self.call('PATCH', '/api/processor', {'audio_offset': 900})[0], 400)
 
     def test_export_import_round_trip(self):
@@ -598,6 +664,20 @@ class ApiTest(unittest.TestCase):
         code, st = self.call('POST', '/api/import', data)
         self.assertEqual(code, 200)
         self.assertEqual(st['profiles'][0]['brightness'], 0.5)
+
+    def test_import_of_an_export_with_an_old_screen_mode(self):
+        code, raw = self.call('GET', '/api/export')
+        data = json.loads(raw) if isinstance(raw, bytes) else raw
+        for k in ('screen_ratio', 'screen_narrower', 'screen_shift'):
+            del data['processor'][k]
+        data['processor'].update(screen_mode='panorama', screen_reference=2.39, screen_align='bottom')
+        code, st = self.call('POST', '/api/import', data)
+        proc = st['processor']
+        self.assertEqual((code, proc['screen_mode'], proc['screen_ratio'], proc['screen_narrower'],
+                          proc['screen_shift']), (200, 'ratio', 1.78, 'panorama', 'off'))
+        data['processor'].update(screen_mode='shift')
+        proc = self.call('POST', '/api/import', data)[1]['processor']
+        self.assertEqual(proc['screen_mode'], 'off', 'the old Image Shift mode reads as Off')
 
     def test_import_keeps_the_store_id(self):
         sid = self.call('GET', '/api/settings')[1]['store_id']
@@ -649,6 +729,37 @@ class RobustnessTest(ApiTest):
         self.assertIn('broken on purpose', d['error'])
         self.assertEqual(self.call('GET', '/api/schema')[0], 200, 'the server still answers')
 
+    def test_a_body_not_read_does_not_break_the_next_request(self):
+        # a client that sends {} to an endpoint taking no body, on a connection it keeps
+        self.srv.edid = type('Edid', (), {'hotplug': lambda self: None})()
+        pid = self.call('GET', '/api/settings')[1]['profiles'][0]['id']
+        for method, path, want in (('POST', '/api/hotplug', 200), ('PUT', '/api/nothing', 404),
+                                   ('DELETE', f'/api/profiles/{pid}', 400), ('GET', '/api/schema', 200),
+                                   ('PATCH', '/api/nothing', 404)):
+            c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+            c.request(method, path, body=b'{"a": 1}', headers={'Content-Type': 'application/json'})
+            r = c.getresponse()
+            r.read()
+            self.assertEqual(r.status, want, f'{method} {path}')
+            c.request('GET', '/api/settings')
+            r = c.getresponse()
+            self.assertEqual((r.status, json.loads(r.read())['active_profile']), (200, pid),
+                             f'the request after {method} {path}, on the same connection')
+            c.close()
+
+    def test_a_long_body_not_read_ends_the_connection(self):
+        # more than is worth reading to drop it: answered, then the connection closed
+        with socket.create_connection(('127.0.0.1', self.port), timeout=5) as sk:
+            sk.sendall(b'PUT /api/nothing HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n'
+                       % (vpapi.DRAIN_MAX + 1))
+            got = b''
+            while True:
+                b = sk.recv(4096)
+                if not b:
+                    break
+                got += b
+        self.assertTrue(got.startswith(b'HTTP/1.1 404'), got[:40])
+
     def test_import_of_the_wrong_shape(self):
         code, d = self.call('POST', '/api/import', {'schema_version': vpapi.SCHEMA_VERSION, 'profiles': [1]})
         self.assertEqual(code, 400)
@@ -669,6 +780,32 @@ class RobustnessTest(ApiTest):
             self.assertEqual(self.call('PATCH', f'/api/profiles/{pid}', {'display_peak': 150})[0], 200, pid)
         self.assertEqual(self.call('POST', '/api/profiles', {'copy_from': 'nope'})[0], 404)
         self.assertEqual(self.call('POST', '/api/profiles', {'name': '   '})[0], 400)
+
+
+class RemoteScanTest(unittest.TestCase):
+    """POST /api/remote/scan answers as GET /api/remote does, a search running or not."""
+
+    def setUp(self):
+        self.saved = remote.devices, remote.info, remote.btctl
+        remote.devices = lambda which='': []
+        remote.info = lambda mac: {'mac': mac, 'hid': False, 'amazon': False}
+        remote.btctl = lambda *a, **k: ''
+
+    def tearDown(self):
+        remote.devices, remote.info, remote.btctl = self.saved
+
+    def test_a_second_scan_answers_the_whole_view(self):
+        r = remote.Remotes()
+        r.scan_until = time.monotonic() + 60       # a search is running
+        r.message = 'searching'
+        before = r.scan_id
+        v = r.scan()
+        self.assertEqual(set(v), set(r.view()), 'the fields the web page draws (paired, found) are there')
+        self.assertEqual((v['paired'], v['found'], v['scanning_s'], v['message']), ([], [], 60, 'searching'))
+        self.assertEqual(r.scan_id, before, 'no second search started')
+        r.scan_until, r.pairing = 0.0, 'AA:BB:CC:DD:EE:FF'
+        v = r.scan()
+        self.assertEqual((v['pairing'], v['scanning_s'], r.scan_id), (True, 1, before), 'nor while a remote is paired')
 
 
 class AtomicWriteTest(unittest.TestCase):

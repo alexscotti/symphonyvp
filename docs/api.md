@@ -50,10 +50,10 @@ controller can browse for that service instead of using the name.
 | `POST /api/active` | `{"id": id}` |
 | `PATCH /api/processor` | `{key: value}` of the processor settings (`edid_mode`) |
 | `POST /api/undo` | undo the last change (up to 20; not kept across restarts) |
-| `POST /api/import` | a file from `/api/export`: replaces everything (values outside the schema are repaired to defaults; a profile id that is not 1-32 letters, digits, `_` or `-`, or that repeats, gets a new one; a blank name becomes "Profile"). 400 for a file of another `schema_version` or shape |
+| `POST /api/import` | a file from `/api/export`: replaces everything (values outside the schema are repaired to defaults; a profile id that is not 1-32 letters, digits, `_` or `-`, or that repeats, gets a new one; a blank name becomes "Profile"; a file from before 2026-12-18 with `screen_mode` `stretch` or `panorama` gets the settings that place the picture the same today: `ratio` 1.78 with `screen_narrower` `stretch` or `panorama`; its `shift` mode reads as `off`). 400 for a file of another `schema_version` or shape |
 | `PUT /api/edid/custom` | the body is an EDID (raw bytes, 1 to 4 blocks of 128 with valid checksums), or `application/json` `{"json": ...}` from the editor; stored, and used when `edid_mode` is `custom`. Answers the new `/api/edid` |
 | `POST /api/update` | the body is a `.vpupdate` file (raw bytes). Answers 202 once received; it is then checked and installed in the background (`GET /api/update`), and the box restarts into it on trial. 400 when it cannot be received (no space) or stops arriving for 60 s (it is then abandoned), 409 when an update is already in progress or the version just installed is still on trial |
-| `POST /api/update/goback` | start the other slot's version (202; the box restarts). 409 when the other slot is empty or predates per-slot software |
+| `POST /api/update/goback` | start the other slot's version (202; the box restarts; a version that failed its trial before starts on trial again). 409 when the other slot is empty or predates per-slot software |
 | `POST /api/edid/decode` | body: an EDID file (raw bytes); answers as `GET /api/edid/*.json` |
 | `POST /api/edid/edit` | `{"json": ..., "op": "validate" \| "features" \| "dv", "set": {...}}`: `features` sets any of the feature flags (`{"hdr10": true}`), `dv` sets Dolby Vision v2 values (`max_cdm2`, `min_pq`, `backlt_cdm2`, `dm_version`, `interface`, `s444`, `yuv422`, `backlight_control`, `global_dimming`, `Rx`..`By`; snapped to what the block stores). Answers as `GET /api/edid/*.json`; 400 with the reason when the JSON does not make an EDID the input takes (at most 4 blocks) |
 | `POST /api/edid/encode` | `{"json": ...}`: the EDID file (a download) |
@@ -133,9 +133,9 @@ sets the output mode again) and `gamut_mapping` (for the last two: libplacebo's
 `desaturate`, `darken`, `clip`, applied through the output's 3D table, 17
 points an axis, which is on only while frames are tone mapped; or `matrix`,
 for `sdr709` only: the chip's own conversion without the table, exact inside
-BT.709 and cut off outside); applied within a second. Processor settings, in groups `INPUT`,
-`SCREEN`, `SCALING` and `3D`, after `PROCESSING` (`processor_groups` in the
-schema).
+BT.709 and cut off outside); applied within a second. Processor settings, in groups `AUDIO`,
+`INPUT`, `SCREEN`, `SCALING`, `3D` and `LIGHT`, after `PROCESSING` (`processor_groups` in the
+schema: every processor setting's group, in the order to show them).
 
 PROCESSING: `processing`, `on` (the default: the box tone maps) or `bypass`
 (the picture passed on as it arrives: the kernel's stock HDR handling, so HDR
@@ -169,7 +169,7 @@ worked out with 3.5 frames), `picture_measured` (true: `picture_ms` is
 measured), what an AVR's lip sync is set to when the sound
 does not go through the box, reported whether Audio is on or off, and sent as
 a `delay` event when it changes), `delay_ms` (what the sound is held: `picture_ms`
-and the offset), and from the audio service `state` (`running`, `starting`,
+and the offset, 50 ms at least), and from the audio service `state` (`running`, `starting`,
 `no_input`, `off`, or `not_running` when the service is not there), `rate`,
 `channels`, `kind` (`pcm`, `ac3`, `eac3`, `dts`, `dtshd`, `truehd`), `output`
 (`spdif`: the two channel path, `tdm`: the eight channel one), `measured_ms`

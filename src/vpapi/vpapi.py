@@ -67,6 +67,8 @@ PICTURE_BOX_FRAMES = 3.5
 # the measured delay is taken up when it moves this much (it wavers by 1 ms)
 PICTURE_LIVE_STEP_MS = 2
 LOOKAHEAD_RATE = 24                    # the rate assumed before any input is seen
+# vpaudio never holds the sound for less (src/vpaudio/logic.h, VA_DELAY_MIN_MS)
+AUDIO_DELAY_MIN_MS = 50
 
 # ---- the settings model ------------------------------------------------------
 # Only what the engine does today. Each entry: key, type, label, group,
@@ -326,7 +328,7 @@ PROCESSOR_SCHEMA = [
      'help': "What the HDMI input tells the source it can show. Follow Display: a copy "
              "of the display's EDID (HDMI OUT), following a change of display, with 4K "
              "added for a display that has none (the box scales the picture to it). Follow "
-             "Display (exact): the display's EDID exactly, with nothing added. Built-in: "
+             "Display (strict): the display's EDID exactly, with nothing added. Built-in: "
              'everything the input takes (up to 4K60, HDR10, HLG). Custom: an uploaded EDID. '
              'Dolby Vision and HDR10+ below decide what the others offer of those.'},
     {'key': 'screen_mode', 'group': 'SCREEN', 'label': 'Screen', 'type': 'choice',
@@ -623,6 +625,19 @@ SCHEMA_BY_KEY = {e['key']: e for e in PROFILE_SCHEMA}
 PROC_BY_KEY = {e['key']: e for e in PROCESSOR_SCHEMA}
 
 
+def old_screen(proc):
+    """A store's or an export's processor settings with the Stretch or
+    Panorama Screen mode of before 2026-12-18 in today's settings (the same
+    placement): Screen Ratio 1.78 with Narrower Pictures Stretch or Panorama
+    (they had no Trim or Zoom). Any other mode: `proc` as it is. The old
+    Image Shift mode (`shift`) is not carried over: it reads as Off."""
+    mode = proc.get('screen_mode')
+    if mode in ('stretch', 'panorama'):
+        return dict(proc, screen_mode='ratio', screen_ratio=1.78, screen_narrower=mode,
+                    screen_shift='off', screen_trim=0, screen_zoom=100)
+    return proc
+
+
 # ---- the store -----------------------------------------------------------------
 
 class Store:
@@ -668,10 +683,11 @@ class Store:
         out = self._fresh()
         if isinstance(d.get('store_id'), str) and re.fullmatch(r'[0-9a-f]{32}', d['store_id']):
             out['store_id'] = d['store_id']
+        proc = old_screen(d.get('processor', {}))
         for k, e in PROC_BY_KEY.items():
-            if k in d.get('processor', {}):
+            if k in proc:
                 try:
-                    out['processor'][k] = check_value(e, d['processor'][k])
+                    out['processor'][k] = check_value(e, proc[k])
                 except ValueError:
                     pass
         profiles, ids = [], set()
@@ -870,7 +886,10 @@ class Store:
         return round((self.lookahead_frames(rate) + PICTURE_BOX_FRAMES) * 1000 / rate)
 
     def audio_delay_ms(self, rate=None):
-        return max(0, self.picture_delay_ms(rate) + self.data['processor'].get('audio_offset', 0))
+        """What the sound is held: the picture's delay and the Audio Offset,
+        and never less than vpaudio holds it."""
+        return max(AUDIO_DELAY_MIN_MS,
+                   self.picture_delay_ms(rate) + self.data['processor'].get('audio_offset', 0))
 
     def write_audio(self):
         """vpaudio's file: whether it carries the sound, and the delay it holds
@@ -927,6 +946,8 @@ class Store:
 
     def _low_latency_end(self):
         with self.lock:
+            if self.low_latency_left() > 0:     # renewed while this timer waited for the lock
+                return
             self.low_latency_timer = None
             self.low_latency_until = 0.0
             self.write_engine()
@@ -1019,6 +1040,8 @@ class Store:
 
     def _compare_end(self):
         with self.lock:
+            if self.compare_left() > 0:         # started again while this timer waited for the lock
+                return
             self.compare_timer = None
             self.compare_until = 0.0
             self.write_kernel(self.active())
@@ -2943,6 +2966,10 @@ class Screen:
         self.client_ratio = None
         self.detected_ratio = None
         self.lock = threading.Lock()
+        # One refresh at a time (the kernel thread, a settings change, GET
+        # /api/screen): an older state never lands after a newer one. Taken
+        # with the store's lock held (on_change), never the other way round.
+        self.refresh_lock = threading.Lock()
 
     def state(self):
         proc = self.store.data['processor']
@@ -2960,9 +2987,10 @@ class Screen:
                 'shift': proc.get('screen_shift'), 'lens': proc.get('screen_lens'), 'placement': screen_placement(mode, ratio, proc)}
 
     def refresh(self):
-        st = self.state()
-        self.geometry.set_auto(st['placement'])
-        self.publish_placements(st)
+        with self.refresh_lock:
+            st = self.state()
+            self.geometry.set_auto(st['placement'])
+            self.publish_placements(st)
         return st
 
     def placements(self, st=None):
@@ -2985,10 +3013,7 @@ class Screen:
         try:
             if read_text(self.placements_path) == text:
                 return
-            os.makedirs(os.path.dirname(self.placements_path), exist_ok=True)
-            with open(self.placements_path + '.tmp', 'w') as f:
-                f.write(text)
-            os.replace(self.placements_path + '.tmp', self.placements_path)
+            write_atomic(self.placements_path, text)
         except OSError as e:
             print(f'vpapi: placements: {e}', flush=True)
 
@@ -3080,8 +3105,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'api_version': API_VERSION, 'processor': PROCESSOR_SCHEMA,
                                    'profile': PROFILE_SCHEMA,
                                    'groups': ['DISPLAY', 'OUTPUT', 'PICTURE', 'CURVE SHAPE', 'DYNAMICS', 'MEASUREMENT'],
-                                   'processor_groups': ['PROCESSING', 'INPUT', 'SCREEN', 'SCALING', '3D',
-                                                        'LIGHT']})
+                                   'processor_groups': ['PROCESSING', 'AUDIO', 'INPUT', 'SCREEN', 'SCALING',
+                                                        '3D', 'LIGHT']})
         if path == '/api/settings':
             return self.send_json(self.settings_view())
         if path == '/api/edid':
@@ -3575,11 +3600,31 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+class BodyReader:
+    """The request's stream, counting what a handler reads of the body."""
+
+    def __init__(self, stream):
+        self.stream, self.taken = stream, 0
+
+    def read(self, n=-1):
+        b = self.stream.read(n)
+        self.taken += len(b)
+        return b
+
+
+DRAIN_MAX = 1 << 20          # a body left unread is read and dropped up to this; a longer one ends the connection
+
+
 def _guard(fn):
     """A handler that fails still answers: 500 with the reason (and the
-    traceback in the log), unless the answer had begun."""
+    traceback in the log), unless the answer had begun. A request body the
+    handler did not read (an endpoint that takes none, an unknown path, a
+    refusal before the read) is read and dropped, so it is not taken for the
+    start of the next request on a kept connection."""
     def run(self):
         self.answered = False
+        stream = self.rfile
+        self.rfile = body = BodyReader(stream)
         try:
             return fn(self)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
@@ -3589,6 +3634,20 @@ def _guard(fn):
             self.close_connection = True
             if not self.answered:
                 self.fail(500, f'internal error: {e!r}')
+        finally:
+            self.rfile = stream
+            if not self.close_connection:
+                try:
+                    left = int(self.headers.get('Content-Length') or 0) - body.taken
+                except ValueError:
+                    left = -1
+                if 0 < left <= DRAIN_MAX:
+                    try:
+                        left -= len(stream.read(left))
+                    except OSError:
+                        pass
+                if left:
+                    self.close_connection = True
     return run
 
 

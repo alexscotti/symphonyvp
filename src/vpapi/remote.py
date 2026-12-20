@@ -101,13 +101,15 @@ class Remotes:
         remote sending IR: a remote reset on its side leaves a stale pairing here, and
         a stale pairing keeps it from pairing again)."""
         with self.lock:
-            if self.scan_until > time.monotonic() or self.pairing:
-                return self.view_nolock()
-            self.scan_id += 1                           # ours from here: a second request sees it running
-            me = self.scan_id
-            self.scan_until = time.monotonic() + SCAN_S
-            self.found = {}
-            self.message = 'Hold the remote\'s Home button for 10 seconds.'
+            running = self.scan_until > time.monotonic() or bool(self.pairing)
+            if not running:
+                self.scan_id += 1                       # ours from here: a second request sees it running
+                me = self.scan_id
+                self.scan_until = time.monotonic() + SCAN_S
+                self.found = {}
+                self.message = 'Hold the remote\'s Home button for 10 seconds.'
+        if running:                                     # the search going on, as GET /api/remote shows it
+            return self.view()
         if replace:
             for mac in devices('Paired'):
                 d = info(mac)
@@ -115,11 +117,6 @@ class Remotes:
                     btctl('remove', mac)                # connects a stale one for a moment
         threading.Thread(target=self._scan, args=(me,), daemon=True, name='remote-scan').start()
         return self.view()
-
-    def view_nolock(self):
-        left = max(0.0, self.scan_until - time.monotonic())
-        return {'scanning_s': max(round(left), 1 if left or self.pairing else 0), 'pairing': bool(self.pairing),
-                'message': self.message}
 
     def _scan(self, me):
         btctl('pairable', 'on')

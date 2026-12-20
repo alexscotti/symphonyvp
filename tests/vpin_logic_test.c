@@ -90,9 +90,28 @@ int main(void)
 			n += rate_watch_step(&w, i % 2 ? 2397 : 2398, 1080);
 		n += rate_watch_step(&w, 2400, 1080) + rate_watch_step(&w, 2397, 1080) + rate_watch_step(&w, 2400, 1080);
 		CHECK("rate_watch_steady", n == 0, "%d restarts", n);
+		/* nothing read at the start: three readings in a row start the capture
+		 * again (the output was not matched); once, not start after start */
 		rate_watch_start(&w, 0, 0);
-		CHECK("rate_watch_unknown_start", !rate_watch_step(&w, 2400, 1080) && !rate_watch_step(&w, 2400, 1080) &&
-		      !rate_watch_step(&w, 2400, 1080), "restarted");
+		r1 = rate_watch_step(&w, 2400, 1080); r2 = rate_watch_step(&w, 2400, 1080);
+		r3 = rate_watch_step(&w, 2400, 1080);
+		CHECK("rate_watch_unknown_start", !r1 && !r2 && r3, "%d %d %d", r1, r2, r3);
+		rate_watch_start(&w, 2400, 0);
+		n = 0;
+		for (int i = 0; i < 10; i++)
+			n += rate_watch_step(&w, 2400, 1080);
+		CHECK("rate_watch_unknown_twice", n == 0, "%d restarts", n);
+		rate_watch_start(&w, 2400, 1080);
+		rate_watch_start(&w, 0, 1080);
+		r1 = rate_watch_step(&w, 2400, 1080); r2 = rate_watch_step(&w, 0, 1080);
+		r3 = rate_watch_step(&w, 2400, 1080);
+		int r4 = rate_watch_step(&w, 2400, 1080), r5 = rate_watch_step(&w, 2400, 1080);
+		CHECK("rate_watch_unknown_in_a_row", !r1 && !r2 && !r3 && !r4 && r5, "%d %d %d %d %d", r1, r2, r3, r4, r5);
+		rate_watch_start(&w, 0, 0);
+		n = 0;
+		for (int i = 0; i < 10; i++)
+			n += rate_watch_step(&w, 0, 0);
+		CHECK("rate_watch_never_read", n == 0, "%d restarts", n);
 		rate_watch_start(&w, 6000, 1080);
 		rate_watch_step(&w, 6000, 2160); rate_watch_step(&w, 6000, 2160);
 		CHECK("rate_watch_lines", rate_watch_step(&w, 6000, 2160), "no restart");
@@ -283,6 +302,33 @@ int main(void)
 		CHECK("dv_crc_off_tvled", dv_crc_mask(2, 1, 1) == 0x82, "%x", dv_crc_mask(2, 1, 1));
 		CHECK("dv_crc_on_other_input", dv_crc_mask(0x82, 1, 0) == 2 && dv_crc_mask(0x82, 0, 1) == 2, "other");
 		CHECK("dv_crc_other_bits", dv_crc_mask(0x1102, 1, 1) == 0x1182 && dv_crc_mask(0x1182, 0, 0) == 0x1102, "bits");
+	}
+	{	/* a file's change stamp: each field by itself */
+		struct fstamp f = { 0 };
+		int first = fstamp_step(&f, 0, 0, 0, 0, 0), still = fstamp_step(&f, 0, 0, 0, 0, 0);
+		int made = fstamp_step(&f, 1, 100, 4000000, 2, 7), same = fstamp_step(&f, 1, 100, 4000000, 2, 7);
+		CHECK("fstamp_first_and_made", first && !still && made && !same, "%d %d %d %d", first, still, made, same);
+		/* written again in the same tick, by rename: only the inode tells */
+		int ino = fstamp_step(&f, 1, 100, 4000000, 2, 8), size = fstamp_step(&f, 1, 100, 4000000, 3, 8);
+		int nsec = fstamp_step(&f, 1, 100, 8000000, 3, 8), sec = fstamp_step(&f, 1, 101, 8000000, 3, 8);
+		CHECK("fstamp_each_field", ino && size && nsec && sec, "%d %d %d %d", ino, size, nsec, sec);
+		/* a sum of the fields would call these two the same */
+		fstamp_step(&f, 1, 100, 5, 10, 1);
+		CHECK("fstamp_not_summed", fstamp_step(&f, 1, 100, 10, 5, 1), "same");
+		int gone = fstamp_step(&f, 0, 0, 0, 0, 0), back = fstamp_step(&f, 1, 100, 10, 5, 1);
+		CHECK("fstamp_gone_and_back", gone && back, "%d %d", gone, back);
+	}
+	{	/* what the colour depth and format files ask: no file is the driver's own choice */
+		CHECK("tx_ask_no_file_is_automatic", tx_ask("", "") == tx_ask("0\n", "auto\n"), "%d %d",
+		      tx_ask("", ""), tx_ask("0\n", "auto\n"));
+		CHECK("tx_ask_changes", tx_ask("", "") != tx_ask("12\n", "auto\n") &&
+		      tx_ask("", "") != tx_ask("0\n", "422\n") && tx_ask("10\n", "auto\n") != tx_ask("12\n", "auto\n") &&
+		      tx_ask("12\n", "auto\n") != tx_ask("12\n", "422\n"), "alike");
+	}
+	{	/* "waiting" lines: not for a sleeping source's flips between no signal and unstable */
+		CHECK("waiting_flips_quiet", !waiting_say(0, 1, 1), "said");
+		CHECK("waiting_said", waiting_say(1, 1, 1) && waiting_say(0, 1, 0) && waiting_say(0, 0, 1) &&
+		      waiting_say(0, 0, 0), "quiet");
 	}
 	return fails != 0;
 }

@@ -128,6 +128,16 @@ static int read_file(const char *path, char *buf, size_t len)
 	return 0;
 }
 
+/* Has the file changed since the last look (logic.h, fstamp_step)? */
+static int file_changed(const char *path, struct fstamp *last)
+{
+	struct stat st;
+
+	if (stat(path, &st) != 0)
+		return fstamp_step(last, 0, 0, 0, 0, 0);
+	return fstamp_step(last, 1, st.st_mtim.tv_sec, st.st_mtim.tv_nsec, st.st_size, st.st_ino);
+}
+
 /* The vfm route capture -> video layer: through tonemap.ko's look-ahead hold
  * ("vptm") when it is loaded, else straight. Set before capture starts. */
 static void route_to_video(void)
@@ -338,6 +348,19 @@ static size_t drm_fb_size;
 static void osd_apply(int force);
 static int osd_px, osd_py, osd_pw, osd_ph;	/* the menu drawn last */
 static int osd_my, osd_mh;			/* the shift mask drawn last */
+static unsigned osd_size_h;			/* the layer's height vposd was told last */
+/* The framebuffer the output shows while a new one waits for its mode set:
+ * removed once that mode is set, the one in use again when it is not
+ * (fb_settle). Removed first, a mode set that then failed left the graphics
+ * layer with no buffer at all, and the menu drawn where nothing shows. */
+static struct {
+	int held;
+	uint32_t id, w, h, pitch, handle;
+	uint8_t *map;
+	size_t size;
+	int px, py, pw, ph, my, mh;
+	unsigned size_h;
+} fb_old;
 
 /* A fully transparent ARGB framebuffer of w x h, kept for the life of the
  * process: DRM removes a file's framebuffers when it is closed, which would
@@ -345,6 +368,66 @@ static int osd_my, osd_mh;			/* the shift mask drawn last */
 #define OSD_FILE "/run/symphonyvp/osd"		/* from vposd: the menu image */
 #define OSD_SIZE "/run/symphonyvp/osd_size"	/* to vposd: the layer's W H */
 
+static void osd_size_write(unsigned w, unsigned h)
+{
+	char sz[32];
+	FILE *f = fopen(OSD_SIZE ".tmp", "w");
+
+	osd_size_h = h;
+	if (!f)
+		return;
+	snprintf(sz, sizeof(sz), "%u %u\n", w, h);
+	fputs(sz, f);
+	fclose(f);
+	rename(OSD_SIZE ".tmp", OSD_SIZE);
+}
+
+/* After the mode set a new framebuffer was made for. shown: the old one goes
+ * (it and its buffer). Not shown: the new one goes, and the old one, which
+ * the output still shows, is the one in use again, with what is drawn on it. */
+static void fb_settle(int shown)
+{
+	uint32_t id = fb_old.id, handle = fb_old.handle;
+	uint8_t *map = fb_old.map;
+	size_t size = fb_old.size;
+
+	if (!fb_old.held)
+		return;
+	fb_old.held = 0;
+	if (!shown) {
+		id = drm_fb_id;
+		handle = drm_fb_handle;
+		map = drm_fb_map;
+		size = drm_fb_size;
+		drm_fb_id = fb_old.id;
+		drm_fb_w = fb_old.w;
+		drm_fb_h = fb_old.h;
+		drm_fb_pitch = fb_old.pitch;
+		drm_fb_handle = fb_old.handle;
+		drm_fb_map = fb_old.map;
+		drm_fb_size = fb_old.size;
+		osd_px = fb_old.px; osd_py = fb_old.py; osd_pw = fb_old.pw; osd_ph = fb_old.ph;
+		osd_my = fb_old.my; osd_mh = fb_old.mh;
+		if (drm_fb_id)
+			osd_size_write(drm_fb_w, fb_old.size_h);
+	}
+	if (map)
+		munmap(map, size);
+	if (id)
+		ioctl(drm_fd, DRM_IOCTL_MODE_RMFB, &id);
+	if (handle) {
+		/* RMFB alone leaves the buffer: each output size change leaked one
+		 * (33 MB at 4K) until capture got 7 buffers, not 16, and look-ahead
+		 * starved it (2 of 3 frames dropped). */
+		struct drm_mode_destroy_dumb dd = { .handle = handle };
+		ioctl(drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
+	}
+	if (!shown)
+		osd_apply(1);			/* a menu changed meanwhile */
+}
+
+/* A new buffer is in use (drawn on) from here, and shown by the mode set that
+ * follows; the caller then calls fb_settle. */
 static int drm_transparent_fb(uint32_t w, uint32_t h)
 {
 	if (drm_fb_id && drm_fb_w == w && drm_fb_h == h)
@@ -370,9 +453,17 @@ static int drm_transparent_fb(uint32_t w, uint32_t h)
 		ioctl(drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
 		return -1;
 	}
-	uint32_t old = drm_fb_id, old_handle = drm_fb_handle;
-	if (drm_fb_map)
-		munmap(drm_fb_map, drm_fb_size);
+	fb_old.held = 1;
+	fb_old.id = drm_fb_id;
+	fb_old.w = drm_fb_w;
+	fb_old.h = drm_fb_h;
+	fb_old.pitch = drm_fb_pitch;
+	fb_old.handle = drm_fb_handle;
+	fb_old.map = drm_fb_map;
+	fb_old.size = drm_fb_size;
+	fb_old.px = osd_px; fb_old.py = osd_py; fb_old.pw = osd_pw; fb_old.ph = osd_ph;
+	fb_old.my = osd_my; fb_old.mh = osd_mh;
+	fb_old.size_h = osd_size_h;
 	drm_fb_map = p != MAP_FAILED ? p : NULL;	/* kept: the on-screen menu draws here */
 	drm_fb_size = cd.size;
 	drm_fb_pitch = cd.pitch;
@@ -383,26 +474,8 @@ static int drm_transparent_fb(uint32_t w, uint32_t h)
 	/* the new buffer is zeroed: what was drawn on the old one is gone (cleared
 	 * in the new one's coordinates it wrote past its end) */
 	osd_px = osd_py = osd_pw = osd_ph = osd_my = osd_mh = 0;
-	if (old)
-		ioctl(drm_fd, DRM_IOCTL_MODE_RMFB, &old);
-	if (old_handle) {
-		/* RMFB alone leaves the buffer: each output size change leaked one
-		 * (33 MB at 4K) until capture got 7 buffers, not 16, and look-ahead
-		 * starved it (2 of 3 frames dropped). */
-		struct drm_mode_destroy_dumb dd = { .handle = old_handle };
-		ioctl(drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
-	}
-	{
-		char sz[32];
-		/* frame packing: vposd draws for one eye; osd_apply puts it in both */
-		snprintf(sz, sizeof(sz), "%u %u\n", w, out_3d == 1 && fp_eye ? (unsigned)fp_eye : h);
-		FILE *f = fopen(OSD_SIZE ".tmp", "w");
-		if (f) {
-			fputs(sz, f);
-			fclose(f);
-			rename(OSD_SIZE ".tmp", OSD_SIZE);
-		}
-	}
+	/* frame packing: vposd draws for one eye; osd_apply puts it in both */
+	osd_size_write(w, out_3d == 1 && fp_eye ? (unsigned)fp_eye : h);
 	osd_apply(1);				/* a new buffer: the menu again */
 	return 0;
 }
@@ -507,6 +580,7 @@ static int drm_set_mode(const char *name, int fractional, int fp)
 			logf_("vpin: output: the display offers no %s", name);
 			return -1;
 		}
+		int eye_was = fp_eye, gap_was = fp_gap;	/* the mode shown now: back when this one is not set */
 		fp_eye = fp ? m->vdisplay : 0;
 		fp_gap = fp ? m->vtotal - m->vdisplay : 0;
 		if (fp) {
@@ -528,6 +602,8 @@ static int drm_set_mode(const char *name, int fractional, int fp)
 			crtc_id = crtcs[0];
 		if (drm_transparent_fb(m->hdisplay, m->vdisplay) < 0) {
 			logf_("vpin: output: no framebuffer for %s: %s", name, strerror(errno));
+			fp_eye = eye_was;
+			fp_gap = gap_was;
 			return -1;
 		}
 		/* 23.976 / 29.97 / 59.94: the driver reads this connector property at
@@ -560,9 +636,13 @@ static int drm_set_mode(const char *name, int fractional, int fp)
 				}
 			}
 			logf_("vpin: output: setting %s: %s", name, strerror(e));
+			fp_eye = eye_was;
+			fp_gap = gap_was;
+			fb_settle(0);
 			return -1;
 		}
 mode_set:
+		fb_settle(1);
 		{
 			/* A mode set puts the transmitter's colorimetry label back to its
 			 * default (seen on the Cube: BT.709 after one, in the middle of
@@ -805,6 +885,12 @@ static const char *status_str(enum tvin_sig_status_e s)
 	}
 }
 
+/* No lock, and nothing to say why: the statuses a sleeping source flips between. */
+static int unlocked(enum tvin_sig_status_e s)
+{
+	return s == TVIN_SIG_STATUS_NULL || s == TVIN_SIG_STATUS_NOSIG || s == TVIN_SIG_STATUS_UNSTABLE;
+}
+
 /* signal_type bits 15-8: transfer characteristic (16 = SMPTE ST 2084, 18 = HLG). */
 static const char *eotf_str(unsigned int signal_type)
 {
@@ -851,20 +937,18 @@ static double now_s(void)
  * pixels (little-endian B G R A), placed on the graphics layer over the video;
  * "0 0 0 0" or no file clears it. Applied when the file changes, and again on
  * a new buffer (an output mode change). */
-static long long osd_stamp = -1;
+static struct fstamp osd_stamp;
 static long fp_shift;		/* frame packing out: the picture's shift in eye lines */
 
 static void osd_apply(int force)
 {
 	int px = osd_px, py = osd_py, pw = osd_pw, ph = osd_ph, my = osd_my, mh = osd_mh;
-	int eye2 = out_3d == 1 && fp_eye ? fp_eye + fp_gap : 0;	/* the second eye's first line */
-	struct stat st;
-	long long stamp = stat(OSD_FILE, &st) == 0 ?
-		st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec + st.st_size : 0;
+	/* the second eye's first line (0: a buffer that is not both eyes high) */
+	int eye2 = out_3d == 1 && fp_eye && 2 * fp_eye + fp_gap <= (int)drm_fb_h ? fp_eye + fp_gap : 0;
+	int changed = file_changed(OSD_FILE, &osd_stamp);
 
-	if (!drm_fb_map || (!force && stamp == osd_stamp))
+	if (!drm_fb_map || (!force && !changed))
 		return;
-	osd_stamp = stamp;
 	/* the old menu and mask off (clipped: never past the buffer) */
 	osd_clear(drm_fb_map, drm_fb_pitch, drm_fb_w, drm_fb_h, px, py, pw, ph);
 	if (eye2)
@@ -882,7 +966,7 @@ static void osd_apply(int force)
 				row[x] = 0xff000000;
 		}
 	}
-	FILE *f = stamp ? fopen(OSD_FILE, "rb") : NULL;
+	FILE *f = osd_stamp.present ? fopen(OSD_FILE, "rb") : NULL;
 	int x, y, w, h;
 	if (f && fscanf(f, "%d %d %d %d", &x, &y, &w, &h) == 4 && fgetc(f) == '\n' &&
 	    w > 0 && h > 0 && x >= 0 && y >= 0 && x + w <= (int)drm_fb_w && y + h <= (int)drm_fb_h &&
@@ -1172,15 +1256,6 @@ static int set_3d(int eye_h, int rate_x100, int may)
 	return 1;
 }
 
-/* A file's change stamp: mtime to the nanosecond (two writes in one second
- * are told apart), 0 when absent. */
-static long long mtime_of(const char *path)
-{
-	struct stat st;
-
-	return stat(path, &st) == 0 ? st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec : 0;
-}
-
 int main(int argc, char **argv)
 {
 	const char *dev = "/dev/vdin0";
@@ -1295,30 +1370,27 @@ int main(int argc, char **argv)
 		 * so the output mode is set the proven way, with capture stopped
 		 * (its buffers released). */
 		{
-			static long long depth_mtime = -1, stereo_mtime = -1, format_mtime = -1;
-			long long m = mtime_of(OUT_DEPTH);
+			static struct fstamp depth_stamp, format_stamp, stereo_stamp;
+			static int ask = -1;		/* what the two files asked for last (logic.h, tx_ask) */
+			int first = !stereo_stamp.seen;
 
-			if (m != depth_mtime) {		/* a new colour depth: the mode again */
-				if (depth_mtime != -1) {
+			/* a new colour depth or colour format: the mode again */
+			if (file_changed(OUT_DEPTH, &depth_stamp) | file_changed(OUT_FORMAT, &format_stamp)) {
+				char d[16] = "", f[16] = "";
+				int now;
+
+				read_file(OUT_DEPTH, d, sizeof(d));
+				read_file(OUT_FORMAT, f, sizeof(f));
+				now = tx_ask(d, f);
+				if (ask != -1 && now != ask) {
 					pending_force = 1;
 					restart_capture |= started;
 				}
-				depth_mtime = m;
+				ask = now;
 			}
-			m = mtime_of(OUT_FORMAT);
-			if (m != format_mtime) {	/* a new colour format: the same */
-				if (format_mtime != -1) {
-					pending_force = 1;
-					restart_capture |= started;
-				}
-				format_mtime = m;
-			}
-			m = mtime_of(STEREO);
-			if (m != stereo_mtime) {	/* 3D or 2D: only a packed input cares */
-				if (stereo_mtime != -1 && started && pic_h > 0 && src_h > pic_h)
-					restart_capture = 1;
-				stereo_mtime = m;
-			}
+			/* 3D or 2D: only a packed input cares */
+			if (file_changed(STEREO, &stereo_stamp) && !first && started && pic_h > 0 && src_h > pic_h)
+				restart_capture = 1;
 		}
 		/* A rate (23.976 <-> 24) or line count change the receiver's status
 		 * does not show (I8): its info once a second while capturing. */
@@ -1368,6 +1440,9 @@ int main(int argc, char **argv)
 						r[k] = rx_field(rx, "Frame Rate");
 				}
 				rate = median3(rate, r[0], r[1]);
+			} else {
+				rx[0] = 0;	/* nothing read: not the input before's */
+				src_w = src_h = 0;
 			}
 			int eye = fp_eye_height(info.fmt, vact);
 			cap_fp = eye != 0;
@@ -1402,11 +1477,16 @@ int main(int argc, char **argv)
 				cap_tvled = kind == 2 && !eye && !interlaced;
 				write_file(DV_META, cap_tvled ? "1" : "0");
 			}
-			if (cap_tvled != ipt_on && (cap_tvled || ipt_on == 1)) {
+			if (cap_tvled != ipt_on) {
+				/* also at the first start (-1), whatever the input: a run
+				 * before this one that did not end by itself left it on */
+				int was = ipt_on;
+
 				ipt_apply(cap_tvled);
-				logf_("vpin: Dolby Vision: %s", cap_tvled ?
-				      "a standard (TV-led) input: its picture read as I P T" :
-				      "no longer a standard input: the HDR block's own matrices");
+				if (cap_tvled || was == 1)
+					logf_("vpin: Dolby Vision: %s", cap_tvled ?
+					      "a standard (TV-led) input: its picture read as I P T" :
+					      "no longer a standard input: the HDR block's own matrices");
 			}
 			if (eye)
 				logf_("vpin: 3D: frame packed input, %d lines an eye", eye);
@@ -1414,13 +1494,18 @@ int main(int argc, char **argv)
 			pending_force = 0;
 			out_h = eye ? eye : out_height(vact, interlaced);	/* src_h stays the field */
 			out_rate = rate;
-			if (match && match_output(out_h, out_rate, force) < 0 && force && out_3d == 1) {
-				/* the 3D switch is not left on a plain mode: the left eye
-				 * in 2D, the 3D switch tried again at the next start */
-				write_file(TX_CONFIG, "3doff");
-				out_3d = -1;
-				fp_eye = fp_gap = 0;
-				logf_("vpin: 3D: the frame packed mode could not be set; 2D (left eye)");
+			if (match && force && (out_h <= 0 || out_rate <= 0)) {
+				pending_force = 1;	/* nothing read to set a mode by: owed to the next start */
+			} else if (match && match_output(out_h, out_rate, force) < 0 && force) {
+				pending_force = 1;	/* not set: the next start tries again */
+				if (out_3d == 1) {
+					/* the 3D switch is not left on a plain mode: the left
+					 * eye in 2D, the 3D switch tried again at the next start */
+					write_file(TX_CONFIG, "3doff");
+					out_3d = -1;
+					fp_eye = fp_gap = 0;
+					logf_("vpin: 3D: the frame packed mode could not be set; 2D (left eye)");
+				}
 			}
 			if (ioctl(fd, TVIN_IOC_START_DEC, &parm) < 0) {
 				logf_("vpin: TVIN_IOC_START_DEC: %s", strerror(errno));
@@ -1459,7 +1544,9 @@ int main(int argc, char **argv)
 				apply_geometry(1);	/* the input or output may have a new size */
 				apply_placements(1);
 			}
-		} else if (!started && changed) {
+		} else if (!started && changed &&
+			   waiting_say(info.fmt != cur.fmt || info.cfmt != cur.cfmt || info.signal_type != cur.signal_type ||
+				       info.fps != cur.fps, unlocked(cur.status), unlocked(info.status))) {
 			describe("waiting", &info);
 		}
 		switch (fp422_step(&f422, started, cap_fp, cap_422, now_s())) {
@@ -1561,21 +1648,16 @@ int main(int argc, char **argv)
 			}
 		}
 		{
-			static long long geo_mtime = -1;
-			long long m = mtime_of(GEOMETRY);
+			static struct fstamp geo_stamp;
 
-			if (m != geo_mtime) {
-				geo_mtime = m;
+			if (file_changed(GEOMETRY, &geo_stamp))
 				apply_geometry(0);
-			}
 		}
 		{
-			static long long place_mtime = -1;
+			static struct fstamp place_stamp;
 			static int place_3d = -1;
-			long long m = mtime_of(PLACEMENTS);
 
-			if (m != place_mtime || out_3d != place_3d) {
-				place_mtime = m;
+			if (file_changed(PLACEMENTS, &place_stamp) || out_3d != place_3d) {
 				place_3d = out_3d;
 				apply_placements(0);
 			}
@@ -1593,6 +1675,8 @@ int main(int argc, char **argv)
 
 	if (started && ioctl(fd, TVIN_IOC_STOP_DEC) < 0)
 		logf_("vpin: TVIN_IOC_STOP_DEC: %s", strerror(errno));
+	if (ipt_on == 1)
+		ipt_apply(0);		/* not left for whatever is captured next */
 	if (ioctl(fd, TVIN_IOC_CLOSE) < 0)
 		logf_("vpin: TVIN_IOC_CLOSE: %s", strerror(errno));
 	close(fd);

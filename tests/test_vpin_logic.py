@@ -42,7 +42,8 @@ class VpinLogicTest(unittest.TestCase):
                 self.assertEqual(self.results[n][0], 'ok', self.results[n][1])
 
     def test_rates(self):
-        self.check('rate_class', 'rate_60_not_fractional', 'median3', 'rate_watch_measured_60', 'rate_watch_three', 'rate_watch_steady', 'rate_watch_unknown_start', 'rate_watch_lines')
+        self.check('rate_class', 'rate_60_not_fractional', 'median3', 'rate_watch_measured_60', 'rate_watch_three', 'rate_watch_steady', 'rate_watch_unknown_start', 'rate_watch_unknown_twice', 'rate_watch_unknown_in_a_row',
+                   'rate_watch_never_read', 'rate_watch_lines')
 
     def test_3d_422_flag(self):
         self.check('fp422_cycle', 'fp422_444_never')
@@ -67,6 +68,15 @@ class VpinLogicTest(unittest.TestCase):
 
     def test_colour_depth(self):
         self.check('tx_attr_depths', 'tx_attr_automatic')
+
+    def test_file_change_stamps(self):
+        self.check('fstamp_first_and_made', 'fstamp_each_field', 'fstamp_not_summed', 'fstamp_gone_and_back')
+
+    def test_colour_files_first_seen(self):
+        self.check('tx_ask_no_file_is_automatic', 'tx_ask_changes')
+
+    def test_waiting_lines(self):
+        self.check('waiting_flips_quiet', 'waiting_said')
 
     def test_menu_cleared_inside_the_buffer(self):
         self.check('osd_clear_clipped')

@@ -16,7 +16,29 @@
 #     journalctl --list-boots shows it) and why the box restarted
 #     (vp_reboot_mode from the bootloader: normal, kernel_panic,
 #     watchdog_reboot, cold_boot, ...).
+#
+#   vplogs --next <dir> <reason>   only the numbering: says where the next
+#                                  record in <dir> goes (tests/test_vplogs.py)
 set -u
+
+# The next record's directory in $1, for the reason $2: one above the highest
+# number there. The numbers are read without their leading zeros: with them
+# the shell takes 0008 for an octal number, which it is not, and every record
+# after the eighth went to "-<reason>", unnumbered, over the last one.
+next_record() {
+  n=$(ls "$1" | sed -n 's/^0*\([0-9][0-9]*\)-.*/\1/p' | sort -n | tail -1)
+  printf '%s/%04d-%s\n' "$1" $(( ${n:-0} + 1 )) "$2"
+}
+# Records left unnumbered that way (the newest of each reason) get the next
+# numbers, so they are shown and kept like the others.
+renumber() {
+  for old in "$1"/-*; do
+    [ -d "$old" ] || continue
+    mv "$old" "$(next_record "$1" "${old##*/-}")"
+  done
+}
+if [ "${1:-}" = --next ]; then renumber "$2"; next_record "$2" "$3"; exit 0; fi
+
 J=/storage/.cache/log/journal
 C=/storage/.vp-crash
 mode=$(sed -n 's/.*vp_reboot_mode=\([a-z_]*\).*/\1/p' /proc/cmdline)
@@ -36,13 +58,13 @@ if [ ! -L /var/log/journal ]; then rm -rf /var/log/journal; ln -s "$J" /var/log/
 systemctl restart systemd-journald
 journalctl --flush
 
+renumber "$C"
 echo "$boot $mode" >> "$C/boots.log"
 tail -n 500 "$C/boots.log" > "$C/boots.log.new" && mv "$C/boots.log.new" "$C/boots.log"
 
 dmesg_recs=$(ls /sys/fs/pstore/ 2>/dev/null | grep '^dmesg-')
 if { [ "$mode" != normal ] && [ "$mode" != cold_boot ]; } || [ -n "$dmesg_recs" ]; then
-  n=$(ls "$C" | sed -n 's/^\([0-9]*\)-.*/\1/p' | sort -n | tail -1)
-  d="$C/$(printf %04d $(( ${n:-0} + 1 )))-$mode"
+  d=$(next_record "$C" "$mode")
   mkdir -p "$d"
   cp /sys/fs/pstore/* "$d/" 2>/dev/null
   # the boot that crashed is the one before this one

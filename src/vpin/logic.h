@@ -100,6 +100,7 @@ static inline void osd_clear(uint8_t *map, size_t pitch, int w, int h, int x, in
 struct rate_watch {
 	int rate_x100, lines;	/* what capture started with */
 	int differ;		/* readings in a row that differ */
+	int blind;		/* starts in a row with nothing read */
 };
 
 static inline void rate_watch_start(struct rate_watch *w, int rate_x100, int lines)
@@ -107,19 +108,78 @@ static inline void rate_watch_start(struct rate_watch *w, int rate_x100, int lin
 	w->rate_x100 = rate_x100;
 	w->lines = lines;
 	w->differ = 0;
+	w->blind = rate_x100 > 0 && lines > 0 ? 0 : w->blind + 1;
 }
 
 /* 1: restart the capture */
 static inline int rate_watch_step(struct rate_watch *w, int rate_x100, int lines)
 {
-	if (rate_x100 <= 0 || lines <= 0 || w->rate_x100 <= 0 || w->lines <= 0)
-		return 0;			/* nothing read, now or at the start */
+	if (rate_x100 <= 0 || lines <= 0) {
+		if (w->rate_x100 <= 0 || w->lines <= 0)
+			w->differ = 0;
+		return 0;			/* nothing read now */
+	}
+	/* Nothing read at the start: the output was not matched to this input.
+	 * Three readings in a row start the capture again, which reads them.
+	 * Once only: a start that reads nothing again is left as it is (never
+	 * a capture that restarts for ever). */
+	if (w->rate_x100 <= 0 || w->lines <= 0)
+		return w->blind == 1 && ++w->differ >= 3;
 	if (same_rate_class(rate_x100, w->rate_x100) && lines == w->lines) {
 		w->differ = 0;
 		return 0;
 	}
 	return ++w->differ >= 3;
 }
+
+/* A file's change stamp: its time to the nanosecond, its size and its inode,
+ * each compared by itself. The writers replace their files by rename, so the
+ * inode moves with every write, also with two in one tick of the clock (the
+ * time of a file in /run moves once a tick). */
+struct fstamp {
+	int seen;		/* looked at before */
+	int present;
+	long long sec, nsec, size, ino;
+};
+
+/* 1: the file is not as it was at the last look (the first look: 1) */
+static inline int fstamp_step(struct fstamp *last, int present, long long sec, long long nsec, long long size,
+			      long long ino)
+{
+	int same = last->seen && last->present == present &&
+		   (!present || (last->sec == sec && last->nsec == nsec && last->size == size && last->ino == ino));
+
+	last->seen = 1;
+	last->present = present;
+	last->sec = sec;
+	last->nsec = nsec;
+	last->size = size;
+	last->ino = ino;
+	return !same;
+}
+
+/* What the colour depth and colour format files ask of the output, as one
+ * number (the two tx_attr_string takes). No file reads as 0 and "", the
+ * driver's own choice: at boot vpapi writes the files a moment after vpin's
+ * first look, and that is a change only when they ask for something. */
+static inline int tx_ask(const char *depth, const char *format)
+{
+	int d = atoi(depth);
+
+	if (d != 8 && d != 10 && d != 12)
+		d = 0;
+	return d * 2 + !strncmp(format, "422", 3);
+}
+
+/* While no capture runs: is a change of the receiver's report worth a log
+ * line? Not a status that only moves among the ones without a lock (none, no
+ * signal, unstable): a source in standby flips between them for as long as it
+ * sleeps (measured 2026-12-08), and the journal is kept on the stick. */
+static inline int waiting_say(int other_changed, int was_unlocked, int is_unlocked)
+{
+	return other_changed || !(was_unlocked && is_unlocked);
+}
+
 /* The output height for an input of `vactive` lines: the receiver counts an
  * interlaced input's FIELD (1080i: Interlace 1, Vactive 540, measured
  * 2026-12-08 from an Oppo at 1080i 59.94, which went out as 480p60), so its

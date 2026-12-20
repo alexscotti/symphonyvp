@@ -167,7 +167,9 @@ shot's own figure from the metadata (steady through the shot, a new figure
 is a scene cut), each shot is mapped with Dolby's own curve for it unless
 **Dolby Vision Curve** (Settings) is As Curve, the black bars are the ones
 the metadata names, and the colourist's trims are applied unless **Dolby Vision Trims** (Settings) is
-Off. Look-ahead works as for HDR10. The metadata only arrives whole if the player sends the
+Off. Look-ahead works as for HDR10. The box's receiver reads the metadata
+as each frame arrives, and that reading is used when the stored picture
+no longer carries it. The metadata only arrives whole if the player sends the
 picture without converting it to 4:2:2 on the way; if no frame arrives whole
 the box makes the player start its output again, once, and
 the status then says the picture is damaged (`dolby_vision_picture` in the

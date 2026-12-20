@@ -24,12 +24,19 @@
  * offers these frames as "dv_vdin", not "vdin0": the capture's starter puts
  * the hold in that path too (vfm "dvhdmiin").
  *
+ * vdin reads the packets itself as the frame arrives (CRC checked) and keeps
+ * the payload with the buffer; the hold asks for it as it takes each frame
+ * (VFRAME_EVENT_RECEIVER_GET_AUX_DATA to "dv_vdin"). When the picture's own
+ * bits give no payload, that one is used: the stored picture can arrive
+ * without them while vdin read them whole (read_frame).
+ *
  *   /sys/module/tonemap/parameters/dv_meta          1: read; 0 (default): off
- *   /sys/module/tonemap/parameters/dv_meta_state    "ok N bad M run R size S last E WxH other O m P"
+ *   /sys/module/tonemap/parameters/dv_meta_state    "ok N bad M run R size S last E WxH other O m P hw H"
  *       frames with whole metadata, without, the frames without in a row now,
  *       the last payload's size, the last failure (dvmeta_math.h's DVM_E_),
  *       the frame size, frames not read because they were described another
- *       way, where M was last found (dvmeta_math.h's DVM_M_)
+ *       way, where M was last found (dvmeta_math.h's DVM_M_), and of the
+ *       whole ones those whose payload is vdin's own reading (below)
  *   /sys/module/tonemap/parameters/dv_meta_payload  the last good payload, hex
  *   /sys/module/tonemap/parameters/dv_meta_grab     1: keep the next frame read
  *       without whole metadata, 2: the next with; 0 again once kept
@@ -51,6 +58,7 @@
 #include <linux/string.h>
 #include <linux/wait.h>
 #include <linux/amlogic/media/vfm/vframe.h>
+#include <linux/amlogic/media/vfm/vframe_provider.h>
 #include <linux/amlogic/media/codec_mm/codec_mm.h>
 
 #include "tonemap_uapi.h"
@@ -75,11 +83,18 @@ MODULE_PARM_DESC(dv_meta_grab, "keep the next frame's top lines for /proc/tonema
 static u8 *grab;			/* the kept top lines */
 static size_t grab_len;
 
+/* vdin's provider for a Dolby Vision input, and the size its answer has when
+ * no packet of the frame had a right CRC (vdin_ctl.c, vdin_dolby_buffer_update) */
+#define VDIN_DV_PROVIDER "dv_vdin"
+#define DVM_HW_BAD 4
 #define DV_PENDING 8
 static struct dv_pend {
 	unsigned long phys;
 	u32 stride, w, h, seq;
+	int hw_size;			/* the receiver's own reading of it: payload bytes, 0 none */
+	u8 hw[DVM_MAX_PAYLOAD];
 } pending[DV_PENDING];			/* captured frames not read yet, oldest first */
+static u8 *hw_now;			/* the thread's copy of the frame being read's hw */
 static unsigned int p_head, p_count;
 #define DV_L1_RING 64
 static struct {
@@ -91,6 +106,7 @@ static DEFINE_SPINLOCK(m_lock);
 static DECLARE_WAIT_QUEUE_HEAD(m_wait);
 static struct task_struct *worker;
 static unsigned long n_ok, n_bad, n_run, n_other;	/* n_other: frames described another way */
+static unsigned long n_hw;		/* of n_ok, frames whose payload is the receiver's reading */
 static u8 *pkts, *payload;
 static u32 m_pos = DVM_M_RGB;		/* where the last good frame had M (the thread's) */
 static const u32 m_ways[] = { DVM_M_RGB, DVM_M_YCC, DVM_M_RGB | DVM_M_PLAIN, DVM_M_YCC | DVM_M_PLAIN };
@@ -112,11 +128,23 @@ void dvmeta_frame(struct vframe_s *vf, u32 seq)
 	if (p_count < DV_PENDING) {
 		struct dv_pend *p = &pending[(p_head + p_count) % DV_PENDING];
 
+		struct provider_aux_req_s req = { .vf = vf };
+
 		p->phys = c->phy_addr;
 		p->stride = c->width;
 		p->w = vf->width;
 		p->h = vf->height;
 		p->seq = seq;
+		/* The receiver's own reading of this frame's metadata (vdin reads
+		 * the packets as they arrive, CRC checked, and keeps the payload
+		 * by buffer until the buffer is written again): a payload, or 4
+		 * bytes when no packet had a right CRC, or nothing. */
+		p->hw_size = 0;
+		vf_notify_provider_by_name(VDIN_DV_PROVIDER, VFRAME_EVENT_RECEIVER_GET_AUX_DATA, &req);
+		if (req.aux_buf && req.aux_size > DVM_HW_BAD && req.aux_size <= DVM_MAX_PAYLOAD) {
+			memcpy(p->hw, req.aux_buf, req.aux_size);
+			p->hw_size = req.aux_size;
+		}
 		p_count++;
 	} else {
 		n_other++;		/* the thread is behind: this frame goes unread */
@@ -159,7 +187,7 @@ void dvmeta_reset(void)
 {
 	unsigned long flags;
 
-	n_ok = n_bad = n_run = n_other = 0;
+	n_ok = n_bad = n_run = n_other = n_hw = 0;
 	spin_lock_irqsave(&m_lock, flags);
 	p_head = p_count = 0;
 	memset(l1_of, 0, sizeof(l1_of));
@@ -168,7 +196,7 @@ void dvmeta_reset(void)
 	scnprintf(dv_meta_state, sizeof(dv_meta_state), "idle");
 }
 
-static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq)
+static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq, int hw_size)
 {
 	u32 lines = dvm_lines(w, DVM_MAX_PKTS), n, i;
 	u8 *base;
@@ -196,6 +224,20 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq)
 			r = r2;
 			m_pos = m_ways[i];
 		}
+	}
+	/* Not in the picture's bits: the receiver's own reading of the frame.
+	 * vdin reads every packet as it arrives (CRC checked) and then stores a
+	 * picture whose low bits no longer carry them: 2026-12-19 an AM9's
+	 * TV-led John Wick 3 and 1917 read whole by vdin on every frame (meta
+	 * crc right, 150 bytes, equal to the player's core3 metadata) while not
+	 * one packet was in the stored frame's top 64 lines, in any bit or
+	 * position (only a black frame at a seek kept them). Before this the
+	 * picture counted as damaged, the input was re-announced and the
+	 * readings stood still until the source went away. */
+	if (r < 0 && hw_size > 0 && hw_size <= DVM_MAX_PAYLOAD) {
+		memcpy(payload, hw_now, hw_size);
+		r = hw_size;
+		n_hw++;
 	}
 	/* still the same frame? (shown and given back, vdin may be writing the next into it) */
 	if (!hold_is_queued(seq) && r < 0)
@@ -229,8 +271,8 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq)
 		n_bad++;
 		n_run++;
 	}
-	scnprintf(dv_meta_state, sizeof(dv_meta_state), "ok %lu bad %lu run %lu size %d last %d %ux%u other %lu m %u",
-		  n_ok, n_bad, n_run, r > 0 ? r : 0, r > 0 ? 0 : r, w, h, n_other, m_pos);
+	scnprintf(dv_meta_state, sizeof(dv_meta_state), "ok %lu bad %lu run %lu size %d last %d %ux%u other %lu m %u hw %lu",
+		  n_ok, n_bad, n_run, r > 0 ? r : 0, r > 0 ? 0 : r, w, h, n_other, m_pos, n_hw);
 }
 
 static int dvmeta_thread(void *arg)
@@ -238,6 +280,7 @@ static int dvmeta_thread(void *arg)
 	while (!kthread_should_stop()) {
 		unsigned long flags, phys = 0;
 		u32 stride = 0, w = 0, h = 0, seq = 0;
+		int hw_size = 0;
 		bool have;
 
 		wait_event_interruptible(m_wait, p_count || kthread_should_stop());
@@ -247,12 +290,15 @@ static int dvmeta_thread(void *arg)
 			struct dv_pend *p = &pending[p_head];
 
 			phys = p->phys; stride = p->stride; w = p->w; h = p->h; seq = p->seq;
+			hw_size = p->hw_size;
+			if (hw_size > 0)
+				memcpy(hw_now, p->hw, hw_size);
 			p_head = (p_head + 1) % DV_PENDING;
 			p_count--;
 		}
 		spin_unlock_irqrestore(&m_lock, flags);
 		if (have)
-			read_frame(phys, stride, w, h, seq);
+			read_frame(phys, stride, w, h, seq, hw_size);
 	}
 	return 0;
 }
@@ -320,10 +366,12 @@ int dvmeta_init(void)
 	}
 	pkts = kmalloc(DVM_MAX_PKTS * DVM_PKT, GFP_KERNEL);
 	payload = kmalloc(DVM_MAX_PAYLOAD, GFP_KERNEL);
-	if (!pkts || !payload) {
+	hw_now = kmalloc(DVM_MAX_PAYLOAD, GFP_KERNEL);
+	if (!pkts || !payload || !hw_now) {
 		kfree(pkts);
 		kfree(payload);
-		pkts = payload = NULL;
+		kfree(hw_now);
+		pkts = payload = hw_now = NULL;
 		return -ENOMEM;
 	}
 	worker = kthread_run(dvmeta_thread, NULL, "vp_dvmeta");
@@ -333,7 +381,8 @@ int dvmeta_init(void)
 		worker = NULL;
 		kfree(pkts);
 		kfree(payload);
-		pkts = payload = NULL;
+		kfree(hw_now);
+		pkts = payload = hw_now = NULL;
 		return e;
 	}
 	return 0;
@@ -351,5 +400,6 @@ void dvmeta_exit(void)
 	}
 	kfree(pkts);
 	kfree(payload);
-	pkts = payload = NULL;
+	kfree(hw_now);
+	pkts = payload = hw_now = NULL;
 }

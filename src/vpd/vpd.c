@@ -329,7 +329,6 @@ struct opts {
 	double la_open;		/* look-ahead: a peak held fewer frames than this is not risen to (1: every peak) */
 	double la_fall;		/* look-ahead: a fall inside a scene takes this many times Smoothing's frames */
 	double governor;	/* the most the curve changes on a frame not a cut, % (0: no limit) */
-	double governor_cut;	/* ... and at a cut, times (0: no limit; 1: as any frame) */
 	double peak_limit;	/* the measured peak is at most: 0 itself, 1 MaxCLL, 2 the mastering peak */
 	double dv_peak;		/* a standard Dolby Vision picture: 1 its own shot peak is the peak, 0 the measured one */
 	double dv_trim;		/* ... 1: its trims (level 2) are applied to the curve; 0 (default): not */
@@ -428,7 +427,6 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "la_open", &o->la_open, 1, 5 },
 		{ "la_fall", &o->la_fall, 1, 50 },
 		{ "governor", &o->governor, 0, 100 },
-		{ "governor_cut", &o->governor_cut, 0, 10 },
 		{ "peak_limit", &o->peak_limit, 0, 2 },
 		{ "dv_peak", &o->dv_peak, 0, 1 },
 		{ "dv_trim", &o->dv_trim, 0, 1 },
@@ -845,7 +843,6 @@ struct step {
 	double boost_ev;	/* Dark Scene Boost given to this frame, stops */
 	double curve_avg_pq;	/* the average the curve is made for (of what the gain is indexed by) */
 	int la_break;		/* the look-ahead starts a new scene here (la_cut) */
-	int gap;		/* a gap in the frames (a pause, a seek, a new source): nothing carried over */
 	double omax;		/* the curve's output at the frame's peak, share of white */
 	double olev;		/* the same at light_percentile (-1: not asked) */
 	int cut;
@@ -1163,7 +1160,6 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	memcpy(e->prev_hist, f->hist, sizeof(e->prev_hist));
 	e->have_hist = 1;
 	e->prev_far = gap ? 1 : far;
-	r->gap = gap;
 	if (dv_cut || hp_cut)
 		gap = 1;
 	if (gap && e->s_peak >= 0) {
@@ -2231,15 +2227,10 @@ static char *json_val(char *line, const char *key)
  * boundary the curve changes by at most `governor` percent at any level the
  * frame before showed (its raw peak and below): a step there is a step in the
  * picture. Above it, levels nothing was shown at take the new curve (a flare
- * entering is not held back), kept rising. Saturation the same. At a cut it
- * changes by at most governor_cut times at once, the rest at the governor's
- * rate: a cut between shots of one scene no longer jumps the picture (Mad
- * Max: Fury Road 10:48.8, a dark shot with a sun glint after a 92-nit one:
- * 3.4x darker on the cut's frame). After a gap or a source change the curve
- * is taken as it is. The engine's own state is untouched: held back, the
- * curve catches up at the limit. */
+ * entering is not held back), kept rising. Saturation the same. At a cut, a
+ * gap or a source change the curve is taken as it is. The engine's own state
+ * is untouched: held back, the curve catches up at the limit. */
 #define GOVERNOR 3
-#define GOVERNOR_CUT 1.5
 struct gov {
 	int have;
 	double g[VP_TM_POINTS];		/* the gains last sent */
@@ -2253,23 +2244,19 @@ static void gov_reset(struct gov *gv)
 	gv->have = 0;
 }
 
-/* Governs c in place; boundary: 0 none, 1 a cut, 2 a gap or a new source.
- * *raw_step / *step (if not NULL): the largest change (ln) asked for / sent
- * at a governed level. */
+/* Governs c in place; *raw_step / *step (if not NULL): the largest change
+ * (ln) asked for / sent at a governed level. */
 static void govern(struct gov *gv, const struct opts *o, struct vp_tm_curve *c, int boundary,
 		   double raw_peak_nits, double light_share, double *raw_step, double *step)
 {
 	double lim = o->governor > 0 ? log1p(o->governor / 100) : -1, rs = 0, ss = 0;
-
-	if (boundary == 1)
-		lim = lim < 0 || o->governor_cut <= 0 ? -1 : fmax(lim, log(fmax(1, o->governor_cut)));
 	double g[VP_TM_POINTS];
 
 	/* as the eye sees it: the gains times the projector's light (light=1)
 	 * when the frame is shown, so a curve that follows the light is not held */
 	for (int i = 0; i < VP_TM_POINTS; i++)
 		g[i] = c->gain[i] * light_share;
-	if (gv->have && boundary < 2) {
+	if (gv->have && !boundary) {
 		double prev_out = 0;
 
 		for (int i = 1; i < VP_TM_POINTS; i++) {
@@ -2341,7 +2328,7 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 		ob.boost_ev = dark_boost_ev(o, raw);
 		opts_trim(&ob, &x.st);
 		make_curve(&ob, fn, out_scale, pk, avg, x.f.frame, &c);
-		govern(&gov_replay, o, &c, x.st.gap ? 2 : x.st.la_break || x.st.cut, pq_to_nits(x.st.raw_peak_pq), 1, &rs, &ss);
+		govern(&gov_replay, o, &c, x.st.la_break || x.st.cut, pq_to_nits(x.st.raw_peak_pq), 1, &rs, &ss);
 		printf("{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
 		       "\"act\":%.3f,\"cut\":%d,\"boost\":%.3f,\"omax\":%.4f", x.f.frame, x.f.time_ns / 1e9,
 		       pq_to_nits(x.st.peak_pq), pq_to_nits(x.st.avg_pq), pk, pk, x.st.active, x.st.cut, ob.boost_ev,
@@ -2481,7 +2468,7 @@ static int replay(const char *path, const struct opts *o)
 		struct step r;
 		if (engine_frame(&e, o, fn, out_scale, &f, &c, &r)) {
 			double rs, ss;
-			govern(&gov_replay, o, &c, r.gap ? 2 : r.cut, pq_to_nits(r.raw_peak_pq), 1, &rs, &ss);
+			govern(&gov_replay, o, &c, r.cut, pq_to_nits(r.raw_peak_pq), 1, &rs, &ss);
 			frame_json_fields(stdout, f.frame, t, &r, &e, NULL);
 			printf(",\"g50\":%.4f,\"graw\":%.4f,\"gstep\":%.4f", gov_out(&c, out_scale, 50), rs, ss);
 			struct opts ob = *o;
@@ -3263,7 +3250,7 @@ static void la_drain(int fd, struct la *la, const struct opts *o, const struct p
 		oc.boost_ev = boost;
 		opts_trim(&oc, &x.st);
 		make_curve(&oc, fn, out_scale, pk, avg, x.f.frame, &tc);
-		govern(&gov_live, o, &tc, x.st.gap ? 2 : x.st.la_break || x.st.cut, pq_to_nits(x.st.raw_peak_pq),
+		govern(&gov_live, o, &tc, x.st.la_break || x.st.cut, pq_to_nits(x.st.raw_peak_pq),
 		       oc.display_peak / o->display_peak, NULL, NULL);
 		tc.seq = x.f.seq;
 		tc.flags = VP_TM_CURVE_SEQ;
@@ -3291,7 +3278,7 @@ int main(int argc, char **argv)
 		.light_fall = 0.5, .light_headroom = 1.05, .light_hold = 0, .light_delay_ms = 0, .light_ramp_ms = 0,
 		.gain_min = VP_TM_GAIN_MIN,
 		.knee_default = 0.4, .knee_min = 0.1, .knee_max = 0.8, .slope_tuning = 1.5,
-		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .la_open = LA_OPEN, .la_fall = LA_FALL, .governor = GOVERNOR, .governor_cut = GOVERNOR_CUT, .dv_peak = 1, .hp_peak = 1, .hp_curve = 2, .dv_curve = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
+		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .la_open = LA_OPEN, .la_fall = LA_FALL, .governor = GOVERNOR, .dv_peak = 1, .hp_peak = 1, .hp_curve = 2, .dv_curve = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL, *dump_lut = NULL;
 	for (int a = 1; a < argc; a++) {
@@ -3611,7 +3598,7 @@ int main(int argc, char **argv)
 			}
 		}
 		if (!ahead)
-			govern(&gov_live, &o, &c, st.gap ? 2 : st.cut, pq_to_nits(st.raw_peak_pq),
+			govern(&gov_live, &o, &c, st.cut, pq_to_nits(st.raw_peak_pq),
 			       oc.display_peak / o.display_peak, NULL, NULL);
 		if (!ahead && write(fd, &c, sizeof(c)) != sizeof(c))	/* look-ahead wrote its own */
 			printf("vpd: write: %s\n", strerror(errno));

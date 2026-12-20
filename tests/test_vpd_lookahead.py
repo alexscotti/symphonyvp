@@ -15,7 +15,6 @@ frame; with lookahead 0 (the reactive engine) it lags the highlight.
   python3 tests/test_vpd_lookahead.py
 """
 import json
-import math
 import os
 import shutil
 import subprocess
@@ -180,15 +179,9 @@ class LookaheadTest(unittest.TestCase):
         self.assertAlmostEqual(on[159]['g50'], off[159]['g50'], delta=0.01 * off[159]['g50'], msg='caught up')
         cut = [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, b100=3000) if i < 60
                 else self.hist(b20=500000, b40=500000, b74=3000)} for i in range(120)]
-        free, off = self.replay(0, cut, governor=3, governor_cut=0), self.replay(0, cut, governor=0)
-        self.assertEqual(free[60]['cut'], 1)
-        self.assertAlmostEqual(free[60]['g50'], off[60]['g50'], delta=1e-4, msg='governor_cut 0: a cut at once')
-        # a cut by default: at most 1.5x at once (the levels shown), then the governor's rate
-        got = self.replay(0, cut, governor=3)
-        self.assertGreater(off[60]['gstep'], math.log(2), 'the cut asks for more than 2x')
-        self.assertLessEqual(got[60]['gstep'], math.log(1.5) + 0.002, 'at most 1.5x on the cut')
-        self.assertTrue(all(got[i]['gstep'] <= math.log1p(0.03) + 0.002 for i in range(61, 120)), 'then 3% a frame')
-        self.assertAlmostEqual(got[119]['g50'], off[119]['g50'], delta=0.01 * off[119]['g50'], msg='caught up')
+        got, off = self.replay(0, cut, governor=3), self.replay(0, cut, governor=0)
+        self.assertEqual(got[60]['cut'], 1)
+        self.assertAlmostEqual(got[60]['g50'], off[60]['g50'], delta=1e-4, msg='a cut: at once')
 
     def test_scene_cut_off(self):
         # Scene Cut Off (0/0): a small wobble of the average and a peak that keeps moving: no frame is a

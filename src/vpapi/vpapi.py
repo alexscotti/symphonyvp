@@ -211,14 +211,8 @@ PROFILE_SCHEMA = [
              'on a frame that is not a scene cut. Whatever the curve asks for inside a shot is '
              'eased to at this rate, so a flare or a change of light never jumps the picture; the '
              'cost is a bright highlight held back a little, for a moment, while the curve catches '
-             'up. 3%: about double or half in a second. 0: no limit, at cuts too.'},
-    {'key': 'governor_cut', 'group': 'DYNAMICS', 'label': 'Governor at Cuts', 'type': 'number',
-     'min': 0, 'max': 4, 'step': 0.25, 'default': 1.5, 'when': {'mode': 'dynamic'},
-     'help': 'At a scene cut, the most the picture may brighten or darken at once, in times; the rest '
-             'is eased to at the Governor rate. A cut between two shots of one scene, the second with '
-             'a bright glint in it, no longer drops the whole picture. 1.5: half as bright again or '
-             'two thirds at most. 1: a cut is governed like any other frame. 0: no limit at a cut, '
-             'the new shot gets its own curve at once.'},
+             'up. At a scene cut the curve changes at once. 3%: about double or half in a second. '
+             '0: no limit.'},
     {'key': 'measure', 'group': 'MEASUREMENT', 'label': 'Measure', 'type': 'choice',
      'choices': [['bars', 'Picture (without black bars)'], ['bars_subs', 'Picture, without the subtitle band'],
                  ['frame', 'Whole frame']], 'default': 'bars',
@@ -747,7 +741,7 @@ class Store:
                  f"linear_knee={p['mobius_knee']}", f"shadow_lift={p['shadow_lift']}",
                  f"index_luma={HIGHLIGHT[p['highlight_colour']][0]}",
                  f"peak_mix={HIGHLIGHT[p['highlight_colour']][1]}",
-                 f"peak_limit={PEAK_LIMIT[p['peak_limit']]}", f"la_cut={p['lookahead_cut']}", f"governor={p.get('governor', 3)}", f"governor_cut={p.get('governor_cut', 1.5)}",
+                 f"peak_limit={PEAK_LIMIT[p['peak_limit']]}", f"la_cut={p['lookahead_cut']}", f"governor={p.get('governor', 3)}",
                  f"dv_trim={1 if p.get('dv_trims') == 'on' else 0}",
                  f"hp_curve={HP_CURVE[p.get('hdr10plus_curve', 'hdr10plus')]}",
                  f"dv_curve={1 if p.get('dv_curve', 'dolby') == 'dolby' else 0}",

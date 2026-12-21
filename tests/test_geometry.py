@@ -607,6 +607,106 @@ class AspectSwitchTest(unittest.TestCase):
         self.assertEqual((st['state'], st['source']), ('searching', 'input'), 'switching off: the vote again')
 
 
+class PlacementTest(unittest.TestCase):
+    """The `placement` event: which placement the frames get, told when a
+    switch is decided in the look-ahead (coming) and when its first frame is
+    shown (shown), for a masking controller."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        self.tm, self.run = os.path.join(d, 'tm'), os.path.join(d, 'run')
+        os.makedirs(self.tm)
+        self.store = vpapi.Store(os.path.join(d, 'settings.json'), self.run,
+                                 kernel_params=os.path.join(d, 'params'), tonemap_params=self.tm)
+        self.geo = vpapi.Geometry(d, self.run)
+        self.screen = vpapi.Screen(self.store, self.geo, self.run)
+        self.store.on_change = self.screen.refresh
+        self.store.change(lambda dd: dd['processor'].update(
+            screen_panel='17:9', screen_mode='ratio', screen_ratio=1.9, screen_shift='bottom',
+            screen_narrower='balanced', screen_balanced=97))
+        # a film mixing 1.78 and scope: 1.78 from the controller, the wider frames as their own
+        self.screen.set_client({'picture_ratio': 16 / 9, 'follow_wider': True})
+        self.pl = vpapi.Placement(self.screen, tonemap_params=self.tm)
+        self.pl.rate = 24
+        self.tmwrite(aspect_hold='4', aspect_next='0 0 0 0 0', aspect_now='0 0 0')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def tmwrite(self, **kv):
+        for k, v in kv.items():
+            with open(os.path.join(self.tm, k), 'w') as f:
+                f.write(v + '\n')
+
+    def test_placed_ratios_follow_the_screen(self):
+        self.assertEqual(sorted(self.screen.placed), [200, 220, 235, 239, 240, 255, 276])
+        self.screen.set_client({'follow_wider': False})
+        self.assertEqual(self.screen.placed, frozenset())
+
+    def test_a_scope_scene_and_back(self):
+        self.assertEqual(self.pl.poll(), [{'phase': 'shown', 'ratio': None, 'placed_ratio': None,
+                                           'frames': 0, 'in_ms': 0}], 'the first poll: what is shown')
+        self.tmwrite(aspect_next='1 100 178 90 1', aspect_now='0 0 90')
+        self.assertEqual(self.pl.poll(), [], '1.78 coming: the Screen\'s own placement, nothing changes')
+        self.tmwrite(aspect_next='1 100 178 100 1', aspect_now='178 100 100')
+        self.assertEqual(self.pl.poll(), [], '1.78 shown: the same placement as none')
+        # the cut to scope is decided 20 frames before it is shown
+        self.tmwrite(aspect_next='2 500 239 480 1', aspect_now='178 100 480')
+        ev = self.pl.poll()
+        self.assertEqual(ev, [{'phase': 'coming', 'ratio': 2.39, 'placed_ratio': 2.39,
+                               'frames': 20, 'in_ms': 833}])
+        self.assertEqual(self.pl.poll(), [], 'told once')
+        self.tmwrite(aspect_next='2 500 239 500 1', aspect_now='239 500 500')
+        ev = self.pl.poll()
+        self.assertEqual([(e['phase'], e['placed_ratio'], e['frames']) for e in ev], [('shown', 2.39, 0)])
+        # and back to 1.78, decided ahead too
+        self.tmwrite(aspect_next='3 900 178 880 1', aspect_now='239 500 880')
+        ev = self.pl.poll()
+        self.assertEqual([(e['phase'], e['ratio'], e['placed_ratio'], e['frames']) for e in ev],
+                         [('coming', 1.78, None, 20)])
+        self.tmwrite(aspect_next='3 900 178 900 1', aspect_now='178 900 900')
+        self.assertEqual([(e['phase'], e['ratio']) for e in self.pl.poll()], [('shown', 1.78)])
+        self.assertEqual(self.pl.last['ratio'], 1.78, 'the last shown, for GET /api/menu')
+
+    def test_ratios_with_the_same_placement_tell_nothing(self):
+        self.tmwrite(aspect_next='1 100 178 100 1', aspect_now='178 100 100')
+        self.pl.poll()
+        self.tmwrite(aspect_next='2 300 185 280 1', aspect_now='178 100 280')
+        self.assertEqual(self.pl.poll(), [], '1.85: the Screen\'s own placement, as 1.78')
+        self.tmwrite(aspect_next='2 300 185 300 1', aspect_now='185 300 300')
+        self.assertEqual(self.pl.poll(), [])
+
+    def test_no_look_ahead_tells_shown_only(self):
+        self.tmwrite(aspect_next='1 100 239 100 1', aspect_now='239 100 100')
+        self.assertEqual([e['phase'] for e in self.pl.poll()], ['shown'])
+
+    def test_the_counters_wrap(self):
+        self.tmwrite(aspect_next='1 5 239 4294967290 1', aspect_now='178 1 4294967290')
+        ev = [e for e in self.pl.poll() if e['phase'] == 'coming']
+        self.assertEqual(ev[0]['frames'], 11)
+
+    def test_switching_off(self):
+        self.tmwrite(aspect_next='1 100 239 100 1', aspect_now='239 100 100')
+        self.pl.poll()
+        self.tmwrite(aspect_hold='0')
+        self.assertEqual(self.pl.poll(), [{'phase': 'shown', 'ratio': None, 'placed_ratio': None,
+                                           'frames': 0, 'in_ms': 0}])
+        self.assertEqual(self.pl.poll(), [])
+
+    def test_the_menus_send_it_at_once(self):
+        menus = vpapi.Menus(self.run)
+        seq = menus.view()['seq']
+        menus.follow_placement([{'phase': 'coming', 'ratio': 1.78, 'placed_ratio': None,
+                                 'frames': 20, 'in_ms': 833}])
+        ev = menus.events_since(seq)['events']
+        self.assertEqual([(e['type'], e['phase']) for e in ev], [('placement', 'coming')])
+        self.assertIsNone(menus.view()['placement'], 'coming is not what is shown')
+        menus.follow_placement([{'phase': 'shown', 'ratio': 1.78, 'placed_ratio': None,
+                                 'frames': 0, 'in_ms': 0}])
+        self.assertEqual(menus.view()['placement']['phase'], 'shown')
+
+
 class AspectTest(unittest.TestCase):
     """The aspect ratio found from the bars: reported only (Aspect)."""
 

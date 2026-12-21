@@ -25,6 +25,13 @@
  *                 mode the video layer's screen mode); empty: none
  *   aspect_now    "<ratio> <first frame> <frame shown>": the ratio of the
  *                 frame shown and the frame it started on (0: none decided)
+ *   aspect_next   "<switches> <first frame> <ratio> <frame shown> <shown>":
+ *                 the newest switch decided (how many so far, the captured
+ *                 frame it starts on, its ratio; 0 0 0: none), and the last
+ *                 frame handed to the video layer (<shown> 0: none yet). A
+ *                 switch whose first frame is after the frame shown is still
+ *                 in the look-ahead: it shows <first frame> - <frame shown>
+ *                 frames from now (a masking controller starts early on it)
  *   aspect_stats  counts: frames read, switches, frames placed, unplaced
  *   aspect_reads  the last ASP_READS readings, oldest first: "<seq> <t> <b>
  *                 <l> <r>" a line, "<seq> black" for a black frame
@@ -68,6 +75,8 @@ static char aspect_place[ASP_PLACES * 64] = "";
 
 /* the frame shown: its ratio and tag, and the crop the measuring window uses */
 static u32 asp_shown_ratio, asp_shown_tag;
+static u32 asp_out_seq;			/* the last frame handed to the video layer */
+static bool asp_have_out;
 static char crop_placed[48] = "";
 static bool crop_is_placed;
 
@@ -133,6 +142,7 @@ static void asp_reset(void)
 	asp_have_seq = false;
 	asp_sw_n = 0;
 	asp_shown_ratio = asp_shown_tag = 0;
+	asp_have_out = false;
 	crop_is_placed = false;
 	spin_unlock_irqrestore(&asp_lock, flags);
 	scnprintf(aspect_now, sizeof(aspect_now), "0 0 0");
@@ -147,6 +157,8 @@ void hold_frame_out(struct vframe_s *vf, u32 seq)
 	bool changed;
 
 	spin_lock_irqsave(&asp_lock, flags);
+	asp_out_seq = seq;
+	asp_have_out = true;
 	if (READ_ONCE(aspect_hold)) {
 		r = asp_ratio_for_locked(seq);
 		for (i = 0; r && i < asp_n_places; i++)
@@ -274,6 +286,29 @@ static int aspect_reads_get(char *buf, const struct kernel_param *kp)
 }
 
 static const struct kernel_param_ops aspect_reads_ops = { .get = aspect_reads_get };
+
+static int aspect_next_get(char *buf, const struct kernel_param *kp)
+{
+	unsigned long flags;
+	u32 from = 0, ratio = 0, out;
+	unsigned int n;
+	bool have_out;
+
+	spin_lock_irqsave(&asp_lock, flags);
+	n = asp_sw_n;
+	if (n) {
+		from = asp_sw[(n - 1) % ASP_RING].from;
+		ratio = asp_sw[(n - 1) % ASP_RING].ratio;
+	}
+	out = asp_out_seq;
+	have_out = asp_have_out;
+	spin_unlock_irqrestore(&asp_lock, flags);
+	return scnprintf(buf, PAGE_SIZE, "%u %u %u %u %u\n", n, from, ratio, out, have_out ? 1 : 0);
+}
+
+static const struct kernel_param_ops aspect_next_ops = { .get = aspect_next_get };
+module_param_cb(aspect_next, &aspect_next_ops, NULL, 0444);
+MODULE_PARM_DESC(aspect_next, "the newest switch decided (count, first frame, ratio x100) and the frame shown (seq, 1 once one has)");
 module_param_cb(aspect_reads, &aspect_reads_ops, NULL, 0444);
 module_param_cb(aspect_stats, &aspect_stats_ops, NULL, 0444);
 module_param(aspect_hold, uint, 0644);

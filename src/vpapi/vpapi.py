@@ -2371,6 +2371,7 @@ class Menus:
         self.output_seen = None                     # (output, since): as delay_seen
         self.aspect = None                          # the aspect ratio last announced (an `aspect` event)
         self.aspect_seen = None                     # (aspect, since): as delay_seen
+        self.placement = None                       # the last `placement` shown (a `placement` event)
         with self.cond:
             self._publish()
 
@@ -2463,7 +2464,8 @@ class Menus:
                     'langs': list(self.langs),
                     'delay': dict(self.delay) if self.delay else None,
                     'output': dict(self.output) if self.output else None,
-                    'aspect': dict(self.aspect) if self.aspect else None}
+                    'aspect': dict(self.aspect) if self.aspect else None,
+                    'placement': dict(self.placement) if self.placement else None}
 
     def put_page(self, owner, name, body):
         page = menu_page(name, body)
@@ -2536,6 +2538,14 @@ class Menus:
         view): an `aspect` event with its `state` and `ratio` once they have
         held DELAY_SETTLE_S. Reported only: the box does nothing with it."""
         self._settle('aspect', {'state': aspect['state'], 'ratio': aspect['ratio']}, self.clock())
+
+    def follow_placement(self, events):
+        """Placement's events, each a `placement` event at once (no settling)."""
+        with self.cond:
+            for ev in events:
+                if ev['phase'] == 'shown':
+                    self.placement = dict(ev)
+                self._event('placement', **ev)
 
     def _settle(self, kind, cur, now):
         """A `kind` event (self.<kind>, self.<kind>_seen) once `cur` has held
@@ -3065,6 +3075,84 @@ class Aspect:
         return self._take(now, (w - 2 * side) / (h - 2 * top), bars)
 
 
+def _seq_after(a, b):
+    """Frame count a later than b (32-bit counters that wrap)."""
+    return 0 < ((a - b) & 0xffffffff) < 0x80000000
+
+
+class Placement:
+    """Which placement the frames get, told as it changes: a `placement`
+    event (no settling: a masking controller needs it at once).
+
+    tonemap.ko decides each switch of ratio while its first frame is still in
+    the look-ahead (aspect_next) and names the frame shown (aspect_now). A
+    frame's placement is its own ratio's when the Screen lists one for it
+    (Screen.placed: the ratios handed to tonemap.ko), else the Screen's own
+    (placed_ratio null). Each change is told twice:
+      `coming`: decided, its first frame `frames` (`in_ms`) from being shown;
+                not told when it is shown at once (no look-ahead)
+      `shown`:  its first frame is being shown now
+    So a controller moving a mask can start early for a picture that grows
+    (coming) and wait for the frame itself for one that shrinks (shown).
+    Switching off or no ratio decided: shown with ratio null."""
+    POLL_S = 0.02
+    UNSET = object()
+
+    def __init__(self, screen, tonemap_params=TONEMAP_PARAMS):
+        self.screen, self.params = screen, tonemap_params
+        self.rate = None                        # the input's frame rate (in_ms)
+        self.last_n = None                      # aspect_next's switch count last read
+        self.coming_key = self.UNSET            # the placement last told coming
+        self.shown_key = self.UNSET             # the placement last told shown
+        self.last = None                        # the last `shown` told (GET /api/menu)
+
+    def _param(self, name):
+        return (read_text(os.path.join(self.params, name)) or '').strip()
+
+    def _key(self, r100):
+        """The placed ratio x100 a frame of this ratio gets (0: the Screen's own)."""
+        return r100 if r100 and r100 in self.screen.placed else 0
+
+    def _ev(self, phase, r100, key, frames=0):
+        rate = self.rate
+        return {'phase': phase, 'ratio': r100 / 100 if r100 else None,
+                'placed_ratio': key / 100 if key else None, 'frames': frames,
+                'in_ms': round(frames * 1000 / rate) if rate else None}
+
+    def poll(self):
+        """The events since the last poll (a list, often empty)."""
+        hold = self._param('aspect_hold')
+        if not hold.isdigit() or int(hold) == 0:
+            self.last_n, self.coming_key = None, None
+            if self.shown_key is not None:
+                self.shown_key = None
+                self.last = self._ev('shown', 0, 0)
+                return [self.last]
+            return []
+        nx = _ints(self._param('aspect_next'), 5)
+        now = _ints(self._param('aspect_now'), 3)
+        if nx is None or now is None:
+            return []
+        n, first, r100, out, have_out = nx
+        pending = bool(n) and bool(have_out) and _seq_after(first, out)
+        evs = []
+        shown = self._key(now[0])
+        if shown != self.shown_key:
+            self.shown_key = shown
+            self.last = self._ev('shown', now[0], shown)
+            evs.append(self.last)
+            if not pending:
+                self.coming_key = shown
+        if n != self.last_n:
+            self.last_n = n
+            if pending:
+                key = self._key(r100)
+                if key != self.coming_key:
+                    evs.append(self._ev('coming', r100, key, (first - out) & 0xffffffff))
+                self.coming_key = key
+        return evs
+
+
 class Screen:
     """The Screen: while its mode is on, the placement that fits the picture
     to the screen, for the picture's aspect ratio: the one a controller set
@@ -3085,6 +3173,7 @@ class Screen:
         self.follow_wider = False              # a controller's ratio, frames found wider placed as theirs
         self.wider_shift = True                # ... with the Screen Shift (false: centred)
         self.detected_ratio = None
+        self.placed = frozenset()              # ratios x100 handed to tonemap.ko (Placement)
         self.lock = threading.Lock()
         # One refresh at a time (the kernel thread, a settings change, GET
         # /api/screen): an older state never lands after a newer one. Taken
@@ -3147,11 +3236,13 @@ class Screen:
         return [(r, screen_placement(st['mode'], r, proc)) for r in KNOWN_RATIOS]
 
     def publish_placements(self, st=None):
+        pls = self.placements(st)
+        self.placed = frozenset(round(r * 100) for r, _ in pls)
         if not self.placements_path:
             return
         # (no shift3d: none are handed on while frame packing goes out)
         text = ''.join('{} {}\n'.format(round(r * 100), placement_line(
-            {k: v for k, v in pl.items() if k != 'shift3d'})) for r, pl in self.placements(st))
+            {k: v for k, v in pl.items() if k != 'shift3d'})) for r, pl in pls)
         try:
             if read_text(self.placements_path) == text:
                 return
@@ -3864,6 +3955,7 @@ def main():
     srv.screen = Screen(srv.store, srv.geometry, a.run_dir)
     srv.screen.refresh()
     srv.aspect = Aspect()
+    srv.placement = Placement(srv.screen)
 
     def keep_kernel():
         # Restarting tonemap.ko (or the kernel's own resets) puts its
@@ -3877,6 +3969,7 @@ def main():
             try:
                 sig = input_signal()
                 srv.store.follow_rate(sig.get('rate'))   # look-ahead in time
+                srv.placement.rate = sig.get('rate') if sig.get('present') else None
                 # the picture's delay, measured while frames go through the hold
                 m = re.search(r'\bout (\d+)', read_text(os.path.join(TONEMAP_PARAMS, 'hold_state')) or '')
                 out = m and m.group(1)
@@ -3923,6 +4016,21 @@ def main():
     srv.pattern = Pattern(a.run_dir)
     srv.osd = Osd(os.path.dirname(a.settings), a.run_dir)
     srv.menus = Menus(a.run_dir)
+
+    def watch_placement():
+        failed = False
+        while True:
+            time.sleep(Placement.POLL_S)
+            try:
+                evs = srv.placement.poll()
+                if evs:
+                    srv.menus.follow_placement(evs)
+                failed = False
+            except Exception as e:          # keep going whatever happens
+                if not failed:
+                    print(f'vpapi: placement: {e!r}', flush=True)
+                failed = True
+    threading.Thread(target=watch_placement, daemon=True, name='placement').start()
     threading.Thread(target=srv.menus.run, daemon=True, name='menus').start()
     srv.recorder = Recorder(a.run_dir)
     srv.settings_path, srv.run_dir = a.settings, a.run_dir

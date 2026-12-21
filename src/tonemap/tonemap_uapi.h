@@ -155,6 +155,25 @@ struct vp_tm_lut3d {
 	__u16 data[VP_TM_LUT3D_POINTS * 3];
 };
 
+/* A write of one struct vp_tm_oe sets the output curve (the kernel's
+ * oe_y_lut_sdr: OE_POINTS values 0..4095 on the gain LUT's axis) and loads
+ * it in the same vsync as a frame's gains (kernel patch 0025), so a curve
+ * made for a new output scale and the gains made for it reach the picture
+ * on the same frame. With VP_TM_OE_SEQ: with the gains of the captured frame
+ * `seq` (the look-ahead; or of a later frame, if that one is never shown);
+ * without: with the next untagged curve written after it. A curve not
+ * loaded within VP_TM_OE_LATE_MS is loaded with the next frame's gains. */
+#define VP_TM_OE_POINTS 149
+#define VP_TM_OE_SEQ 1
+#define VP_TM_OE_LATE_MS 500
+
+struct vp_tm_oe {
+	__u32 version;          /* VP_TM_VERSION */
+	__u32 flags;            /* VP_TM_OE_SEQ */
+	__u32 seq;              /* with VP_TM_OE_SEQ: the captured frame it is for */
+	__s32 lut[VP_TM_OE_POINTS];
+};
+
 struct vp_tm_curve {
 	__u32 version;          /* VP_TM_VERSION */
 	__u32 frame;            /* the frame it was made from (for latency stats) */

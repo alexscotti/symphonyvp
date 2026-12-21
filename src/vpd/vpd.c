@@ -228,21 +228,15 @@ static void build_oe(int *t, const char *gamma, double out_scale, double white, 
 	}
 }
 
-/* Write the curve when it differs from the last one written, and make the
- * kernel take it at the next frame. */
-static int set_oe(const char *gamma, double out_scale, double white, double black)
+/* Write the curve the old way: into oe_y_lut_sdr, loaded by the kernel's next
+ * HDR mode set (vp_oe_seq). That lands frames after the gains made for it
+ * (measured 2026-12-21: two frames at the wrong brightness), so it is used
+ * only where no picture is being tone mapped: at start and at exit, and when
+ * tonemap.ko cannot take the curve itself. */
+static int oe_legacy(const int *t)
 {
-	static int last[OE_POINTS];
-	static int have;
-	int t[OE_POINTS];
-
-	build_oe(t, gamma, out_scale, white, black);
-	if (have && !memcmp(t, last, sizeof(t)))
-		return 0;
 	if (write_oe(t) < 0)
 		return -1;
-	memcpy(last, t, sizeof(t));
-	have = 1;
 	FILE *f = fopen(OE_SEQ, "r+");
 	if (f) {
 		unsigned int seq = 0;
@@ -254,6 +248,82 @@ static int set_oe(const char *gamma, double out_scale, double white, double blac
 		fclose(f);
 	}
 	return 0;
+}
+
+/* The output curve vpd wants, and whether it is still to be sent. A new one
+ * goes to tonemap.ko with the first curve made after it (oe_send), tagged
+ * with that curve's frame: the kernel (patch 0025) loads both in the same
+ * vsync, so no frame is shown with gains for one output scale through the
+ * curve for another. */
+static int oe_want[OE_POINTS];
+static int oe_have;		/* oe_want holds a curve */
+static int oe_queued;		/* ... not yet sent */
+static double oe_queued_at;	/* CLOCK_MONOTONIC */
+static int oe_module = 1;	/* tonemap.ko takes struct vp_tm_oe (0 once it refused one) */
+#define OE_SEND_LATE_S 0.5	/* no curve made in this long: sent the old way */
+
+static double mono_now(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+/* At once, the old way (start, exit). */
+static int set_oe_now(const char *gamma, double out_scale, double white, double black)
+{
+	build_oe(oe_want, gamma, out_scale, white, black);
+	oe_have = 1;
+	oe_queued = 0;
+	return oe_legacy(oe_want);
+}
+
+/* With the gains made for it: from the next curve written (oe_send). */
+static int set_oe(const char *gamma, double out_scale, double white, double black)
+{
+	int t[OE_POINTS];
+
+	build_oe(t, gamma, out_scale, white, black);
+	if (oe_have && !memcmp(t, oe_want, sizeof(t)))
+		return 0;
+	memcpy(oe_want, t, sizeof(t));
+	oe_have = 1;
+	if (!oe_queued)
+		oe_queued_at = mono_now();
+	oe_queued = 1;
+	return 0;
+}
+
+/* Before a curve is written: the output curve, if a new one is waiting, for
+ * the same frame (seq; 0: the next untagged curve). */
+static void oe_send(int fd, uint32_t seq)
+{
+	struct vp_tm_oe m = { .version = VP_TM_VERSION, .flags = seq ? VP_TM_OE_SEQ : 0, .seq = seq };
+
+	if (!oe_queued)
+		return;
+	oe_queued = 0;
+	for (int i = 0; i < OE_POINTS; i++)
+		m.lut[i] = oe_want[i];
+	if (oe_module && write(fd, &m, sizeof(m)) == sizeof(m))
+		return;
+	if (oe_module)
+		printf("vpd: tonemap.ko does not take the output curve (%s): loaded the old way\n", strerror(errno));
+	oe_module = 0;
+	if (oe_legacy(oe_want) < 0)
+		printf("vpd: cannot set the output curve: %s\n", strerror(errno));
+}
+
+/* No curve has been made since a new output curve was asked for (nothing
+ * tone mapped): the old way, and the module told too, so a curve it holds
+ * for a frame not yet shown is this one. */
+static void oe_late(int fd)
+{
+	if (!oe_queued || mono_now() - oe_queued_at < OE_SEND_LATE_S)
+		return;
+	oe_send(fd, 0);
+	if (oe_module && oe_legacy(oe_want) < 0)
+		printf("vpd: cannot set the output curve: %s\n", strerror(errno));
 }
 
 static volatile sig_atomic_t stop_requested;
@@ -627,9 +697,13 @@ static double hp_own_scale = 1, hp_set_scale = 1;
 
 /* The most the settings can lift a shadow above its input (output_scale),
  * with `room` for the curve's own lift. */
+/* Timing tests (VPD_ROOM_TEST=N): every N frames shown the output scale
+ * changes by 2x with the picture meant to stay the same. */
+static double room_test = 1;
+static unsigned room_test_n;
 static double lift_with(const struct opts *o, double room)
 {
-	return pow(2, fmax(0, o->brightness_ev) + o->dark_boost * DARK_BOOST_MAX_EV + o->shadow_lift) *
+	return room_test * pow(2, fmax(0, o->brightness_ev) + o->dark_boost * DARK_BOOST_MAX_EV + o->shadow_lift) *
 	       room * trim_room;
 }
 
@@ -3611,8 +3685,16 @@ static void la_drain(int fd, struct la *la, const struct hpr *held, const struct
 		make_curve(&oc, fn, out_scale, pk, avg, x.f.frame, &tc);
 		govern(&gov_live, o, &tc, x.st.la_break || x.st.cut, pq_to_nits(x.st.raw_peak_pq),
 		       out_scale * oc.display_peak / o->display_peak, NULL, NULL);
+		if (room_test_n) {
+			static double made_at;
+
+			if (out_scale != made_at)
+				printf("vpd: room test: first curve for scale %.3f is frame %u\n", out_scale, x.f.seq);
+			made_at = out_scale;
+		}
 		tc.seq = x.f.seq;
 		tc.flags = VP_TM_CURVE_SEQ;
+		oe_send(fd, x.f.seq);	/* a new output curve goes with the first gains made for it */
 		if (write(fd, &tc, sizeof(tc)) != sizeof(tc))
 			printf("vpd: write: %s\n", strerror(errno));
 		lut3d_chroma(fd, x.st.trim[4], x.f.seq);
@@ -3641,6 +3723,8 @@ int main(int argc, char **argv)
 		.knee_offset = 1.0, .linear_knee = 0.3, .slope_offset = 0.2, .la_cut = 1.0, .la_open = LA_OPEN, .la_fall = LA_FALL, .governor = GOVERNOR, .dv_peak = 1, .hp_peak = 1, .hp_curve = 2, .dv_curve = 1, .trim_s = 1, .trim_o = 0, .trim_p = 1, .trim_sat = 1,
 	};
 	const char *config = NULL, *status = NULL, *replay_in = NULL, *dump = NULL, *dump_lut = NULL;
+	if (getenv("VPD_ROOM_TEST"))
+		room_test_n = (unsigned)atoi(getenv("VPD_ROOM_TEST"));
 	for (int a = 1; a < argc; a++) {
 		const char *k = argv[a], *v = a + 1 < argc ? argv[a + 1] : NULL;
 		if (!v || strncmp(k, "--", 2))
@@ -3692,7 +3776,7 @@ int main(int argc, char **argv)
 
 	light_configure(&o);
 	double out_scale = light_out_scale(&o);   /* output curve: white at 1/out_scale */
-	if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
+	if (set_oe_now(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
 		printf("vpd: cannot set the output curve (%s): %s\n", OE_PARAM, strerror(errno));
 
 	int fd = open(VP_TM_DEVICE, O_RDWR);
@@ -3750,6 +3834,7 @@ int main(int argc, char **argv)
 		clock_gettime(CLOCK_MONOTONIC, &mt);
 		double mono = mt.tv_sec + mt.tv_nsec / 1e9;
 		lut3d_poll(fd);
+		oe_late(fd);
 		/* Housekeeping every 6th record of either kind (captured frames
 		 * alone, look-ahead with nothing shown, do it too). */
 		if (++house_every >= 6) {
@@ -3827,6 +3912,18 @@ int main(int argc, char **argv)
 			if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
 				printf("vpd: cannot set the output curve: %s\n", strerror(errno));
 			printf("vpd: Dolby Vision trim: room for %.2fx in the shadows, output scale %.3f\n", trim_room, out_scale);
+		}
+		if (room_test_n && f.kind == VP_TM_SHOWN) {
+			static unsigned room_test_i;
+
+			if (++room_test_i >= room_test_n) {
+				room_test_i = 0;
+				room_test = room_test > 1 ? 1 : 2;
+				out_scale = light_out_scale(&o);
+				if (set_oe(o.gamma, out_scale, o.display_peak, o.display_black) < 0)
+					printf("vpd: cannot set the output curve: %s\n", strerror(errno));
+				printf("vpd: room test: %.0fx, output scale %.3f, set at shown frame %u\n", room_test, out_scale, f.seq);
+			}
 		}
 		if (f.kind == VP_TM_CAPTURED) {
 			/* Look-ahead: measured when captured; the frames leaving the
@@ -3976,6 +4073,8 @@ int main(int argc, char **argv)
 		if (!ahead)
 			govern(&gov_live, &o, &c, st.cut, pq_to_nits(st.raw_peak_pq),
 			       out_scale * oc.display_peak / o.display_peak, NULL, NULL);
+		if (!ahead)
+			oe_send(fd, 0);
 		if (!ahead && write(fd, &c, sizeof(c)) != sizeof(c))	/* look-ahead wrote its own */
 			printf("vpd: write: %s\n", strerror(errno));
 		if (!ahead)
@@ -4022,7 +4121,7 @@ int main(int argc, char **argv)
 	 * is the one there (send_lut3d sends nothing), the weight still on it */
 	lut3d_emit(fd, 0);
 	close(fd);
-	set_oe("2.2", 1, o.display_peak, 0);	/* the kernel's own curve again (build_oe: black 0) */
+	set_oe_now("2.2", 1, o.display_peak, 0);	/* the kernel's own curve again (build_oe: black 0) */
 	printf("vpd: stopped (tonemap.ko returns to its fixed curve)\n");
 	return 0;
 usage:

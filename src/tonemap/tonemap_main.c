@@ -228,6 +228,7 @@ void hold_frames_gone(void)
 struct aml_tmo_reg_sw *tmo_fw_param_get(void);
 void vp_hdr_hist_window_set(int on, u32 hs, u32 he, u32 vs, u32 ve);	/* patch 0003 */
 bool vp_hdr_hist_window_get(u32 *win);
+void vp_oe_with_gains(const int *lut);				/* patch 0025 */
 int aml_read_vcbus(unsigned int reg);
 void aml_write_vcbus(unsigned int reg, unsigned int val);
 bool get_video_mute_val(u32 owner);
@@ -581,6 +582,18 @@ static int blink_log_get(char *buf, const struct kernel_param *kp)
 static const struct kernel_param_ops blink_log_ops = { .get = blink_log_get };
 module_param_cb(blink_log, &blink_log_ops, NULL, 0444);
 MODULE_PARM_DESC(blink_log, "timing tests: frame:luma sum:pixels of the last refreshes");
+/* The output curve to load with a frame's gains (struct vp_tm_oe), under
+ * state_lock: waiting for the frame `oe_seq` (oe_tagged) or for the next
+ * untagged curve (oe_armed once it has come). */
+static int oe_lut[VP_TM_OE_POINTS];
+static bool oe_waiting, oe_tagged, oe_armed;
+static u32 oe_seq;
+static unsigned long oe_at;
+static uint oe_loads, oe_late;
+module_param(oe_loads, uint, 0444);
+MODULE_PARM_DESC(oe_loads, "output curves loaded with a frame's gains");
+module_param(oe_late, uint, 0444);
+MODULE_PARM_DESC(oe_late, "... of them loaded late (their frame not seen in VP_TM_OE_LATE_MS)");
 static uint miss_shown, miss_slot, miss_newest, tagged_newest;
 module_param(miss_shown, uint, 0444);
 MODULE_PARM_DESC(miss_shown, "the last frame shown without its own curve (captured frame number)");
@@ -641,6 +654,18 @@ static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 	for (i = 0; i < VP_TM_POINTS; i++)
 		gain[i] = own ? tagged[shown % TAGGED].gain[i] :
 			  use_client ? client_gain[i] : clamp_gain(READ_ONCE(lut[i]));
+	if (oe_waiting) {	/* an output curve to go with these gains */
+		bool late = time_after(jiffies, oe_at + msecs_to_jiffies(VP_TM_OE_LATE_MS));
+		bool now = oe_tagged ? shown && (s32)(shown - oe_seq) >= 0 : oe_armed;
+
+		if (now || late) {
+			vp_oe_with_gains(oe_lut);	/* written with this frame's gains */
+			oe_waiting = false;
+			oe_loads++;
+			if (!now)
+				oe_late++;
+		}
+	}
 	if (READ_ONCE(blink)) {		/* timing tests: the processed picture, refresh by refresh */
 		u32 q, sum, pix;
 
@@ -798,6 +823,27 @@ static ssize_t tm_write(struct file *file, const char __user *buf, size_t len, l
 		kfree(l);
 		return ret ? ret : len;
 	}
+	if (len == sizeof(struct vp_tm_oe)) {	/* the output curve, with a frame's gains */
+		struct vp_tm_oe *o = memdup_user(buf, len);
+
+		if (IS_ERR(o))
+			return PTR_ERR(o);
+		if (o->version != VP_TM_VERSION) {
+			kfree(o);
+			return -EINVAL;
+		}
+		spin_lock_irqsave(&state_lock, flags);
+		for (i = 0; i < VP_TM_OE_POINTS; i++)
+			oe_lut[i] = clamp_t(s32, o->lut[i], 0, 4095);
+		oe_tagged = (o->flags & VP_TM_OE_SEQ) && o->seq;
+		oe_seq = o->seq;
+		oe_armed = false;
+		oe_at = jiffies;
+		oe_waiting = true;
+		spin_unlock_irqrestore(&state_lock, flags);
+		kfree(o);
+		return len;
+	}
 	if (len != sizeof(*c))
 		return -EINVAL;
 	c = memdup_user(buf, sizeof(*c));
@@ -813,6 +859,8 @@ static ssize_t tm_write(struct file *file, const char __user *buf, size_t len, l
 	client_sat = sat_clamp(c->sat);
 	client_at = jiffies;
 	client_valid = true;
+	if (oe_waiting && !oe_tagged && !((c->flags & VP_TM_CURVE_SEQ) && c->seq))
+		oe_armed = true;	/* the output curve goes with these gains */
 	if ((c->flags & VP_TM_CURVE_SEQ) && c->seq) {	/* for one captured frame */
 		tagged[c->seq % TAGGED].seq = c->seq;
 		tagged_newest = c->seq;

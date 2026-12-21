@@ -1,0 +1,79 @@
+SymphonyVP: an output curve loaded with a frame's gains (vp_oe_with_gains)
+
+vpd changes the output curve (oe_y_lut_sdr) whenever the output scale
+changes: a Dolby Vision trim's room, Dolby's own curve beginning or ending,
+an HDR10+ film's curves, a setting. Loaded by a vp_oe_seq bump (patch 0004)
+the new curve reaches the picture frames after the first gains made for it
+(measured on the Cube 2026-12-21 with a paused Dolby Vision frame and the
+scale doubled and halved every 48 frames: two frames each time at 1.24 or
+0.83 of the picture's luma, every time), a visible flash.
+
+tonemap.ko hands the curve in from the tone mapping hook for the frame it
+was made for (vp_oe_with_gains); hdr10_tm_update, which writes that frame's
+gains right after the hook, writes the curve with them in the same vsync's
+register writes. oe_y_lut_sdr takes it too, so a later HDR mode set loads
+the same curve. vp_oe_loads counts the loads.
+
+--- a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c	2026-12-20 21:17:24
++++ b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c	2026-12-20 21:17:36
+@@ -4797,6 +4797,34 @@
+ 	return 0;
+ }
+ 
++/* SymphonyVP: an output curve (oe_y_lut_sdr) loaded with a frame's gains.
++ * The client (tonemap.ko) hands one in from the tone mapping hook, which
++ * runs in hdr10_tm_dynamic_proc just before hdr10_tm_update writes that
++ * frame's gains; hdr10_tm_update then writes the curve too, in the same
++ * vsync's register writes, so the gains and the curve they were made for
++ * reach the picture on the same frame. (A curve written to oe_y_lut_sdr and
++ * loaded by vp_oe_seq's HDR mode set lands frames after the gains: measured
++ * on the Cube 2026-12-21, two frames at the wrong brightness each time.)
++ * oe_y_lut_sdr takes the curve as well, for the next mode set.
++ */
++static int vp_oe_next[HDR2_OETF_LUT_SIZE];
++static bool vp_oe_due;
++static unsigned int vp_oe_loads;
++module_param(vp_oe_loads, uint, 0444);
++MODULE_PARM_DESC(vp_oe_loads, "\n output curves loaded with a frame's gains (vp_oe_with_gains)\n");
++static DEFINE_SPINLOCK(vp_oe_lock);
++
++void vp_oe_with_gains(const int *lut)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&vp_oe_lock, flags);
++	memcpy(vp_oe_next, lut, sizeof(vp_oe_next));
++	vp_oe_due = true;
++	spin_unlock_irqrestore(&vp_oe_lock, flags);
++}
++EXPORT_SYMBOL(vp_oe_with_gains);
++
+ int hdr10_tm_update(enum hdr_module_sel module_sel,
+ 	enum hdr_process_sel hdr_process_select,
+ 	enum vpp_index_e vpp_index)
+@@ -4877,6 +4905,25 @@
+ #endif
+ 	{
+ 		set_ootf_lut(module_sel, &hdr_lut_param, vpp_index);
++		if (module_sel == VD1_HDR && (hdr_process_select & HDR_SDR)) {	/* SymphonyVP */
++			unsigned long flags;
++			bool due;
++
++			spin_lock_irqsave(&vp_oe_lock, flags);
++			due = vp_oe_due;
++			if (due) {
++				memcpy(oe_y_lut_sdr, vp_oe_next, sizeof(vp_oe_next));
++				vp_oe_due = false;
++			}
++			spin_unlock_irqrestore(&vp_oe_lock, flags);
++			if (due) {
++				for (i = 0; i < HDR2_OETF_LUT_SIZE; i++)
++					hdr_lut_param.oetf_lut[i] = oe_y_lut_sdr[i];
++				hdr_lut_param.bitdepth = bit_depth;
++				set_oetf_lut(module_sel, &hdr_lut_param, vpp_index);
++				vp_oe_loads++;
++			}
++		}
+ 	}
+ 	return 0;
+ }

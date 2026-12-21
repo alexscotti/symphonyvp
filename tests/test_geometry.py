@@ -447,6 +447,43 @@ class PanelTest(unittest.TestCase):
         self.assertAlmostEqual(self.win(2.76)['shift3d'], (1 + hb) / 2 - (1 - bar), places=4)
         self.assertIn('shift3d', self.run_line())
 
+    def test_follow_wider_for_a_mixed_film(self):
+        # a film mixing 1.78 and scope: the controller says 1.78 (Balanced), and
+        # the frames found wider than the 1.9 screen are placed as their own ratio,
+        # full width with the lower edge on the screen's (Shift bottom)
+        self.masked_panel(screen_narrower='balanced', screen_balanced=97)
+        base = self.win(16 / 9)
+        self.assertEqual(self.screen.placements(), [], 'a controller\'s ratio alone: one placement')
+        v = self.screen.set_client({'follow_wider': True})
+        self.assertEqual((v['source'], v['follow_wider']), ('controller', True))
+        self.assertEqual(self.screen.state()['placement'], base, 'every other frame: the controller\'s')
+        pl = self.screen.placements()
+        self.assertEqual([r for r, _ in pl], [2.0, 2.2, 2.35, 2.39, 2.4, 2.55, 2.76], 'wider than 1.9 only')
+        proc = self.store.data['processor']
+        for r, q in pl:
+            self.assertEqual(q, vpapi.screen_placement('ratio', r, proc), r)
+            x, y, w, h = q['window']
+            self.assertAlmostEqual(w, 1.0, places=4, msg=r)               # the screen's width
+            self.assertAlmostEqual(y + h, 1.0, places=4, msg=r)           # shifted: the lower edge on the screen's
+        with open(os.path.join(self.run, 'placements')) as f:
+            self.assertEqual([int(l.split()[0]) for l in f.read().splitlines()],
+                             [round(r * 100) for r, _ in pl], 'handed on to vpin')
+        self.screen.set_client({'picture_ratio': 2.39})                  # a scope film's ratio: wider ones only
+        self.assertEqual([r for r, _ in self.screen.placements()], [2.55, 2.76])  # 2.40 is 2.39's picture
+        self.screen.set_client({'picture_ratio': 16 / 9, 'whole_frame': True})   # the controller's menus
+        self.assertEqual(self.screen.placements(), [])
+        self.screen.set_client({'whole_frame': False})
+        self.assertEqual(len(self.screen.placements()), 7)
+        self.set(aspect_switch='off')
+        self.assertEqual(self.screen.placements(), [], 'switching off: none')
+        self.set(aspect_switch='normal')
+        self.screen.set_client({'follow_wider': False})
+        self.assertEqual(self.screen.placements(), [])
+        self.screen.set_client({'picture_ratio': None, 'follow_wider': True})     # no controller ratio:
+        self.assertEqual(len(self.screen.placements()), len(vpapi.KNOWN_RATIOS))  # every ratio, as before
+        with self.assertRaises(ValueError):
+            self.screen.set_client({'follow_wider': 1})
+
     def test_placements_carry_the_panel(self):
         self.masked_panel()
         self.screen.set_client({'picture_ratio': None})

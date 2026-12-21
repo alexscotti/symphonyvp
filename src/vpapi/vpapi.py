@@ -3082,6 +3082,7 @@ class Screen:
         self.placements_path = os.path.join(run_dir, 'placements') if run_dir else None
         self.client_ratio = None
         self.whole_frame = False               # a controller's menus: the whole frame, never cropped
+        self.follow_wider = False              # a controller's ratio, frames found wider placed as theirs
         self.detected_ratio = None
         self.lock = threading.Lock()
         # One refresh at a time (the kernel thread, a settings change, GET
@@ -3093,6 +3094,7 @@ class Screen:
         proc = self.store.data['processor']
         with self.lock:
             client, detected, whole = self.client_ratio, self.detected_ratio, self.whole_frame
+            follow = self.follow_wider
         if whole:
             ratio, source = FRAME_RATIO, 'whole_frame'
         elif client is not None:
@@ -3103,6 +3105,7 @@ class Screen:
             ratio, source = FRAME_RATIO, 'frame'
         mode = proc.get('screen_mode', 'off')
         return {'mode': mode, 'picture_ratio': round(ratio, 3), 'source': source, 'whole_frame': whole,
+                'follow_wider': follow,
                 'panel': proc.get('screen_panel', '16:9'),
                 'screen_ratio': proc.get('screen_ratio'), 'narrower': proc.get('screen_narrower'),
                 'balanced': proc.get('screen_balanced'),
@@ -3119,13 +3122,25 @@ class Screen:
     def placements(self, st=None):
         """The placement of each standard ratio, for tonemap.ko's switching on
         the frame (vpin hands them on): while the mode is on, Aspect Ratio
-        Switching is not off and no controller has set the ratio. Else none:
-        every frame is laid out the one way (the geometry file)."""
+        Switching is not off and no controller has set the ratio. With a
+        controller's ratio and `follow_wider`, only the ratios wider than both
+        it and the screen (a picture letterboxed on the screen): a frame
+        found that wide is placed as its own ratio, every other frame as the
+        controller's. Else none: every frame is laid out the one way (the
+        geometry file). A frame of a ratio not listed keeps that one way."""
         st = st or self.state()
         proc = self.store.data['processor']
-        if st['mode'] == 'off' or st['source'] in ('controller', 'whole_frame') or \
+        if st['mode'] == 'off' or st['source'] == 'whole_frame' or \
            proc.get('aspect_switch', 'normal') == 'off':
             return []
+        if st['source'] == 'controller':
+            if not st['follow_wider']:
+                return []
+            sr = screen_rect(st['mode'], proc)
+            if sr is None:
+                return []
+            floor = max(st['picture_ratio'], sr[1]) * 1.005
+            return [(r, screen_placement(st['mode'], r, proc)) for r in KNOWN_RATIOS if r > floor]
         return [(r, screen_placement(st['mode'], r, proc)) for r in KNOWN_RATIOS]
 
     def publish_placements(self, st=None):
@@ -3160,20 +3175,28 @@ class Screen:
         """PUT /api/screen: `picture_ratio` (the picture's ratio, null: none)
         and/or `whole_frame` (true: the whole 16:9 frame, never cropped,
         whatever the ratio and Narrower Pictures; for a controller's own
-        menus). A key not given is kept."""
-        if not isinstance(body, dict) or not ({'picture_ratio', 'whole_frame'} & set(body)):
-            raise ValueError('{"picture_ratio": <ratio, 1.0-3.0> or null, "whole_frame": true/false}')
+        menus) and/or `follow_wider` (true: with a picture_ratio, the frames
+        the box finds wider than it and the screen placed as their own ratio;
+        a film mixing ratios). A key not given is kept."""
+        if not isinstance(body, dict) or not ({'picture_ratio', 'whole_frame', 'follow_wider'} & set(body)):
+            raise ValueError('{"picture_ratio": <ratio, 1.0-3.0> or null, "whole_frame": true/false, '
+                             '"follow_wider": true/false}')
         r = body.get('picture_ratio')
         if r is not None and (isinstance(r, bool) or not isinstance(r, (int, float)) or not 1.0 <= r <= 3.0):
             raise ValueError('picture_ratio: 1.0 to 3.0, or null for the whole frame')
         whole = body.get('whole_frame')
         if 'whole_frame' in body and not isinstance(whole, bool):
             raise ValueError('whole_frame: true or false')
+        follow = body.get('follow_wider')
+        if 'follow_wider' in body and not isinstance(follow, bool):
+            raise ValueError('follow_wider: true or false')
         with self.lock:
             if 'picture_ratio' in body:
                 self.client_ratio = None if r is None else float(r)
             if 'whole_frame' in body:
                 self.whole_frame = whole
+            if 'follow_wider' in body:
+                self.follow_wider = follow
         return self.view()
 
     def view(self):

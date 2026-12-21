@@ -484,6 +484,26 @@ class PanelTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.screen.set_client({'follow_wider': 1})
 
+    def test_wider_shift_off_centres_the_wider_frames(self):
+        self.masked_panel(screen_narrower='balanced', screen_balanced=97)
+        base = self.win(16 / 9)
+        v = self.screen.set_client({'follow_wider': True, 'wider_shift': False})
+        self.assertEqual((v['follow_wider'], v['wider_shift']), (True, False))
+        self.assertEqual(self.screen.state()['placement'], base, 'the base placement: unchanged')
+        proc = dict(self.store.data['processor'], screen_shift='off')
+        pl = self.screen.placements()
+        self.assertEqual([r for r, _ in pl], [2.0, 2.2, 2.35, 2.39, 2.4, 2.55, 2.76], 'still wider')
+        for r, q in pl:
+            self.assertEqual(q, vpapi.screen_placement('ratio', r, proc), r)
+            x, y, w, h = q['window']
+            self.assertAlmostEqual(w, 1.0, places=4, msg=r)               # still the screen's width
+            self.assertAlmostEqual(y + h / 2, 0.5, places=4, msg=r)       # centred, not shifted
+        self.screen.set_client({'wider_shift': True})
+        x, y, w, h = dict(self.screen.placements())[2.39]['window']
+        self.assertAlmostEqual(y + h, 1.0, places=4, msg='shifted again')
+        with self.assertRaises(ValueError):
+            self.screen.set_client({'wider_shift': 'no'})
+
     def test_placements_carry_the_panel(self):
         self.masked_panel()
         self.screen.set_client({'picture_ratio': None})

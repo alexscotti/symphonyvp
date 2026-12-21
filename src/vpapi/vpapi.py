@@ -3083,6 +3083,7 @@ class Screen:
         self.client_ratio = None
         self.whole_frame = False               # a controller's menus: the whole frame, never cropped
         self.follow_wider = False              # a controller's ratio, frames found wider placed as theirs
+        self.wider_shift = True                # ... with the Screen Shift (false: centred)
         self.detected_ratio = None
         self.lock = threading.Lock()
         # One refresh at a time (the kernel thread, a settings change, GET
@@ -3094,7 +3095,7 @@ class Screen:
         proc = self.store.data['processor']
         with self.lock:
             client, detected, whole = self.client_ratio, self.detected_ratio, self.whole_frame
-            follow = self.follow_wider
+            follow, wshift = self.follow_wider, self.wider_shift
         if whole:
             ratio, source = FRAME_RATIO, 'whole_frame'
         elif client is not None:
@@ -3105,7 +3106,7 @@ class Screen:
             ratio, source = FRAME_RATIO, 'frame'
         mode = proc.get('screen_mode', 'off')
         return {'mode': mode, 'picture_ratio': round(ratio, 3), 'source': source, 'whole_frame': whole,
-                'follow_wider': follow,
+                'follow_wider': follow, 'wider_shift': wshift,
                 'panel': proc.get('screen_panel', '16:9'),
                 'screen_ratio': proc.get('screen_ratio'), 'narrower': proc.get('screen_narrower'),
                 'balanced': proc.get('screen_balanced'),
@@ -3126,7 +3127,8 @@ class Screen:
         controller's ratio and `follow_wider`, only the ratios wider than both
         it and the screen (a picture letterboxed on the screen): a frame
         found that wide is placed as its own ratio, every other frame as the
-        controller's. Else none: every frame is laid out the one way (the
+        controller's; `wider_shift` false centres those (no Screen Shift).
+        Else none: every frame is laid out the one way (the
         geometry file). A frame of a ratio not listed keeps that one way."""
         st = st or self.state()
         proc = self.store.data['processor']
@@ -3140,7 +3142,8 @@ class Screen:
             if sr is None:
                 return []
             floor = max(st['picture_ratio'], sr[1]) * 1.005
-            return [(r, screen_placement(st['mode'], r, proc)) for r in KNOWN_RATIOS if r > floor]
+            wp = proc if st['wider_shift'] else dict(proc, screen_shift='off')
+            return [(r, screen_placement(st['mode'], r, wp)) for r in KNOWN_RATIOS if r > floor]
         return [(r, screen_placement(st['mode'], r, proc)) for r in KNOWN_RATIOS]
 
     def publish_placements(self, st=None):
@@ -3177,10 +3180,13 @@ class Screen:
         whatever the ratio and Narrower Pictures; for a controller's own
         menus) and/or `follow_wider` (true: with a picture_ratio, the frames
         the box finds wider than it and the screen placed as their own ratio;
-        a film mixing ratios). A key not given is kept."""
-        if not isinstance(body, dict) or not ({'picture_ratio', 'whole_frame', 'follow_wider'} & set(body)):
+        a film mixing ratios) and/or `wider_shift` (false: those frames
+        centred rather than moved by the Screen Shift). A key not given is
+        kept."""
+        keys = {'picture_ratio', 'whole_frame', 'follow_wider', 'wider_shift'}
+        if not isinstance(body, dict) or not (keys & set(body)):
             raise ValueError('{"picture_ratio": <ratio, 1.0-3.0> or null, "whole_frame": true/false, '
-                             '"follow_wider": true/false}')
+                             '"follow_wider": true/false, "wider_shift": true/false}')
         r = body.get('picture_ratio')
         if r is not None and (isinstance(r, bool) or not isinstance(r, (int, float)) or not 1.0 <= r <= 3.0):
             raise ValueError('picture_ratio: 1.0 to 3.0, or null for the whole frame')
@@ -3190,6 +3196,9 @@ class Screen:
         follow = body.get('follow_wider')
         if 'follow_wider' in body and not isinstance(follow, bool):
             raise ValueError('follow_wider: true or false')
+        wshift = body.get('wider_shift')
+        if 'wider_shift' in body and not isinstance(wshift, bool):
+            raise ValueError('wider_shift: true or false')
         with self.lock:
             if 'picture_ratio' in body:
                 self.client_ratio = None if r is None else float(r)
@@ -3197,6 +3206,8 @@ class Screen:
                 self.whole_frame = whole
             if 'follow_wider' in body:
                 self.follow_wider = follow
+            if 'wider_shift' in body:
+                self.wider_shift = wshift
         return self.view()
 
     def view(self):

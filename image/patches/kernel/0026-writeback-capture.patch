@@ -1,0 +1,120 @@
+SymphonyVP: the writeback capture works
+
+vpin's output picture (touch /run/symphonyvp/wb_request) puts the DRM
+writeback connector on the HDMI output's CRTC for one commit and takes it off
+again. Three faults stopped it:
+
+1. Every such commit was refused (EINVAL). The routing helper marks the
+CRTC's connectors changed, that is a modeset, the modeset adds the HDMI
+connector and runs the clone check, and the writeback encoder is a clone of
+itself only ("crtc92 failed valid clone check for mask 0x3"). Making it a
+clone would only trade the refusal for two full HDMI modesets per capture
+(the output set to null and set again; the display re-syncs). The writeback
+encoder does nothing on enable or disable, and the capture is the
+connector's own commit (drm_atomic_helper_commit_writebacks), which runs with
+or without a modeset. So when the writeback connector is the only connector
+of the commit on that CRTC, its check takes the mark off again. Mode, active
+and enable changes are flags of their own and still make a modeset.
+
+2. The connector's commit took the job from the OLD connector state, which
+never has one (WARN at meson_writeback.c, the capture never queued, the
+out-fence never signalled). It is on the new state.
+
+3. The capture itself came back black: vdin1 was started with
+TVIN_SIG_FMT_NULL and a struct the stack had filled, and never decoded a
+frame ("decode hasn't started"). It now gets tonemap.ko's wb_capture
+parameters (cleared, TVIN_SIG_FMT_MAX: the size from h/v_active).
+
+--- a/common_drivers/drivers/drm/meson_writeback.c
++++ b/common_drivers/drivers/drm/meson_writeback.c
+@@ -47,6 +47,45 @@
+ 	return MODE_OK;
+ }
+ 
++/*
++ * SymphonyVP: attaching the writeback connector to the CRTC (and detaching it
++ * after the capture) changes no mode, yet the routing helper marks the CRTC's
++ * connectors changed, which is a full modeset: the HDMI output set to null and
++ * set again, the display re-synced twice for one picture of it. This
++ * connector's encoder does nothing on enable or disable (the capture is the
++ * connector's own commit, run with or without a modeset), so when this is
++ * the only connector of the commit on that CRTC, the CRTC is not marked.
++ * The routing helper runs this check right after routing this connector,
++ * the last one, and before it adds the CRTC's other connectors for a
++ * modeset; mode, active and enable changes are flags of their own and still
++ * make one. Without the mark there is also no clone check, which this
++ * encoder (a clone of itself only) failed with the HDMI encoder.
++ */
++static void meson_writeback_no_modeset(struct drm_connector *conn,
++				       struct drm_atomic_state *state)
++{
++	struct drm_connector_state *old_cs, *new_cs, *o, *n;
++	struct drm_connector *c;
++	struct drm_crtc *crtc;
++	struct drm_crtc_state *crtc_state;
++	int i;
++
++	old_cs = drm_atomic_get_old_connector_state(state, conn);
++	new_cs = drm_atomic_get_new_connector_state(state, conn);
++	if (!old_cs || !new_cs || old_cs->crtc == new_cs->crtc)
++		return;
++	crtc = new_cs->crtc ? new_cs->crtc : old_cs->crtc;
++	crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
++	if (!crtc_state || !crtc_state->connectors_changed)
++		return;
++	for_each_oldnew_connector_in_state(state, c, o, n, i)
++		if (c != conn && (o->crtc == crtc || n->crtc == crtc))
++			return;
++	crtc_state->connectors_changed = false;
++	DRM_DEBUG("am_drm_writeback: %s on [CRTC:%d] without a modeset\n",
++		  new_cs->crtc ? "attached" : "detached", crtc->base.id);
++}
++
+ static int meson_writeback_connector_atomic_check(struct drm_connector *conn,
+ 					  struct drm_atomic_state *state)
+ {
+@@ -58,6 +97,7 @@
+ 	DRM_DEBUG("am_drm_writeback: %s %d\n", __func__, __LINE__);
+ 
+ 	conn_state = drm_atomic_get_new_connector_state(state, conn);
++	meson_writeback_no_modeset(conn, state);
+ 	if (!conn_state->writeback_job)
+ 		return 0;
+ 
+@@ -150,13 +190,21 @@
+ 	if (!meson_fb)
+ 		return -EINVAL;
+ 
++	/*
++	 * SymphonyVP: the whole struct cleared, and a size of our own
++	 * (TVIN_SIG_FMT_MAX: from h/v_active). With TVIN_SIG_FMT_NULL and the
++	 * rest left as the stack had it, vdin1 never started ("decode hasn't
++	 * started") and the picture came back black; these are the
++	 * parameters tonemap.ko's wb_capture uses, which give the picture.
++	 */
++	memset(&vdin_pram, 0, sizeof(vdin_pram));
+ 	vdin_pram.h_active = fb->width;
+ 	vdin_pram.v_active = fb->height;
+ 	vdin_pram.dest_h_active = fb->width;
+ 	vdin_pram.dest_v_active = fb->height;
+ 	vdin_pram.scan_mode = TVIN_SCAN_MODE_PROGRESSIVE;
+ 	vdin_pram.frame_rate = 60;
+-	vdin_pram.fmt = TVIN_SIG_FMT_NULL;
++	vdin_pram.fmt = TVIN_SIG_FMT_MAX;
+ 	format = fb->format->format;
+ 	vdin_pram.port = (enum tvin_port_e)port;
+ 	vdin_pram.cfmt =
+@@ -201,7 +249,12 @@
+ 
+ 	DRM_DEBUG("am_drm_writeback: %s %d\n", __func__, __LINE__);
+ 
+-	conn_state = drm_atomic_get_old_connector_state(old_atomic_state, conn);
++	/*
++	 * SymphonyVP: the job is on the NEW state (the helper calls this
++	 * after the swap; the old state is the one before the commit, which
++	 * had none): taken from the old one, every capture stopped here.
++	 */
++	conn_state = drm_atomic_get_new_connector_state(old_atomic_state, conn);
+ 	if (WARN_ON(!conn_state))
+ 		return;
+ 

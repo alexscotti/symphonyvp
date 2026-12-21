@@ -684,7 +684,11 @@ mode_set:
 /* ---- writeback: a picture of the output, for checking it without a capture
  * device. Touch /run/symphonyvp/wb_request; the composed output (video and
  * graphics, what the HDMI encoder gets) lands in /run/symphonyvp/wb.raw:
- * "W H RGB888\n" then W*H*3 bytes. The DRM writeback connector, through vdin1. */
+ * "W H RGB888\n" then W*H*3 bytes. The DRM writeback connector, through vdin1;
+ * the vendor driver needs kernel patch 0026 for it (without: the commit is
+ * refused, or the picture comes back black). No modeset: the output is not
+ * touched. vdin1 shares canvases with vdin0 here (patch 0005; see
+ * tonemap's wbcap.c): a debugging tool, not for a film being watched. */
 #define WB_REQUEST "/run/symphonyvp/wb_request"
 #define WB_OUT "/run/symphonyvp/wb.raw"
 #ifndef DRM_CLIENT_CAP_WRITEBACK_CONNECTORS

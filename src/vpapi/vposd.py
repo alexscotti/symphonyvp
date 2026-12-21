@@ -1149,13 +1149,19 @@ class Painter:
         if (status.get('output') or {}).get('frame_packing'):
             # Frame packing out: vpin shows each eye line for line and applies the
             # shift only (none above a third of the height); W x H is one eye.
-            s = geo.get('shift') or 0
+            s = geo.get('shift3d', geo.get('shift')) or 0
             s = 0 if abs(s) > 1 / 3 else s
             return 0, max(0, s * H), W, min(H, H + s * H)
         g = geo.get('window') or {}
         c = geo.get('crop') or {}
-        x0, y0 = g.get('x', 0) * W, g.get('y', 0) * H
-        x1, y1 = x0 + g.get('width', 1) * W, y0 + g.get('height', 1) * H
+        gx, gw = g.get('x', 0), g.get('width', 1)
+        panel = geo.get('panel')
+        if panel and H:                 # a window on the display panel: onto this output (as vpin)
+            k = (W / H) / panel
+            if abs(k - 1) > 1e-4:
+                gx, gw = (gx - (1 - k) / 2) / k, gw / k
+        x0, y0 = gx * W, g.get('y', 0) * H
+        x1, y1 = x0 + gw * W, y0 + g.get('height', 1) * H
         m = status.get('measured') or {}
         bars = m.get('bars') or {}
         fw = (m.get('right', 0) or 0) + 1 + (bars.get('right') or 0)

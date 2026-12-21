@@ -254,6 +254,19 @@ class PictureAreaTest(unittest.TestCase):
                                    frame_packing=True), [0, 0, 1920, 1080])
         self.assertEqual(self.area(frame_packing=True, shift=0.05), [0, 54, 1920, 1080])
 
+    def test_frame_packing_takes_the_3d_shift(self):
+        st = {'geometry': {'shift': 0.02, 'shift3d': 0.1}, 'output': {'frame_packing': True}}
+        self.assertEqual([round(v) for v in vposd.Painter.picture_area(st, 1920, 1080)], [0, 108, 1920, 1080])
+
+    def test_a_panel_window_on_a_narrower_output(self):
+        # a 17:9 panel's middle 3840 columns, shown on a 3840 x 2160 output: all of it
+        P = 4096 / 2160
+        geo = {'window': {'x': 128 / 4096, 'y': 0, 'width': 3840 / 4096, 'height': 1}, 'crop': {}, 'panel': P}
+        st = {'geometry': geo, 'output': {}}
+        self.assertEqual([round(v) for v in vposd.Painter.picture_area(st, 3840, 2160)], [0, 0, 3840, 2160])
+        # on a 4096 x 2160 output: the window as it is
+        self.assertEqual([round(v) for v in vposd.Painter.picture_area(st, 4096, 2160)], [128, 0, 3968, 2160])
+
 
 class FakeApi:
     """vpapi as the menu sees it: settings, and a remote list with a search."""

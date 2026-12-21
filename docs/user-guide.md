@@ -314,12 +314,24 @@ reached.
 
 ## Screen
 
-Fits the picture to your screen. **Setup > Screen**, the Screen setting:
+Fits the picture to your screen. **Setup > Screen**.
+
+**Panel** is the shape of your display's own panel. 16:9 (the default) is
+3840 x 2160, every TV. 17:9 is a 4096 x 2160 projector panel (JVC and Sony
+native 4K): the box then sends 4096 x 2160 where the display takes it (a 1080p source enlarged to it), and a
+picture as wide as the screen fills all 4096 columns instead of 3840. Set the
+projector to show the signal as it comes (on a JVC, Aspect: Auto), not to
+zoom it. With 17:9 and the Screen off, a 16:9 picture is sent as it is, black
+at the sides, never stretched. 3D is sent as it comes (16:9): the projector
+shows it at the panel's height, and of the placement only the vertical shift
+applies.
+
+The Screen setting:
 
 | Choice | For |
 |---|---|
 | Off | The picture as it comes (or as a home-automation system places it). |
-| Screen Ratio | A screen of a given aspect ratio (Screen Ratio: 1.78:1, the default, up to 2.40:1), with the projector zoomed so a picture of that ratio fills it. |
+| Screen Ratio | A screen of a given aspect ratio (Screen Ratio: 1.78:1, the default, up to 2.40:1), with the projector zoomed so a picture of that ratio, centred on the panel, fills it. With a 17:9 panel, 1.90:1 is the whole panel: a screen masked to the panel, the lens zoomed so its 4096 columns fill the width. |
 | Anamorphic Lens | A projector with an anamorphic lens. The black bars are cropped and the picture stretched taller by the Lens Factor (1.33 for most lenses), so a wide film fills the screen. |
 
 With Screen Ratio or Anamorphic Lens, a picture as wide as the screen or wider
@@ -327,7 +339,8 @@ fills its width, and these settings add to it:
 
 | Setting | What it does |
 |---|---|
-| Narrower Pictures | A picture narrower than the screen, such as 16:9 on a 2.40:1 screen or 4:3 on a 16:9 one. Pillarbox (the default): the screen's full height, black at the sides. Stretch: stretched evenly to the whole screen. Panorama: the same, keeping the middle as it is and stretching the sides. Zoom to Fill: enlarged to the screen's width, its top and bottom cut off. Full Size: as large as a film of the screen's ratio, reaching past the screen's top and bottom (onto a mask). |
+| Narrower Pictures | A picture narrower than the screen, such as 16:9 on a 2.40:1 screen or 4:3 on a 16:9 one. Pillarbox (the default): the screen's full height, black at the sides. Stretch: stretched evenly to the whole screen. Panorama: the same, keeping the middle as it is and stretching the sides. Zoom to Fill: enlarged to the screen's width, its top and bottom cut off. Balanced: Zoom to Fill shrunk to the Balanced Size (97 % by default), so a little of the top and bottom is cut off and a little black is left at the sides (a picture that would then be shorter than the screen is pillarboxed instead). Full Size: as large as a film of the screen's ratio, reaching past the screen's top and bottom (onto a mask). |
+| Balanced Size | With Balanced: the picture's size against Zoom to Fill's, 90 to 99 %. |
 | Image Shift | Off (the default): every picture centred on the screen. Bottom: every picture not the screen's height has its lower edge on the screen's, so a wider film has all its black above (for a top mask) and a Full Size one reaches up past the screen. Top: the same with the upper edge. |
 | Trim | Moves the picture a little further (positive: down), as a share of its height. |
 | Zoom | Shrinks the picture, for a screen a little smaller than the projected picture; Image Shift keeps it on the screen's edge. |
@@ -341,7 +354,16 @@ The Screen works from the picture's aspect ratio: the one a home-automation
 system that knows the film's aspect ratio tells the box (see the
 [API](api.md), `/api/screen`), else the one the box finds from the picture's
 black bars, else the whole 16:9 frame. The page shows the ratio in use,
-where it came from, and how the picture is shown.
+where it came from, and how the picture is shown. A home-automation system
+can also ask for the whole frame (its own menus): shown complete at the
+screen's height, never cut off, whatever Narrower Pictures says.
+
+For a projector with a 4096-wide panel on a 16:9 screen masked to the panel
+(the lens zoomed out so 4096 columns fill the width, a top mask): Panel 17:9,
+Screen Ratio 1.90:1, Image Shift Bottom. Scope films fill the 4096 columns
+with their lower edge on the panel's; 1.85 is shown at the full height; 16:9
+as Narrower Pictures says (Pillarbox, Balanced or Zoom to Fill). The
+projector stays in Aspect Auto throughout, so 3D works at every ratio.
 
 Aspect Ratio Switching: a film that changes its aspect ratio (IMAX scenes)
 is fitted again on the frame it changes. The box reads the black bars of
@@ -369,7 +391,9 @@ on in 3D when your display accepts 3D at that resolution and frame rate;
 otherwise the box shows it in 2D (the left eye). Choose 2D to always watch in
 2D. The page shows whether the input and the output are 3D. Tone mapping
 does not apply (3D is SDR), and of the Screen settings only the vertical
-shift is used while the output is 3D: both eyes move together. The on-screen
+shift is used while the output is 3D: both eyes move together, the picture
+shown line for line with its lower (or upper) edge on the screen's as Image
+Shift says. The on-screen
 menu and messages appear in both eyes.
 
 A player sends 3D only when it is told the display takes it. The built-in

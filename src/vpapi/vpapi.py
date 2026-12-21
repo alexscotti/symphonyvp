@@ -331,6 +331,13 @@ PROCESSOR_SCHEMA = [
              "Display (strict): the display's EDID exactly, with nothing added. Built-in: "
              'everything the input takes (up to 4K60, HDR10, HLG). Custom: an uploaded EDID. '
              'Dolby Vision and HDR10+ below decide what the others offer of those.'},
+    {'key': 'screen_panel', 'group': 'SCREEN', 'label': 'Panel', 'type': 'choice',
+     'choices': [['16:9', '16:9 (3840 x 2160)'], ['17:9', '17:9 (4096 x 2160)']], 'default': '16:9',
+     'help': "The shape of the display's own panel. 17:9: a projector whose panel is 4096 wide "
+             '(JVC and Sony native 4K): the box sends 4096 x 2160 where the display takes it, and '
+             'a picture as wide as the screen fills all 4096 columns. Set the projector to show '
+             'the signal as it comes (JVC: Aspect Auto). A display that only takes a 4096 signal '
+             'and scales it (most TVs) is 16:9.'},
     {'key': 'screen_mode', 'group': 'SCREEN', 'label': 'Screen', 'type': 'choice',
      'choices': [['off', 'Off'], ['ratio', 'Screen Ratio'], ['anamorphic', 'Anamorphic Lens']],
      'default': 'off',
@@ -343,19 +350,28 @@ PROCESSOR_SCHEMA = [
      'choices': [[r, f'{r:.2f}:1'] for r in SCREEN_RATIOS], 'default': 1.78,
      'when': {'screen_mode': 'ratio'},
      'help': "Your screen's aspect ratio: the projector zoomed so a picture of this ratio, "
-             'centred in the 16:9 frame, fills the screen.'},
+             "centred on the panel, fills the screen. With a 17:9 panel, 1.90 is the whole "
+             'panel.'},
     {'key': 'screen_lens', 'group': 'SCREEN', 'label': 'Lens Factor', 'type': 'number', 'unit': 'x',
      'min': 1.1, 'max': 2.0, 'step': 0.01, 'default': 1.33, 'when': {'screen_mode': 'anamorphic'},
      'help': 'How much the anamorphic lens widens the picture (1.33 for most; 1.25 for some).'},
     {'key': 'screen_narrower', 'group': 'SCREEN', 'label': 'Narrower Pictures', 'type': 'choice',
      'choices': [['pillarbox', 'Pillarbox'], ['stretch', 'Stretch'], ['panorama', 'Panorama'],
-                 ['zoom', 'Zoom to Fill'], ['full', 'Full Size']], 'default': 'pillarbox',
+                 ['zoom', 'Zoom to Fill'], ['balanced', 'Balanced'], ['full', 'Full Size']],
+     'default': 'pillarbox',
      'when': {'screen_mode': ['ratio', 'anamorphic']},
      'help': 'A picture narrower than the screen (16:9 on a 2.40 screen, 4:3 on 16:9). Pillarbox: '
              "the screen's full height, black at the sides. Stretch: stretched evenly to the "
              'full width. Panorama: the same, keeping the middle as it is and stretching the sides. '
-             'Zoom to Fill: enlarged to the full width, its top and bottom cut off. Full Size: as '
-             'large as a film of the screen\'s ratio, reaching past the screen (onto a mask).'},
+             'Zoom to Fill: enlarged to the full width, its top and bottom cut off. Balanced: '
+             'between the two, Zoom to Fill shrunk to the Balanced Size: a little of the top and '
+             'bottom cut off, a little black at the sides. Full Size: as large as a film of the '
+             "screen's ratio, reaching past the screen (onto a mask)."},
+    {'key': 'screen_balanced', 'group': 'SCREEN', 'label': 'Balanced Size', 'type': 'number', 'unit': '%',
+     'min': 90, 'max': 99, 'step': 0.5, 'default': 97,
+     'when': {'screen_mode': ['ratio', 'anamorphic'], 'screen_narrower': 'balanced'},
+     'help': "Balanced: the size of the picture against Zoom to Fill's. Lower keeps more of the "
+             'top and bottom and leaves more black at the sides.'},
     {'key': 'screen_shift', 'group': 'SCREEN', 'label': 'Image Shift', 'type': 'choice',
      'choices': [['off', 'Off'], ['bottom', 'Bottom'], ['top', 'Top']], 'default': 'off',
      'when': {'screen_mode': ['ratio', 'anamorphic']},
@@ -846,6 +862,11 @@ class Store:
             if read_text(path) != proc.get('stereo', 'auto') + '\n':
                 with open(path + '.tmp', 'w') as f:
                     f.write(proc.get('stereo', 'auto') + '\n')
+                os.replace(path + '.tmp', path)
+            path = os.path.join(self.run_dir, 'panel')             # vpin: 4096 wide output for a 17:9 panel
+            if read_text(path) != proc.get('screen_panel', '16:9') + '\n':
+                with open(path + '.tmp', 'w') as f:
+                    f.write(proc.get('screen_panel', '16:9') + '\n')
                 os.replace(path + '.tmp', path)
             path = os.path.join(self.run_dir, 'output_depth')      # vpin: the output's colour depth
             if read_text(path) != f"{p.get('output_depth', 0)}\n":
@@ -1551,13 +1572,37 @@ def window_for(shift, zoom):
     return [(1 - zoom) / 2, (1 - zoom) / 2 + shift, zoom, zoom]
 
 
-def placement(crop=(0, 0, 0, 0), window=(0, 0, 1, 1), stretch=1):
+def placement(crop=(0, 0, 0, 0), window=(0, 0, 1, 1), stretch=1, panel=None, shift3d=None):
     """What vpin shows: the input less `crop` (fractions: top left bottom
     right) in `window` (fractions of the output: x y of the top-left corner,
     width height), with the video layer's screen_mode `stretch` (1 linear,
-    4 non-linear)."""
-    return {'crop': [round(float(c), 5) for c in crop], 'window': [round(float(v), 5) for v in window],
-            'stretch': stretch}
+    4 non-linear).
+
+    `panel`: the window is in fractions of a display PANEL of that aspect
+    ratio, not of the output: vpin maps it onto the output it actually set
+    (a 4096 x 2160 output on a 17:9 panel is the whole panel; a 16:9 output,
+    frame packed 3D or a display without 4096 modes, is the panel's middle
+    3840 columns, the projector pillarboxing it). None: the output's own
+    fractions. `shift3d`: with frame packing out, the vertical shift as a share
+    of the eye's height (the picture is shown line for line); None: the
+    window's centre offset."""
+    pl = {'crop': [round(float(c), 5) for c in crop], 'window': [round(float(v), 5) for v in window],
+          'stretch': stretch}
+    if panel is not None and abs(panel / FRAME_RATIO - 1) > 1e-6:
+        pl['panel'] = round(float(panel), 6)
+    if shift3d is not None:
+        pl['shift3d'] = round(float(shift3d), 5)
+    return pl
+
+
+def placement_line(pl):
+    """A placement as vpin reads it."""
+    line = 'crop {} {} {} {} window {} {} {} {} stretch {}'.format(*pl['crop'], *pl['window'], pl['stretch'])
+    if 'panel' in pl:
+        line += ' panel {}'.format(pl['panel'])
+    if 'shift3d' in pl:
+        line += ' shift3d {}'.format(pl['shift3d'])
+    return line
 
 
 class Geometry:
@@ -1575,6 +1620,7 @@ class Geometry:
         self.lock = threading.Lock()
         self.shift, self.zoom, self.crop = 0.0, 1.0, {e: 0.0 for e in CROP_EDGES}
         self.auto = None                       # a placement from the Screen, or None
+        self.panel = FRAME_RATIO               # the display panel's ratio (the Panel setting)
         try:
             with open(self.path) as f:
                 d = json.load(f)
@@ -1604,7 +1650,15 @@ class Geometry:
         return round(float(shift), 5), round(float(zoom), 4), out
 
     def manual(self):
-        return placement([self.crop[e] for e in CROP_EDGES], window_for(self.shift, self.zoom))
+        """The manual values. They are fractions of the 16:9 frame; on a wider
+        panel (17:9) that frame is centred on it at its full height, 1:1, so
+        the whole frame shows as it comes, black at the sides, never stretched."""
+        x, y, w, h = window_for(self.shift, self.zoom)
+        if abs(self.panel / FRAME_RATIO - 1) > 1e-6:
+            k = FRAME_RATIO / self.panel
+            x, w = (1 - k) / 2 + x * k, w * k
+            return placement([self.crop[e] for e in CROP_EDGES], (x, y, w, h), panel=self.panel)
+        return placement([self.crop[e] for e in CROP_EDGES], (x, y, w, h))
 
     def effective(self):
         return self.auto if self.auto is not None else self.manual()
@@ -1617,6 +1671,8 @@ class Geometry:
                 'window': dict(zip(('x', 'y', 'width', 'height'), pl['window'])),
                 'stretch': 'non-linear' if pl['stretch'] == 4 else 'linear',
                 'source': 'screen' if self.auto is not None else 'manual',
+                'panel': round(pl.get('panel', FRAME_RATIO), 6),
+                **({'shift3d': pl['shift3d']} if 'shift3d' in pl else {}),
                 'manual': {'shift': self.shift, 'zoom': self.zoom, 'crop': dict(self.crop)}}
 
     def set(self, body):
@@ -1634,17 +1690,19 @@ class Geometry:
             self.publish()
         return self.view()
 
-    def set_auto(self, value):
-        """The Screen's placement, or None to hand back to the manual values."""
+    def set_auto(self, value, panel=None):
+        """The Screen's placement, or None to hand back to the manual values;
+        `panel` the Panel setting's ratio (None: kept)."""
         with self.lock:
-            if value != self.auto:
-                self.auto = value
+            changed = value != self.auto
+            self.auto = value
+            if panel is not None and panel != self.panel:
+                self.panel, changed = panel, True
+            if changed:
                 self.publish()
 
     def publish(self):
-        pl = self.effective()
-        line = ('crop {} {} {} {} window {} {} {} {} stretch {}\n'
-                .format(*pl['crop'], *pl['window'], pl['stretch']))
+        line = placement_line(self.effective()) + '\n'
         try:
             os.makedirs(os.path.dirname(self.run_path), exist_ok=True)
             if read_text(self.run_path) == line:
@@ -2644,16 +2702,19 @@ def bar_crop(share):
     return round((1 - share) / 2, 5)
 
 
-def fit_to_screen(ratio, rect, screen_ratio, narrower, zoom=1.0, trim=0.0, shift='off'):
+def fit_to_screen(ratio, rect, screen_ratio, narrower, zoom=1.0, trim=0.0, shift='off', balanced=0.97):
     """The placement of a picture of `ratio` (its black bars cropped) on a
-    screen: `rect` (x, y, w, h; fractions of the output) whose real aspect
+    screen: `rect` (x, y, w, h; fractions of the panel) whose real aspect
     ratio is `screen_ratio`; the picture fitted to it shrunk by `zoom`.
 
     A picture as wide or wider fills the width. A narrower one is shown as
     `narrower` says: pillarbox (the full height), stretch / panorama (the
     whole screen: evenly / the sides more), zoom (the full width, its top and
-    bottom cut off), full (the size a picture of the screen's ratio has: past
-    the screen's top and bottom; what goes past the output is cut off).
+    bottom cut off), balanced (zoom shrunk to `balanced` of its size: what
+    still reaches past the screen's height cut off, black at the sides; a
+    picture that fits the height shrunk that much is pillarboxed instead),
+    full (the size a picture of the screen's ratio has: past the screen's top
+    and bottom; what goes past the output is cut off).
 
     Then `shift`: off centres the picture on the screen, bottom / top puts
     its lower / upper edge on the screen's own edge, whatever the zoom (moved
@@ -2673,6 +2734,13 @@ def fit_to_screen(ratio, rect, screen_ratio, narrower, zoom=1.0, trim=0.0, shift
         w = sw * r / screen_ratio
     elif narrower == 'zoom':                   # the picture's middle of the screen's ratio
         cv += (hp - wp * FRAME_RATIO / screen_ratio) / 2
+    elif narrower == 'balanced':               # zoom, shrunk: its height past the screen's cut off
+        tall = sh * screen_ratio / r * balanced
+        if tall > sh:
+            w = sw * balanced
+            cv += hp * (1 - sh / tall) / 2
+        else:                                  # it fits shrunk: never smaller than pillarboxed
+            w = sw * r / screen_ratio
     elif narrower == 'panorama':
         stretch = 4
     elif narrower == 'full':                   # the width a screen-filling picture's height gives it
@@ -2686,21 +2754,70 @@ def fit_to_screen(ratio, rect, screen_ratio, narrower, zoom=1.0, trim=0.0, shift
     return placement((cv, ch, cv, ch), (cx - w / 2, cy - h / 2, w, h), stretch=stretch)
 
 
-def screen_placement(mode, ratio, proc):
-    """The placement for the Screen's mode and a picture of `ratio` (None: off)."""
+PANELS = {'16:9': FRAME_RATIO, '17:9': 4096 / 2160}
+
+
+def panel_ratio(proc):
+    """The display panel's aspect ratio (the Panel setting)."""
+    return PANELS.get(proc.get('screen_panel'), FRAME_RATIO)
+
+
+def screen_rect(mode, proc):
+    """The screen on the panel: (x, y, w, h) in fractions of the panel, and
+    its real aspect ratio. None: the Screen is off."""
+    p = panel_ratio(proc)
     if mode == 'ratio':
         # The projector zoomed so a centred picture of the screen's ratio fills
-        # it: the screen is that band of the 16:9 output.
-        hb = picture_height(proc['screen_ratio'])
-        rect, s = (0, (1 - hb) / 2, 1, hb), FRAME_RATIO / hb
-    elif mode == 'anamorphic':
-        # The lens widens the whole output by L: the screen is all of it, of
-        # real ratio 16:9 L.
-        rect, s = (0, 0, 1, 1), FRAME_RATIO * proc['screen_lens']
+        # it: the screen is that band of the panel (a ratio within 1 % of the
+        # panel's: all of it).
+        s = float(proc['screen_ratio'])
+        if abs(s / p - 1) < 0.01:
+            return (0, 0, 1, 1), p
+        if s > p:
+            hb = p / s
+            return (0, (1 - hb) / 2, 1, hb), s
+        wb = s / p
+        return ((1 - wb) / 2, 0, wb, 1), s
+    if mode == 'anamorphic':
+        # The lens widens the whole panel by L: the screen is all of it, of
+        # real ratio panel x L.
+        return (0, 0, 1, 1), p * proc['screen_lens']
+    return None
+
+
+def shift_3d(ratio, rect, shift, trim, whole):
+    """With frame packing out, the picture is shown line for line (the frame
+    packed eye is the whole 16:9 output, which the projector centres on the
+    panel at its full height): the vertical shift, a share of the eye's
+    height, that puts its lower (upper) edge on the screen's, as the Screen
+    does in 2D. A picture taller than the screen is centred on it."""
+    x, y, w, h = rect
+    hp = 1.0 if whole else picture_height(ratio)
+    bar = (1 - hp) / 2
+    if hp >= h - 1e-6 or shift == 'off':
+        s = (y + h / 2) - 0.5
+    elif shift == 'bottom':
+        s = (y + h) - (1 - bar)
     else:
+        s = y - bar
+    return s + trim * hp
+
+
+def screen_placement(mode, ratio, proc, whole=False):
+    """The placement for the Screen's mode and a picture of `ratio` (None:
+    off). `whole`: the whole 16:9 frame, never cropped (a controller's own
+    menus): pillarboxed into the screen whatever Narrower Pictures says."""
+    sr = screen_rect(mode, proc)
+    if sr is None:
         return None
-    return fit_to_screen(ratio, rect, s, proc['screen_narrower'], proc['screen_zoom'] / 100,
-                         proc['screen_trim'] / 100, proc['screen_shift'])
+    rect, s = sr
+    if whole:
+        ratio = FRAME_RATIO
+    narrower = 'pillarbox' if whole else proc['screen_narrower']
+    pl = fit_to_screen(ratio, rect, s, narrower, proc['screen_zoom'] / 100, proc['screen_trim'] / 100,
+                       proc['screen_shift'], proc.get('screen_balanced', 97) / 100)
+    return placement(pl['crop'], pl['window'], pl['stretch'], panel=panel_ratio(proc),
+                     shift3d=shift_3d(ratio, rect, proc['screen_shift'], proc['screen_trim'] / 100, whole))
 
 
 KNOWN_RATIOS = (1.33, 1.37, 1.66, 1.78, 1.85, 1.9, 2.0, 2.2, 2.35, 2.39, 2.4, 2.55, 2.76)
@@ -2964,6 +3081,7 @@ class Screen:
         self.store, self.geometry = store, geometry
         self.placements_path = os.path.join(run_dir, 'placements') if run_dir else None
         self.client_ratio = None
+        self.whole_frame = False               # a controller's menus: the whole frame, never cropped
         self.detected_ratio = None
         self.lock = threading.Lock()
         # One refresh at a time (the kernel thread, a settings change, GET
@@ -2974,22 +3092,27 @@ class Screen:
     def state(self):
         proc = self.store.data['processor']
         with self.lock:
-            client, detected = self.client_ratio, self.detected_ratio
-        if client is not None:
+            client, detected, whole = self.client_ratio, self.detected_ratio, self.whole_frame
+        if whole:
+            ratio, source = FRAME_RATIO, 'whole_frame'
+        elif client is not None:
             ratio, source = client, 'controller'
         elif detected is not None:
             ratio, source = detected, 'detected'
         else:
             ratio, source = FRAME_RATIO, 'frame'
         mode = proc.get('screen_mode', 'off')
-        return {'mode': mode, 'picture_ratio': round(ratio, 3), 'source': source,
+        return {'mode': mode, 'picture_ratio': round(ratio, 3), 'source': source, 'whole_frame': whole,
+                'panel': proc.get('screen_panel', '16:9'),
                 'screen_ratio': proc.get('screen_ratio'), 'narrower': proc.get('screen_narrower'),
-                'shift': proc.get('screen_shift'), 'lens': proc.get('screen_lens'), 'placement': screen_placement(mode, ratio, proc)}
+                'balanced': proc.get('screen_balanced'),
+                'shift': proc.get('screen_shift'), 'lens': proc.get('screen_lens'),
+                'placement': screen_placement(mode, ratio, proc, whole=whole)}
 
     def refresh(self):
         with self.refresh_lock:
             st = self.state()
-            self.geometry.set_auto(st['placement'])
+            self.geometry.set_auto(st['placement'], panel_ratio(self.store.data['processor']))
             self.publish_placements(st)
         return st
 
@@ -3000,7 +3123,7 @@ class Screen:
         every frame is laid out the one way (the geometry file)."""
         st = st or self.state()
         proc = self.store.data['processor']
-        if st['mode'] == 'off' or st['source'] == 'controller' or \
+        if st['mode'] == 'off' or st['source'] in ('controller', 'whole_frame') or \
            proc.get('aspect_switch', 'normal') == 'off':
             return []
         return [(r, screen_placement(st['mode'], r, proc)) for r in KNOWN_RATIOS]
@@ -3008,8 +3131,9 @@ class Screen:
     def publish_placements(self, st=None):
         if not self.placements_path:
             return
-        text = ''.join('{} crop {} {} {} {} window {} {} {} {} stretch {}\n'.format(
-            round(r * 100), *pl['crop'], *pl['window'], pl['stretch']) for r, pl in self.placements(st))
+        # (no shift3d: none are handed on while frame packing goes out)
+        text = ''.join('{} {}\n'.format(round(r * 100), placement_line(
+            {k: v for k, v in pl.items() if k != 'shift3d'})) for r, pl in self.placements(st))
         try:
             if read_text(self.placements_path) == text:
                 return
@@ -3033,13 +3157,23 @@ class Screen:
         self.refresh()
 
     def set_client(self, body):
-        if not isinstance(body, dict) or 'picture_ratio' not in body:
-            raise ValueError('{"picture_ratio": <ratio, 1.0-3.0> or null}')
-        r = body['picture_ratio']
+        """PUT /api/screen: `picture_ratio` (the picture's ratio, null: none)
+        and/or `whole_frame` (true: the whole 16:9 frame, never cropped,
+        whatever the ratio and Narrower Pictures; for a controller's own
+        menus). A key not given is kept."""
+        if not isinstance(body, dict) or not ({'picture_ratio', 'whole_frame'} & set(body)):
+            raise ValueError('{"picture_ratio": <ratio, 1.0-3.0> or null, "whole_frame": true/false}')
+        r = body.get('picture_ratio')
         if r is not None and (isinstance(r, bool) or not isinstance(r, (int, float)) or not 1.0 <= r <= 3.0):
             raise ValueError('picture_ratio: 1.0 to 3.0, or null for the whole frame')
+        whole = body.get('whole_frame')
+        if 'whole_frame' in body and not isinstance(whole, bool):
+            raise ValueError('whole_frame: true or false')
         with self.lock:
-            self.client_ratio = None if r is None else float(r)
+            if 'picture_ratio' in body:
+                self.client_ratio = None if r is None else float(r)
+            if 'whole_frame' in body:
+                self.whole_frame = whole
         return self.view()
 
     def view(self):

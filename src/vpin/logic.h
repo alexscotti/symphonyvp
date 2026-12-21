@@ -63,7 +63,8 @@ static inline void fp_layout(int vdisplay, int vtotal, int *eye, int *gap)
  * for. */
 static inline int tx_attr_string(int depth, int yuv422, const char *name, char *out, size_t len)
 {
-	int fast4k = !strncmp(name, "2160p", 5) && atoi(name + 5) >= 50;
+	int fast4k = (!strncmp(name, "2160p", 5) && atoi(name + 5) >= 50) ||
+		     (!strncmp(name, "smpte", 5) && atoi(name + 5) >= 50);	/* 4096 x 2160 */
 
 	if (yuv422)
 		snprintf(out, len, "422,12bit");
@@ -76,6 +77,91 @@ static inline int tx_attr_string(int depth, int yuv422, const char *name, char *
 		return 0;
 	}
 	return 1;
+}
+
+/* The output mode's name for `height` lines at `rate`: "<h>p<rate>hz", or,
+ * with `wide` (a 17:9 panel) at 2160 lines, the kernel's 4096 x 2160 one,
+ * "smpte<rate>hz". */
+static inline void mode_name(char *out, size_t len, int height, int rate, int wide)
+{
+	if (wide && height == 2160)
+		snprintf(out, len, "smpte%dhz", rate);
+	else
+		snprintf(out, len, "%dp%dhz", height, rate);
+}
+
+/* The Panel file (vpapi's /run/symphonyvp/panel): 1 for "17:9", 0 for
+ * "16:9", -1 for anything else (no file yet). */
+static inline int panel_wide(const char *text)
+{
+	if (!strncmp(text, "17:9", 4))
+		return 1;
+	if (!strncmp(text, "16:9", 4))
+		return 0;
+	return -1;
+}
+
+/* A placement from vpapi: "crop T L B R window X Y W H stretch S", then
+ * optionally "panel P" (the window is in fractions of a display panel of
+ * aspect ratio P, not of the output) and "shift3d D" (frame packing out:
+ * the vertical shift as a share of the eye's height). */
+struct placement {
+	double ct, cl, cb, cr, x, y, w, h;
+	int stretch;
+	double panel;		/* 0: the window is in the output's fractions */
+	double shift3d;
+	int has_shift3d;
+};
+
+/* 1: parsed and in range; 0: not (the caller shows the whole picture). */
+static inline int parse_placement(const char *text, struct placement *p)
+{
+	int n = 0;
+
+	memset(p, 0, sizeof(*p));
+	p->w = p->h = 1;
+	p->stretch = 1;
+	if (sscanf(text, "crop %lf %lf %lf %lf window %lf %lf %lf %lf stretch %d%n", &p->ct, &p->cl, &p->cb,
+		   &p->cr, &p->x, &p->y, &p->w, &p->h, &p->stretch, &n) != 9)
+		return 0;
+	for (const char *s = text + n; *s; ) {
+		char key[16];
+		double v;
+		int m = 0;
+
+		if (sscanf(s, " %15s %lf%n", key, &v, &m) != 2 || m <= 0)
+			break;
+		if (!strcmp(key, "panel"))
+			p->panel = v;
+		else if (!strcmp(key, "shift3d")) {
+			p->shift3d = v;
+			p->has_shift3d = 1;
+		}
+		s += m;
+	}
+	if (p->ct < 0 || p->cl < 0 || p->cb < 0 || p->cr < 0 || p->ct + p->cb > 0.9 || p->cl + p->cr > 0.9 ||
+	    p->w < 0.1 || p->h < 0.1 || p->w > 4 || p->h > 4 || (p->stretch != 1 && p->stretch != 4) ||
+	    (p->panel != 0 && (p->panel < 1.0 || p->panel > 3.0)) ||
+	    (p->has_shift3d && (p->shift3d < -0.5 || p->shift3d > 0.5)))
+		return 0;
+	return 1;
+}
+
+/* A window's x and width in fractions of a panel of ratio `panel`, to
+ * fractions of the output (out_w x out_h) the display shows on it: centred,
+ * at the panel's full height (a 16:9 output on a 17:9 panel is its middle
+ * 3840 columns). panel 0, or an output of the panel's shape: unchanged. */
+static inline void panel_to_output(double panel, int out_w, int out_h, double *x, double *w)
+{
+	double k;
+
+	if (panel <= 0 || out_w <= 0 || out_h <= 0)
+		return;
+	k = ((double)out_w / out_h) / panel;
+	if (k > 0.9999 && k < 1.0001)
+		return;
+	*x = (*x - (1 - k) / 2) / k;
+	*w = *w / k;
 }
 
 /* Clear a rectangle of a w x h ARGB8888 buffer, clipped to the buffer. */

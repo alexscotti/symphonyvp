@@ -43,7 +43,14 @@
  * tonemap.ko is told the crop (its `crop` parameter) to place the bars it
  * finds in the frame. Applied when the file changes and after every capture
  * start (the input or output may have a new size). No file: the whole
- * picture on the whole screen.
+ * picture on the whole screen. The line may end with "panel P": the window
+ * is then in fractions of a display panel of aspect ratio P (the Panel
+ * setting), mapped onto the output as the display shows it (centred at the
+ * panel's height: a 16:9 output is a 17:9 panel's middle 3840 columns), and
+ * "shift3d D": with frame packing out, the vertical shift in shares of an
+ * eye's height. With the Panel file (/run/symphonyvp/panel) saying "17:9", a
+ * 2D output is the display's 4096 x 2160 mode (smpte<rate>hz) when it
+ * lists one, whatever the input's own size (the video layer enlarges it).
  *
  * 3D (frame packing input: 1080p24/30, 720p, 576p, 480p; the stereo setting
  * in /run/symphonyvp/stereo, "auto" or "2d", from vpapi): "auto" sends frame
@@ -51,7 +58,8 @@
  * eye's resolution and the input's rate) when the display lists that mode
  * with FramePacking (disp_cap_3d), and shows the input line for line; of the
  * placement only the vertical shift applies (the window's centre offset, in
- * eye lines): the whole packed frame moves, so both eyes move alike. The
+ * eye lines, shift3d when given): the whole packed frame moves, so both
+ * eyes move alike. The
  * lines that cross from one eye into the other are the top or bottom black
  * bars and the 45-line gap, as long as the shift is no larger than the bar
  * plus the gap, which holds for a letterboxed film's shift. Otherwise, and
@@ -266,6 +274,11 @@ static void route_dv_to_video(void)
 #define TONEMAP_PLACE "/sys/module/tonemap/parameters/aspect_place"
 #define PLACEMENTS "/run/symphonyvp/placements"
 #define STEREO "/run/symphonyvp/stereo"
+/* The display's panel (from vpapi's Panel setting): "17:9" sends a 2D 2160p
+ * picture as 4096 x 2160 (the kernel's smpte modes) where the display lists
+ * it; "16:9" (or no file), 3840 x 2160. Read at each mode set; a change sets
+ * the mode again. */
+#define PANEL "/run/symphonyvp/panel"
 /* The output's colour depth (from vpapi): "8", "10" or "12", else the
  * driver's own choice. Read at each mode set; a change sets the mode again. */
 #define OUT_DEPTH "/run/symphonyvp/output_depth"
@@ -314,11 +327,10 @@ static int rx_field(const char *text, const char *name)
 	return atoi(p);
 }
 
-/* Is "<h>p<rate>hz" (progressive, no 4:2:0-only suffix) in the display's list? */
-static int display_has(const char *caps, int h, int rate)
+/* Is the mode `want` (e.g. "2160p24hz", "smpte24hz"; no 4:2:0-only
+ * suffix) in the display's list? */
+static int display_has_name(const char *caps, const char *want)
 {
-	char want[32];
-	snprintf(want, sizeof(want), "%dp%dhz", h, rate);
 	for (const char *line = caps; *line; ) {
 		const char *end = strchr(line, '\n');
 		size_t n = end ? (size_t)(end - line) : strlen(line);
@@ -337,6 +349,14 @@ static int display_has(const char *caps, int h, int rate)
 		line = end + 1;
 	}
 	return 0;
+}
+
+/* Is "<h>p<rate>hz" (progressive) in the display's list? */
+static int display_has(const char *caps, int h, int rate)
+{
+	char want[32];
+	snprintf(want, sizeof(want), "%dp%dhz", h, rate);
+	return display_has_name(caps, want);
 }
 
 static int drm_fd = -1;
@@ -813,24 +833,48 @@ static int match_output(int height, int rate_x100, int force)
 		logf_("vpin: output: the display lists no modes; left as it is");
 		return 0;
 	}
-	int pick = 0, pick_rate = rate;
-	for (size_t i = 0; i < sizeof(heights) / sizeof(heights[0]) && !pick; i++)
-		if (heights[i] <= height && display_has(caps, heights[i], rate))
-			pick = heights[i];
-	if (!pick) {               /* nothing at the input's rate: its resolution at 60/50 */
-		pick_rate = (rate == 25 || rate == 50) ? 50 : 60;
+	int pick = 0, pick_rate = rate, wide = 0;
+	char mode[32], panel[16] = "";
+
+	/* A 17:9 panel: every 2D picture goes out 4096 x 2160, enlarged to it
+	 * by the video layer whatever its own size (a 1080p source too), at the
+	 * input's rate, else 60 (50); the placement then reaches all 4096
+	 * columns. Frame packing keeps its own mode. */
+	read_file(PANEL, panel, sizeof(panel));
+	if (panel_wide(panel) == 1 && out_3d != 1) {
+		int rates[2] = { rate, (rate == 25 || rate == 50) ? 50 : 60 };
+
+		for (int i = 0; i < 2 && !wide; i++) {
+			mode_name(mode, sizeof(mode), 2160, rates[i], 1);
+			if (display_has_name(caps, mode)) {
+				wide = 1;
+				pick = 2160;
+				pick_rate = rates[i];
+				if (i && pick_rate == 50)
+					fractional = 0;
+			}
+		}
+		if (!wide)
+			logf_("vpin: output: Panel 17:9, but the display lists no 4096 x 2160 mode: 16:9 modes");
+	}
+	if (!wide) {
 		for (size_t i = 0; i < sizeof(heights) / sizeof(heights[0]) && !pick; i++)
-			if (heights[i] <= height && display_has(caps, heights[i], pick_rate))
+			if (heights[i] <= height && display_has(caps, heights[i], rate))
 				pick = heights[i];
-		if (pick_rate == 50)
-			fractional = 0;      /* 59.94 for a 23.976/29.97 input, 50 is never /1.001 */
+		if (!pick) {               /* nothing at the input's rate: its resolution at 60/50 */
+			pick_rate = (rate == 25 || rate == 50) ? 50 : 60;
+			for (size_t i = 0; i < sizeof(heights) / sizeof(heights[0]) && !pick; i++)
+				if (heights[i] <= height && display_has(caps, heights[i], pick_rate))
+					pick = heights[i];
+			if (pick_rate == 50)
+				fractional = 0;      /* 59.94 for a 23.976/29.97 input, 50 is never /1.001 */
+		}
+		if (!pick) {
+			logf_("vpin: output: nothing suitable in the display's list; left as it is");
+			return 0;
+		}
 	}
-	if (!pick) {
-		logf_("vpin: output: nothing suitable in the display's list; left as it is");
-		return 0;
-	}
-	char mode[32];
-	snprintf(mode, sizeof(mode), "%dp%dhz", pick, pick_rate);
+	mode_name(mode, sizeof(mode), pick, pick_rate, wide);
 	read_file(DISP_MODE, cur, sizeof(cur));
 	read_file(FRAC_POLICY, frac, sizeof(frac));
 	cur[strcspn(cur, "\n")] = 0;
@@ -1065,17 +1109,22 @@ static int write_if_changed(const char *path, const char *text, char *last, size
  * ("0 0 0 0": the whole screen). The window's part past the screen becomes
  * more crop. Returns 0 when the sizes are not known (the whole picture). */
 static int place_px(double ct, double cl, double cb, double cr, double x, double y, double ww, double wh,
-		    int stretch, int *pt, int *pl, int *pb, int *pr, char *axis, size_t axis_len)
+		    int stretch, double panel, int *pt, int *pl, int *pb, int *pr, char *axis, size_t axis_len)
 {
 	char buf[64];
 	int w = 0, h = 0;
 	int sw = src_w > 0 ? src_w : 0, sh = pic_h > 0 ? pic_h : src_h;
 	int extra_b = (out_3d != 1 && pic_h > 0 && src_h > pic_h) ? src_h - pic_h : 0;	/* the right eye */
-	int full = ct == 0 && cl == 0 && cb == 0 && cr == 0 && x == 0 && y == 0 && ww == 1 && wh == 1;
+	int sized = read_file(VIDEO_RES, buf, sizeof(buf)) == 0 && sscanf(buf, "%dx%d", &w, &h) == 2 &&
+		    w >= 16 && h >= 16;
+
+	if (sized)		/* a window on the panel: onto the output it shows */
+		panel_to_output(panel, w, h, &x, &ww);
+	int full = ct == 0 && cl == 0 && cb == 0 && cr == 0 && fabs(x) < 1e-6 && y == 0 &&
+		   fabs(ww - 1) < 1e-6 && wh == 1;
 
 	*pt = 0; *pl = 0; *pb = extra_b; *pr = 0;
-	if (full || sw <= 0 || sh <= 0 || read_file(VIDEO_RES, buf, sizeof(buf)) < 0 ||
-	    sscanf(buf, "%dx%d", &w, &h) != 2 || w < 16 || h < 16) {
+	if (full || sw <= 0 || sh <= 0 || !sized) {
 		snprintf(axis, axis_len, "0 0 0 0");	/* unset: the whole screen */
 		return !full ? 0 : 1;
 	}
@@ -1115,17 +1164,16 @@ static void apply_placements(int force)
 	out[0] = 0;
 	if (out_3d != 1 && read_file(PLACEMENTS, in, sizeof(in)) == 0) {
 		for (line = strtok_r(in, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-			double ct, cl, cb, cr, x, y, ww, wh;
-			int r, stretch, pt, pl, pb, pr;
+			struct placement q;
+			int r, stretch, pt, pl, pb, pr, n = 0;
 			long a[4];
 			char axis[64];
 
-			if (sscanf(line, "%d crop %lf %lf %lf %lf window %lf %lf %lf %lf stretch %d", &r, &ct, &cl,
-				   &cb, &cr, &x, &y, &ww, &wh, &stretch) != 10 || r <= 0 ||
-			    ct < 0 || cl < 0 || cb < 0 || cr < 0 || ct + cb > 0.9 || cl + cr > 0.9 ||
-			    ww < 0.1 || wh < 0.1 || ww > 4 || wh > 4 || (stretch != 1 && stretch != 4))
+			if (sscanf(line, "%d %n", &r, &n) != 1 || r <= 0 || !parse_placement(line + n, &q))
 				continue;
-			if (!place_px(ct, cl, cb, cr, x, y, ww, wh, stretch, &pt, &pl, &pb, &pr, axis, sizeof(axis)))
+			stretch = q.stretch;
+			if (!place_px(q.ct, q.cl, q.cb, q.cr, q.x, q.y, q.w, q.h, q.stretch, q.panel, &pt, &pl, &pb, &pr,
+				      axis, sizeof(axis)))
 				continue;
 			if (sscanf(axis, "%ld %ld %ld %ld", &a[0], &a[1], &a[2], &a[3]) != 4)
 				continue;
@@ -1169,24 +1217,21 @@ static void apply_placements(int force)
 static void apply_geometry(int force)
 {
 	static char last_crop[64], last_axis[64], last_mode[16], last_tm[64];
-	char buf[256], crop_s[64], axis[64], mode_s[16];
-	double ct = 0, cl = 0, cb = 0, cr = 0, x = 0, y = 0, ww = 1, wh = 1;
-	int stretch = 1, w = 0, h = 0;
+	char buf[256] = "", crop_s[64], axis[64], mode_s[16];
+	struct placement q;
+	int w = 0, h = 0;
 
-	if (read_file(GEOMETRY, buf, sizeof(buf)) == 0 &&
-	    sscanf(buf, "crop %lf %lf %lf %lf window %lf %lf %lf %lf stretch %d",
-		   &ct, &cl, &cb, &cr, &x, &y, &ww, &wh, &stretch) == 9) {
-		if (ct < 0 || cl < 0 || cb < 0 || cr < 0 || ct + cb > 0.9 || cl + cr > 0.9 ||
-		    ww < 0.1 || wh < 0.1 || ww > 4 || wh > 4 || (stretch != 1 && stretch != 4)) {
+	if (read_file(GEOMETRY, buf, sizeof(buf)) != 0 || !parse_placement(buf, &q)) {
+		if (buf[0] && strncmp(buf, "crop", 4) == 0)
 			logf_("vpin: geometry: '%s' out of range; the whole picture shown", buf);
-			ct = cl = cb = cr = x = y = 0;
-			ww = wh = 1;
-			stretch = 1;
-		}
+		parse_placement("crop 0 0 0 0 window 0 0 1 1 stretch 1", &q);
 	}
+	double ct = q.ct, cl = q.cl, cb = q.cb, cr = q.cr, x = q.x, y = q.y, ww = q.w, wh = q.h;
+	int stretch = q.stretch;
 	if (out_3d == 1 && src_w > 0 && pic_h > 0 && src_h > pic_h) {
-		/* frame packed out: line for line, moved by the shift in eye lines */
-		long sh = lround((y + wh / 2 - 0.5) * pic_h);
+		/* frame packed out: line for line, moved by the shift in eye lines
+		 * (vpapi's own for 3D when it gives one, else the window's centre) */
+		long sh = lround((q.has_shift3d ? q.shift3d : y + wh / 2 - 0.5) * pic_h);
 
 		if (labs(sh) > pic_h / 3)
 			sh = 0;
@@ -1212,7 +1257,7 @@ static void apply_geometry(int force)
 	}
 	int pt, pl, pb, pr;
 
-	place_px(ct, cl, cb, cr, x, y, ww, wh, stretch, &pt, &pl, &pb, &pr, axis, sizeof(axis));
+	place_px(ct, cl, cb, cr, x, y, ww, wh, stretch, q.panel, &pt, &pl, &pb, &pr, axis, sizeof(axis));
 	snprintf(crop_s, sizeof(crop_s), "%d %d %d %d", pt, pl, pb, pr);
 	snprintf(mode_s, sizeof(mode_s), "%d", stretch);
 	int changed = 0;
@@ -1370,9 +1415,24 @@ int main(int argc, char **argv)
 		 * so the output mode is set the proven way, with capture stopped
 		 * (its buffers released). */
 		{
-			static struct fstamp depth_stamp, format_stamp, stereo_stamp;
+			static struct fstamp depth_stamp, format_stamp, stereo_stamp, panel_stamp;
 			static int ask = -1;		/* what the two files asked for last (logic.h, tx_ask) */
+			static int wide_was = -1;	/* the Panel file last read (logic.h, panel_wide) */
 			int first = !stereo_stamp.seen;
+
+			/* another Panel: a 2160p output's mode again (3840 <-> 4096) */
+			if (file_changed(PANEL, &panel_stamp)) {
+				char pn[16] = "";
+				int now;
+
+				read_file(PANEL, pn, sizeof(pn));
+				now = panel_wide(pn);
+				if (now != -1) {
+					if (wide_was != -1 && now != wide_was)
+						restart_capture |= started;
+					wide_was = now;
+				}
+			}
 
 			/* a new colour depth or colour format: the mode again */
 			if (file_changed(OUT_DEPTH, &depth_stamp) | file_changed(OUT_FORMAT, &format_stamp)) {

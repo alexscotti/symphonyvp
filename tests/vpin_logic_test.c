@@ -3,6 +3,7 @@
  * tests/test_vpin_logic.py; one line per check, "ok <name>" or
  * "FAIL <name>: <why>". */
 #include <stdlib.h>
+#include <math.h>
 #include "logic.h"
 
 static int fails;
@@ -329,6 +330,46 @@ int main(void)
 		CHECK("waiting_flips_quiet", !waiting_say(0, 1, 1), "said");
 		CHECK("waiting_said", waiting_say(1, 1, 1) && waiting_say(0, 1, 0) && waiting_say(0, 0, 1) &&
 		      waiting_say(0, 0, 0), "quiet");
+	}
+	{	/* the Panel: mode names, the file, the attr at 4096 x 2160 */
+		char m[32], a[32];
+		mode_name(m, sizeof(m), 2160, 24, 1);
+		CHECK("mode_name_wide", !strcmp(m, "smpte24hz"), "%s", m);
+		mode_name(m, sizeof(m), 1080, 24, 1);
+		CHECK("mode_name_wide_1080", !strcmp(m, "1080p24hz"), "%s", m);
+		mode_name(m, sizeof(m), 2160, 60, 0);
+		CHECK("mode_name_16x9", !strcmp(m, "2160p60hz"), "%s", m);
+		CHECK("panel_wide", panel_wide("17:9\n") == 1 && panel_wide("16:9\n") == 0 && panel_wide("") == -1,
+		      "%d %d %d", panel_wide("17:9\n"), panel_wide("16:9\n"), panel_wide(""));
+		tx_attr_string(12, 0, "smpte60hz", a, sizeof(a));
+		CHECK("attr_smpte60_422", !strcmp(a, "422,12bit"), "%s", a);
+		tx_attr_string(12, 0, "smpte24hz", a, sizeof(a));
+		CHECK("attr_smpte24_444", !strcmp(a, "444,12bit"), "%s", a);
+	}
+	{	/* placements: the old line, panel and shift3d, out of range */
+		struct placement q;
+		int ok = parse_placement("crop 0.0 0.0 0.0 0.0 window 0.0 0.1 1.0 0.8 stretch 1\n", &q);
+		CHECK("placement_old", ok && q.panel == 0 && !q.has_shift3d && q.h == 0.8, "%d", ok);
+		ok = parse_placement("crop 0.1 0 0.1 0 window 0 0.2 1 0.79 stretch 1 panel 1.896296 shift3d 0.1276\n", &q);
+		CHECK("placement_panel_shift3d", ok && q.panel > 1.89 && q.has_shift3d && q.shift3d == 0.1276,
+		      "%d %f %f", ok, q.panel, q.shift3d);
+		CHECK("placement_bad_panel", !parse_placement("crop 0 0 0 0 window 0 0 1 1 stretch 1 panel 7", &q), "");
+		CHECK("placement_bad_shift3d", !parse_placement("crop 0 0 0 0 window 0 0 1 1 stretch 1 shift3d 0.9", &q), "");
+		CHECK("placement_bad", !parse_placement("crop 0.5 0 0.5 0 window 0 0 1 1 stretch 1", &q), "");
+	}
+	{	/* a panel window onto the output */
+		double P = 4096.0 / 2160, x = 0, w = 1;
+		panel_to_output(P, 4096, 2160, &x, &w);			/* 4096 out: as it is */
+		CHECK("panel_to_4096", x == 0 && w == 1, "%f %f", x, w);
+		x = 0; w = 1;
+		panel_to_output(P, 3840, 2160, &x, &w);			/* the whole panel past a 3840 output */
+		CHECK("panel_to_3840_whole", fabs(x + 128.0 / 3840) < 1e-6 && fabs(w - 4096.0 / 3840) < 1e-6, "%f %f", x, w);
+		x = 128.0 / 4096; w = 3840.0 / 4096;
+		panel_to_output(P, 3840, 2160, &x, &w);			/* the panel's middle 3840: the output */
+		CHECK("panel_to_3840_middle", fabs(x) < 1e-6 && fabs(w - 1) < 1e-6, "%f %f", x, w);
+		x = 0.2; w = 0.5;
+		panel_to_output(0, 3840, 2160, &x, &w);			/* no panel: the output's own */
+		CHECK("panel_none", x == 0.2 && w == 0.5, "%f %f", x, w);
 	}
 	return fails != 0;
 }

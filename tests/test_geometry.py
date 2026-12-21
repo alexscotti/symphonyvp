@@ -312,6 +312,151 @@ class ScreenTest(unittest.TestCase):
             self.assertEqual(f.read().strip(), '4', 'the whole frame, the bars still found')
 
 
+class PanelTest(unittest.TestCase):
+    """A 17:9 panel (a 4096 x 2160 projector panel): the Screen in the panel's
+    fractions, Balanced, the whole frame for a controller's menus, and the 3D
+    shift. The rig this was made for: a 1.78 screen masked to the panel's
+    1.90, the lens zoomed so the 4096 columns fill its width, every picture's
+    lower edge on the panel's."""
+    P = 4096 / 2160
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        self.run = os.path.join(d, 'run')
+        self.store = vpapi.Store(os.path.join(d, 'settings.json'), self.run,
+                                 kernel_params=os.path.join(d, 'params'), tonemap_params=os.path.join(d, 'tm'))
+        self.geo = vpapi.Geometry(d, self.run)
+        self.screen = vpapi.Screen(self.store, self.geo, self.run)
+        self.store.on_change = self.screen.refresh
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def set(self, **kw):
+        self.store.change(lambda d: d['processor'].update(**kw))
+
+    def masked_panel(self, **kw):
+        self.set(screen_panel='17:9', screen_mode='ratio', screen_ratio=1.9, screen_shift='bottom', **kw)
+
+    def win(self, ratio=None):
+        if ratio is not None:
+            self.screen.set_client({'picture_ratio': ratio})
+        return self.screen.state()['placement']
+
+    def run_line(self):
+        with open(os.path.join(self.run, 'geometry')) as f:
+            return f.read().split()
+
+    def near(self, got, want):
+        for g, w in zip(got, want):
+            self.assertAlmostEqual(g, w, places=4, msg=f'{got} != {want}')
+
+    def test_default_panel_is_16x9_and_unchanged(self):
+        self.assertEqual(self.store.data['processor']['screen_panel'], '16:9')
+        self.screen.refresh()
+        self.assertEqual(self.run_line(), 'crop 0.0 0.0 0.0 0.0 window 0.0 0.0 1.0 1.0 stretch 1'.split())
+        with open(os.path.join(self.run, 'panel')) as f:
+            self.assertEqual(f.read(), '16:9\n')
+
+    def test_manual_on_17x9_is_the_frame_1to1(self):
+        self.set(screen_panel='17:9')
+        k = (16 / 9) / self.P
+        line = self.run_line()
+        self.assertEqual(line[:6], 'crop 0.0 0.0 0.0 0.0 window'.split())
+        self.assertAlmostEqual(float(line[6]), (1 - k) / 2, places=4)
+        self.assertAlmostEqual(float(line[8]), k, places=4)            # 3840 of 4096: not stretched
+        self.assertEqual((line[7], line[9]), ('0.0', '1.0'))
+        self.assertEqual(line[12:14], ['panel', str(round(self.P, 6))])
+        with open(os.path.join(self.run, 'panel')) as f:
+            self.assertEqual(f.read(), '17:9\n')
+        self.geo.set({'shift': 0.05})                                   # still the 16:9 frame's fractions
+        self.assertAlmostEqual(self.geo.view()['shift'], 0.05, places=4)
+
+    def test_scope_fills_the_4096_width_on_the_lower_edge(self):
+        self.masked_panel()
+        for r in (1.9, 2.0, 2.2, 2.35, 2.39, 2.76):
+            x, y, w, h = self.win(r)['window']
+            self.assertAlmostEqual(w, 1.0, places=4, msg=r)             # all 4096 columns
+            self.assertAlmostEqual(h, min(1.0, self.P / r), places=3, msg=r)
+            self.assertAlmostEqual(y + h, 1.0, places=4, msg=r)          # the lower edge on the panel's
+        # what the JVC's Zoom did: the 16:9 frame 4096 x 2304, 72 rows cut top and bottom
+        pl = self.win(2.39)
+        rows = pl['window'][3] * 2160
+        self.assertAlmostEqual(rows, 2160 * self.P / 2.39, places=0)
+
+    def test_narrower_on_the_1_90_screen(self):
+        k = (16 / 9) / self.P
+        self.masked_panel(screen_narrower='pillarbox')
+        self.near(self.win(16 / 9)['window'], [(1 - k) / 2, 0, k, 1])
+        x, y, w, h = self.win(1.85)['window']                           # full height, 3995 wide: no crop
+        self.assertAlmostEqual(h, 1.0, places=4)
+        self.assertAlmostEqual(w * 4096, 1.85 * 2160, delta=2)
+        self.masked_panel(screen_narrower='zoom')                            # Cropped: the JVC's Zoom
+        pl = self.win(16 / 9)
+        self.assertEqual([round(v, 4) for v in pl['window']], [0, 0, 1, 1])
+        self.assertAlmostEqual(pl['crop'][0], 72 / 2304, places=4)
+        self.masked_panel(screen_narrower='balanced', screen_balanced=97)    # Balanced
+        pl = self.win(16 / 9)
+        x, y, w, h = pl['window']
+        self.assertAlmostEqual(w, 0.97, places=4)                        # ~1.5 % black each side
+        self.assertAlmostEqual(h, 1.0, places=4)
+        self.assertAlmostEqual(pl['crop'][0], (1 - 1 / (self.P / (16 / 9) * 0.97)) / 2, places=4)
+        self.assertGreater(pl['crop'][0], 0.015)                          # ~1.7 % cut top and bottom
+        self.assertAlmostEqual(w * self.P / h, (16 / 9) / (1 - 2 * pl['crop'][0]), places=3, msg='undistorted')
+        x, y, w, h = self.win(1.85)['window']                           # 1.85 fits the height shrunk:
+        self.assertAlmostEqual(h, 1.0, places=4)                         # never smaller than pillarboxed
+        self.assertAlmostEqual(w * 4096, 1.85 * 2160, delta=2)
+        self.masked_panel(screen_narrower='balanced', screen_balanced=90)    # small enough to show it all:
+        pl = self.win(16 / 9)                                            # pillarboxed
+        self.assertEqual(pl['crop'][0], 0)
+        self.near(pl['window'], [(1 - (16 / 9) / self.P) / 2, 0, (16 / 9) / self.P, 1])
+
+    def test_whole_frame_for_a_controllers_menus(self):
+        k = (16 / 9) / self.P
+        self.masked_panel(screen_narrower='zoom')
+        self.screen.set_client({'picture_ratio': 2.39})
+        v = self.screen.set_client({'whole_frame': True})
+        self.assertEqual((v['source'], v['whole_frame']), ('whole_frame', True))
+        pl = self.screen.state()['placement']
+        self.assertEqual(pl['crop'], [0, 0, 0, 0])                       # never cropped
+        self.near(pl['window'], [(1 - k) / 2, 0, k, 1])
+        self.assertEqual(self.screen.placements(), [], 'one placement for every frame')
+        v = self.screen.set_client({'whole_frame': False})
+        self.assertEqual((v['source'], v['picture_ratio']), ('controller', 2.39), 'the ratio kept')
+        with self.assertRaises(ValueError):
+            self.screen.set_client({'whole_frame': 1})
+        with self.assertRaises(ValueError):
+            self.screen.set_client({})
+
+    def test_3d_shift(self):
+        self.masked_panel()
+        for r in (2.39, 2.35, 1.85):
+            pl = self.win(r)
+            bar = (1 - (16 / 9) / r) / 2
+            self.assertAlmostEqual(pl['shift3d'], bar, places=4, msg=r)  # line for line, lower edge on the panel's
+        self.assertEqual(self.win(16 / 9)['shift3d'], 0)
+        self.screen.set_client({'whole_frame': True})
+        self.assertEqual(self.screen.state()['placement']['shift3d'], 0)
+        self.screen.set_client({'whole_frame': False})
+        self.set(screen_shift='off')
+        self.assertEqual(self.win(2.39)['shift3d'], 0)
+        self.set(screen_panel='16:9', screen_ratio=2.4, screen_shift='bottom')   # a 2.40 band of a 16:9 panel
+        hb = (16 / 9) / 2.4
+        bar = (1 - (16 / 9) / 2.76) / 2
+        self.assertAlmostEqual(self.win(2.76)['shift3d'], (1 + hb) / 2 - (1 - bar), places=4)
+        self.assertIn('shift3d', self.run_line())
+
+    def test_placements_carry_the_panel(self):
+        self.masked_panel()
+        self.screen.set_client({'picture_ratio': None})
+        with open(os.path.join(self.run, 'placements')) as f:
+            lines = [l.split() for l in f.read().splitlines()]
+        self.assertTrue(lines)
+        for l in lines:
+            self.assertEqual(l[13:], ['panel', str(round(self.P, 6))])
+
+
 class AspectSwitchTest(unittest.TestCase):
     """Aspect Ratio Switching: tonemap.ko's aspect_hold, the placements file
     vpin hands on, and the ratio tonemap.ko decides."""

@@ -1,7 +1,7 @@
 SymphonyVP: chroma sited with the even pixel from the input to the output
 
 HDMI puts 4:2:2 and 4:2:0 chroma on the even pixel of each pair (CTA-861),
-and so does film chroma. The chain averaged the pair in two places:
+and so does film chroma. The chain moved it in three places:
 
 - VPU_HDMI_FMT_CTRL[3:2] = 2 for a 4:2:2 (or 4:2:0) output: the chroma half
   a pixel to the right of the luma, and softer. The same change for the
@@ -9,15 +9,22 @@ and so does film chroma. The chain averaged the pair in two places:
 - vdin stores a 4:4:4 or RGB input as 4:2:2, and VDIN_WR_CTRL's HCONV_MODE
   was 2 as well. The video layer reads an uncompressed store (up to 1080p)
   back as chroma on the even pixel, with the odd ones interpolated.
+- A compressed store (above 1080p) keeps the even pixel's chroma whatever
+  HCONV_MODE says, but the video layer repeated it over the pair.
 
-Both take the even pixel now (vp_chroma_even bits 1 and 2). A compressed
-store (above 1080p) is read back with each chroma sample repeated over its
-pair instead; bit 4 takes the even pixel there too and interpolates.
+The first two take the even pixel now and the third interpolates
+(vp_chroma_even bits 1, 2 and 4, all on; 0 is stock).
+
+Chroma against luma, in captures of the video layer on a Cube:
+  1080p RGB input      stock -0.50 px    now -0.06 px
+  2160p 4:4:4 input    stock +0.50 px    now  0.00 px
+The luma is unchanged. The output (bit 1) was only read back from the
+register: the captures are taken before it.
 
 diff -ru a/common_drivers/drivers/media/video_sink/video_hw.c b/common_drivers/drivers/media/video_sink/video_hw.c
 --- a/common_drivers/drivers/media/video_sink/video_hw.c	2026-12-22 16:45:33
-+++ b/common_drivers/drivers/media/video_sink/video_hw.c	2026-12-22 16:45:33
-@@ -2163,6 +2163,19 @@
++++ b/common_drivers/drivers/media/video_sink/video_hw.c	2026-12-22 17:00:50
+@@ -2163,6 +2163,20 @@
  
  }
  
@@ -27,17 +34,18 @@ diff -ru a/common_drivers/drivers/media/video_sink/video_hw.c b/common_drivers/d
 + *      pair's average (hdmi_tx_hw.c; at the next output mode set)
 + *   2  a 4:4:4 / RGB input stored as 4:2:2 uncompressed (up to 1080p) keeps
 + *      the even pixel's chroma (vdin_ctl.c; at the next capture start)
-+ *   4  the same for a compressed store (above 1080p), and the video layer
-+ *      interpolates a compressed 4:2:2 frame's chroma instead of repeating it
++ *   4  the video layer interpolates a compressed 4:2:2 frame's chroma (above
++ *      1080p) instead of repeating it over the pair; the compressor keeps the
++ *      even pixel's by itself
 + */
-+uint vp_chroma_even = 3;
++uint vp_chroma_even = 7;
 +module_param(vp_chroma_even, uint, 0664);
-+MODULE_PARM_DESC(vp_chroma_even, "\n chroma of the even pixel: 1 output, 2 plain input, 4 compressed input\n");
++MODULE_PARM_DESC(vp_chroma_even, "\n chroma of the even pixel: 1 output, 2 plain input, 4 compressed input read back\n");
 +
  static void vd1_set_dcu(struct video_layer_s *layer,
  			struct vpp_frame_par_s *frame_par,
  			struct vframe_s *vf)
-@@ -2359,6 +2372,10 @@
+@@ -2359,6 +2373,10 @@
  				r &= ~HFORMATTER_YC_RATIO_2_1;
  			} else if (type & VIDTYPE_VIU_422) {
  				r &= ~VFORMATTER_EN;
@@ -50,7 +58,7 @@ diff -ru a/common_drivers/drivers/media/video_sink/video_hw.c b/common_drivers/d
  		cur_dev->rdma_func[vpp_index].rdma_wr(vd_afbc_reg->afbc_vd_cfmt_ctrl, r);
 diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
 --- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-22 16:45:33
-+++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-22 16:45:50
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-22 17:00:50
 @@ -2313,6 +2313,23 @@
  /*module_param(vdin_wr_mode, uint, 0644);*/
  /*MODULE_PARM_DESC(vdin_wr_mode, "vdin_wr_mode");*/
@@ -58,8 +66,8 @@ diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c b/common_driver
 +/* SymphonyVP: a 4:4:4 or RGB input is stored as 4:2:2; which chroma of each
 + * pixel pair is kept (HCONV_MODE): 0 the even pixel's, where the video layer
 + * puts it back (video_hw.c) and where film chroma was to begin with, 2 the
-+ * pair's average (stock). A compressed frame only with bit 2, which changes
-+ * how the video layer reads it too. Other inputs keep the driver's choice.
++ * pair's average (stock). Not for a compressed frame: the compressor keeps
++ * the even pixel's whatever this says. Other inputs keep the driver's choice.
 + */
 +extern uint vp_chroma_even;
 +static unsigned int vp_hconv_mode(struct vdin_dev_s *devp, unsigned int stock)
@@ -67,7 +75,7 @@ diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c b/common_driver
 +	if ((devp->prop.color_format == TVIN_YUV444 ||
 +	     devp->prop.color_format == TVIN_RGB444) &&
 +	    vdin_is_convert_to_422(devp->format_convert) &&
-+	    (vp_chroma_even & (devp->afbce_valid ? 4 : 2)))
++	    !devp->afbce_valid && (vp_chroma_even & 2))
 +		return 0;
 +	return stock;
 +}

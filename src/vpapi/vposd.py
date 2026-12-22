@@ -998,8 +998,9 @@ _FIX_2020 = _mul(_inv(_ycc(0.2126, 0.0722)), _ycc(0.2627, 0.0593))
 
 def osd_encoding(status, lut_state_path=LUT3D_STATE):
     """How the layer is encoded for the output now: None (as drawn: BT.709
-    SDR), ('sdr2020',) (BT.2020 SDR, or the 3D table on, which takes the
-    picture as that), or ('pq', white nits) for an HDR10 output."""
+    SDR), ('sdr2020',) (BT.2020 SDR, or the 3D table mapping the gamut, which
+    takes the picture as that; not a table that is on for a film's trims only,
+    the engine's gamut then bt2020), or ('pq', white nits) for an HDR10 output."""
     out = status.get('output') or {}
     if out.get('signal') == 'HDR10':
         eng = status.get('engine') or {}
@@ -1010,6 +1011,8 @@ def osd_encoding(status, lut_state_path=LUT3D_STATE):
     try:
         lut_on = open(lut_state_path).read().startswith('on')
     except OSError:
+        lut_on = False
+    if (status.get('engine') or {}).get('gamut') == 'bt2020':
         lut_on = False
     return ('sdr2020',) if lut_on else None
 

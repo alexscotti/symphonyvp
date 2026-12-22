@@ -46,4 +46,13 @@ static inline bool vsp_steady(const struct vs_period *p)
 	return p->ns && p->last && vsp_near(p->last, p->ns);
 }
 
+/* Is the table for frame `next` to be written, with `shown` the frame the
+ * hook runs for now (0: none)? `early` frames before its own: the write is
+ * handed to a work, timed by the next vsync's hook and made at the end of
+ * that frame, where a frame's gains go in at its own hook. */
+static inline bool lut3d_due(u32 shown, u32 next, u32 early)
+{
+	return shown && (s32)(shown + early - next) >= 0;
+}
+
 #endif

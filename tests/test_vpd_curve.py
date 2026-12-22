@@ -377,6 +377,27 @@ class CurveTest(unittest.TestCase):
         _, dup = self.dump(60, 5, display_peak=60, display_black=0, shadow_lift=1)
         self.assertAlmostEqual(self.at(dup, 0.5) / self.at(dflat, 0.5), 2, delta=0.08)
 
+    def test_shadow_depth(self):
+        for curve in ('bt2390', 'spline'):
+            base = dict(display_peak=140, display_black=0.005, curve=curve)
+            plain, half, deep = (self.dump(1000, 20, **base, **s)[1]
+                                 for s in ({}, {'shadow_depth': 0.5}, {'shadow_depth': 1}))
+            none = self.dump(1000, 20, display_peak=140, display_black=0, curve=curve)[1]
+            for nits in (0.05, 0.1, 0.3):
+                a, b, c = (self.at(x, nits) for x in (plain, half, deep))
+                self.assertTrue(a > b > c, f'{curve} at {nits} nits: {a} {b} {c}')
+                # in full: the light of the curve for a display with no black of its own
+                self.assertAlmostEqual(c / self.at(none, nits), 1, delta=0.05, msg=f'{curve} at {nits} nits')
+            # the rest of the picture stays: the spline's middle goes down by some 3 % (its slope
+            # follows the display's range), BT.2390's by less than 1 %
+            for nits in (50, 200, 1000):
+                self.assertAlmostEqual(self.at(deep, nits) / self.at(plain, nits), 1,
+                                       delta=0.04 if curve == 'spline' else 0.01, msg=f'{curve} at {nits} nits')
+            out = [p['nits'] for p in deep]
+            self.assertTrue(all(b >= a * 0.995 - 1e-4 for a, b in zip(out, out[1:])), 'never falling')
+            _, lift = self.dump(1000, 20, **base, shadow_depth=1, shadow_lift=1)
+            self.assertGreater(self.at(lift, 0.3), 1.7 * self.at(deep, 0.3), 'Shadow Lift still works')
+
     def test_curve_knobs_reach_their_curves(self):
         def curve(**settings):
             return [p['nits'] for p in self.dump(1000, 20, display_peak=200, **settings)[1]]

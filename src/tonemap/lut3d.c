@@ -25,7 +25,8 @@
  *
  * A table for a frame to come (VP_TM_LUT3D_SEQ: a shot's chroma weight)
  * waits here; the hook says which frame is shown (lut3d_shown, the vsync
- * path) and a work loads the table when its frame is.
+ * path) and a work loads the table one frame before its own (lut3d_early):
+ * the write waits for the next hook, which times it for the end of its frame.
  *
  *   /sys/module/tonemap/parameters/lut3d_state   what it is doing
  */
@@ -77,6 +78,13 @@ static struct {
 static int n_waiting;
 static u32 next_seq;		/* waiting[0].seq, for the hook */
 static bool have_next;
+/* By the code a table taken as its own frame is shown lands a frame after
+ * that frame's gains, and one taken a frame before lands with them; not
+ * measured on a box yet (2026-12-22), hence the parameter. An output that
+ * shows each frame more than once (24p at 60 Hz) can get it a refresh early. */
+static uint lut3d_early = 1;
+module_param(lut3d_early, uint, 0644);
+MODULE_PARM_DESC(lut3d_early, "A table for a frame to come is taken this many frames before it is shown (1; 0: as it is shown)");
 static u32 shown_now;
 static uint lut3d_write_us;
 module_param(lut3d_write_us, uint, 0444);
@@ -218,7 +226,7 @@ static void waiting_take(bool load)
 
 	mutex_lock(&lut_lock);
 	while (n < n_waiting &&
-	       ((shown && (s32)(shown - waiting[n].seq) >= 0) ||
+	       (lut3d_due(shown, waiting[n].seq, READ_ONCE(lut3d_early)) ||
 		time_after(jiffies, waiting[n].at + msecs_to_jiffies(WAIT_MAX_MS))))
 		n++;
 	if (n) {
@@ -339,7 +347,7 @@ void lut3d_shown(u32 seq)
 		}
 	}
 	WRITE_ONCE(shown_now, seq);
-	if (seq && READ_ONCE(have_next) && (s32)(seq - READ_ONCE(next_seq)) >= 0)
+	if (READ_ONCE(have_next) && lut3d_due(seq, READ_ONCE(next_seq), READ_ONCE(lut3d_early)))
 		schedule_work(&load_work);
 }
 
@@ -365,6 +373,10 @@ int lut3d_set(const struct vp_tm_lut3d *l)
 		n_waiting++;
 		WRITE_ONCE(next_seq, waiting[0].seq);
 		WRITE_ONCE(have_next, true);
+		/* due already (it comes about a frame before its own): not left
+		 * to the next hook, which could only time it for a frame later */
+		if (lut3d_due(READ_ONCE(shown_now), waiting[0].seq, READ_ONCE(lut3d_early)))
+			schedule_work(&load_work);
 		mutex_unlock(&lut_lock);
 		return 0;
 	}

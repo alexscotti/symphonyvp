@@ -103,7 +103,8 @@ half or three quarters of the stops they sit below it, at most two counted),
 (0.5-2) and `mobius_knee` (0.1-0.9) (group CURVE SHAPE: libplacebo's
 knee_default, knee_minimum / knee_maximum, slope_tuning, slope_offset,
 knee_offset and linear_knee; each shown for its curves only), `shadow_lift`
-(0-1 EV below 1 nit, none from 5), `highlight_colour` (`hue`: tone mapped by
+(0-1 EV below 1 nit, none from 5), `shadow_depth` (0-100 %: how much of the curve's
+lift toward the display's black is left out), `highlight_colour` (`hue`: tone mapped by
 max(R,G,B); `luminance`; `balanced`: by luminance with the curve's peak half
 way between the two), `peak_limit` (`off` / `maxcll` / `mastering`: caps the
 measured peak), `lookahead_cut` (0.2-1: how much of a scene-change blend
@@ -142,7 +143,7 @@ PROCESSING: `processing`, `on` (the default: the box tone maps) or `bypass`
 stays HDR on a display that takes it, and on an SDR display the chip's own
 conversion). `GET /api/status` reports `processing` (in effect: `bypass`
 during a Compare too), `setting` and `compare_s`. Also in PROCESSING: `lookahead_ms`
-(0, 50, the default, 100 or 150): each frame is shown about that long after
+(0, 50, 100 or 150, the default): each frame is shown about that long after
 it arrives, measured when it arrives, and given a curve made knowing the
 frames that follow (it rises before a highlight is shown, holds through it,
 and changes on the exact frame of a scene cut). The box holds the whole

@@ -140,11 +140,14 @@ static const int oe_normal[OE_POINTS] = {
 	2989, 3072, 3153, 3231, 3308, 3382, 3454, 3525, 3593, 3661, 3727, 3791,
 	3854, 3916, 3977, 4037, 4095,
 };
-static int write_oe(const int *t)
+/* The curve for gains that are not vpd's (kernel patch 0027): an HLG input's
+ * fixed ones and the chip's own HDR10 curve (Bypass). */
+#define OE_PLAIN "/sys/module/aml_media/parameters/vp_oe_plain"
+static int write_oe(const char *path, const int *t)
 {
 	char buf[OE_POINTS * 6];
 	int n = 0;
-	FILE *f = fopen(OE_PARAM, "w");
+	FILE *f = fopen(path, "w");
 
 	if (!f)
 		return -1;
@@ -233,10 +236,8 @@ static void build_oe(int *t, const char *gamma, double out_scale, double white, 
  * (measured 2026-12-21: two frames at the wrong brightness), so it is used
  * only where no picture is being tone mapped: at start and at exit, and when
  * tonemap.ko cannot take the curve itself. */
-static int oe_legacy(const int *t)
+static void oe_reload(void)
 {
-	if (write_oe(t) < 0)
-		return -1;
 	FILE *f = fopen(OE_SEQ, "r+");
 	if (f) {
 		unsigned int seq = 0;
@@ -247,7 +248,33 @@ static int oe_legacy(const int *t)
 		fprintf(f, "%u\n", seq + 1);
 		fclose(f);
 	}
+}
+
+static int oe_legacy(const int *t)
+{
+	if (write_oe(OE_PARAM, t) < 0)
+		return -1;
+	oe_reload();
 	return 0;
+}
+
+/* The plain curve (OE_PLAIN) for this display: the same gamma with white at
+ * the top of the axis. It changes with the display's settings only, never
+ * with the output scale. 1: written, to be loaded by a mode set (oe_reload;
+ * the gains on the screen keep their own curve through it). */
+static int oe_plain(const char *gamma, double white, double black)
+{
+	static int have, last[OE_POINTS];
+	int t[OE_POINTS];
+
+	build_oe(t, gamma, 1, white, black);
+	if ((have && !memcmp(t, last, sizeof(t))) || access(OE_PLAIN, W_OK) != 0)
+		return 0;
+	if (write_oe(OE_PLAIN, t) < 0)
+		return 0;
+	memcpy(last, t, sizeof(t));
+	have = 1;
+	return 1;
 }
 
 /* The output curve vpd wants, and whether it is still to be sent. A new one
@@ -272,6 +299,7 @@ static double mono_now(void)
 /* At once, the old way (start, exit). */
 static int set_oe_now(const char *gamma, double out_scale, double white, double black)
 {
+	oe_plain(gamma, white, black);		/* loaded with it */
 	build_oe(oe_want, gamma, out_scale, white, black);
 	oe_have = 1;
 	oe_queued = 0;
@@ -283,6 +311,8 @@ static int set_oe(const char *gamma, double out_scale, double white, double blac
 {
 	int t[OE_POINTS];
 
+	if (oe_plain(gamma, white, black))
+		oe_reload();
 	build_oe(t, gamma, out_scale, white, black);
 	if (oe_have && !memcmp(t, oe_want, sizeof(t)))
 		return 0;
@@ -395,6 +425,7 @@ struct opts {
 	double slope_tuning;	/* libplacebo's slope_tuning (spline) */
 	double knee_offset, linear_knee, slope_offset;	/* libplacebo: BT.2390's knee, Mobius / Gamma's, the spline's */
 	double shadow_lift;	/* stops added to the darkest part of the picture (below 1 nit, none from 5) */
+	double shadow_depth;	/* how much of the curve's lift toward the display's black is left out (0 none, 1 all) */
 	double la_cut;		/* look-ahead: a new scene from this much of a scene-change blend (1: full cuts only) */
 	double la_open;		/* look-ahead: a peak held fewer frames than this is not risen to (1: every peak) */
 	double la_fall;		/* look-ahead: a fall inside a scene takes this many times Smoothing's frames */
@@ -494,6 +525,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "linear_knee", &o->linear_knee, 0, 1 },
 		{ "slope_offset", &o->slope_offset, 0, 1 },
 		{ "shadow_lift", &o->shadow_lift, 0, 2 },
+		{ "shadow_depth", &o->shadow_depth, 0, 1 },
 		{ "la_cut", &o->la_cut, 0.05, 1 },
 		{ "la_open", &o->la_open, 1, 5 },
 		{ "la_fall", &o->la_fall, 1, 50 },
@@ -1510,7 +1542,11 @@ static void curve_params(const struct opts *o, const struct pl_tone_map_function
 		.input_min = 0,
 		.input_max = fmax(fmin(peak, 10000), o->display_peak),
 		.input_avg = fmin(pq_to_nits(avg_pq) * expo_of(o), 10000),
-		.output_min = o->display_black,
+		/* Shadow Depth: the curve ends lower than the display's black, so
+		 * its shadows are lifted less (not at all at 1); the output curve
+		 * still takes the display's whole black off (build_oe), so what
+		 * comes out dark enough to see is as bright as it was asked to be */
+		.output_min = o->display_black * (1 - o->shadow_depth),
 		.output_max = o->display_peak,
 	};
 	if (o->hpc[0] >= 1 && o->hpc[1] > 0 && film_fn()) {
@@ -1724,7 +1760,7 @@ static int trim_room_frame(const struct opts *o, const struct vp_tm_frame *f)
 #define SHADOW_TOP 5.0
 static double lifted(const struct opts *o, double nits, double y)
 {
-	if (o->shadow_lift <= 0 || nits >= SHADOW_TOP)
+	if (o->shadow_lift <= 0 || nits >= SHADOW_TOP || y <= o->display_black)
 		return y;
 	double w = nits <= SHADOW_FULL ? 1 : 1 - smoothstep(log(SHADOW_FULL), log(SHADOW_TOP), log(nits));
 	return fmin(o->display_peak, o->display_black + (y - o->display_black) * pow(2, o->shadow_lift * w));
@@ -3392,6 +3428,7 @@ static struct {
 	double cw;			/* the chroma weight in the table sent */
 	struct vp_tm_lut3d sent;	/* the last table written */
 	int have;
+	int keep;			/* a table that changes nothing where none is wanted (lut3d_keep) */
 	char key[160];			/* the base's inputs */
 	pthread_t th;
 	int running;			/* a build in flight */
@@ -3409,6 +3446,21 @@ static void lut3d_key(const struct opts *o, char *k, size_t n)
 	snprintf(k, n, "%s|%s|%s|%.9g|%.9g", o->gamut, o->gamut_map, o->gamma, o->display_peak, o->display_black);
 }
 
+/* The table that changes nothing. */
+static void lut3d_identity(struct vp_tm_lut3d *l)
+{
+	const int N = VP_TM_LUT3D_SIDE;
+
+	memset(l, 0, sizeof(*l));
+	l->version = VP_TM_VERSION;
+	l->flags = VP_TM_LUT3D_ON;
+	for (int k = 0; k < VP_TM_LUT3D_POINTS; k++) {
+		l->data[k * 3] = (__u16)fmin(4095, k / (N * N) * 256);
+		l->data[k * 3 + 1] = (__u16)fmin(4095, k / N % N * 256);
+		l->data[k * 3 + 2] = (__u16)fmin(4095, k % N * 256);
+	}
+}
+
 /* The base with the chroma weight to the module, unless it is the table
  * there. `seq`: for that captured frame on (0: now). 1: a table went. */
 static int lut3d_emit(int fd, uint32_t seq)
@@ -3417,6 +3469,8 @@ static int lut3d_emit(int fd, uint32_t seq)
 	int on;
 
 	lut3d_cw(&lut3d.bo, &lut3d.base, lut3d.cw, &t);
+	if (lut3d.keep && !(t.flags & VP_TM_LUT3D_ON))
+		lut3d_identity(&t);
 	on = t.flags & VP_TM_LUT3D_ON;
 	if (lut3d.have && on == (int)(lut3d.sent.flags & VP_TM_LUT3D_ON) &&
 	    (!on || !memcmp(t.data, lut3d.sent.data, sizeof(t.data))))
@@ -3454,6 +3508,34 @@ static void lut3d_chroma(int fd, double a, uint32_t seq)
 	lut3d.cw = a;
 	if (lut3d_emit(fd, seq) && (++made <= 5 || made % 50 == 0))
 		printf("vpd: Dolby Vision chroma weight %+.3f (3D LUT; %u tables so far)\n", a, made);
+}
+
+/* While a film's frames carry trims, the table stays on also where a shot
+ * needs none (the output BT.2020, no chroma weight): one that changes
+ * nothing. A table is written over another between two frames, but turned on
+ * or off in the middle of one (lut3d.c), so with none between them each shot
+ * with a weight began and ended part way down a frame. Off again LUT_KEEP
+ * frames after the last with trims. (The film's first table still has to be
+ * turned on: this one, as its first frames come.) */
+#define LUT_KEEP 240
+static void lut3d_keep(int fd, int trims)
+{
+	static unsigned idle;
+
+	if (!lut3d.have)
+		return;
+	if (trims) {
+		idle = 0;
+		if (lut3d.keep)
+			return;
+		lut3d.keep = 1;
+	} else {
+		if (!lut3d.keep || lut3d.cw != 0 || ++idle < LUT_KEEP)
+			return;
+		lut3d.keep = 0;
+		idle = 0;
+	}
+	lut3d_emit(fd, 0);
 }
 
 /* Now, on this thread: at start and at exit. */
@@ -3697,6 +3779,7 @@ static void la_drain(int fd, struct la *la, const struct hpr *held, const struct
 		oe_send(fd, x.f.seq);	/* a new output curve goes with the first gains made for it */
 		if (write(fd, &tc, sizeof(tc)) != sizeof(tc))
 			printf("vpd: write: %s\n", strerror(errno));
+		lut3d_keep(fd, o->dv_trim > 0 && x.f.dv_trims > 0);
 		lut3d_chroma(fd, x.st.trim[4], x.f.seq);
 		struct sent_curve *sc = &sent[x.f.seq % LA_MAX];
 		sc->seq = x.f.seq;
@@ -4077,8 +4160,10 @@ int main(int argc, char **argv)
 			oe_send(fd, 0);
 		if (!ahead && write(fd, &c, sizeof(c)) != sizeof(c))	/* look-ahead wrote its own */
 			printf("vpd: write: %s\n", strerror(errno));
-		if (!ahead)
+		if (!ahead) {
+			lut3d_keep(fd, o.dv_trim > 0 && f.dv_trims > 0);
 			lut3d_chroma(fd, st.trim[4], 0);
+		}
 
 		struct timespec t;
 		clock_gettime(CLOCK_MONOTONIC, &t);
@@ -4115,6 +4200,7 @@ int main(int argc, char **argv)
 	}
 	lut3d_finish();
 	lut3d.cw = 0;
+	lut3d.keep = 0;
 	snprintf(o.gamut, sizeof(o.gamut), "bt2020");		/* no 3D LUT without us */
 	send_lut3d(fd, &o);
 	/* ... nor a shot's chroma weight: with the gamut bt2020 all along the base

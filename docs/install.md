@@ -127,7 +127,7 @@ Work through these once, in this order.
      or BT.1886 for a display calibrated for a dark room).
 3. **The Cube's remote**: it works by infrared at once; pair it for
    Bluetooth (next section).
-4. **Look-ahead** (Setup > Processing). Off by default. With it on, the box
+4. **Look-ahead** (Setup > Processing). 150 ms by default. The box
    sees scene changes before it shows them, which keeps bright scenes from
    pumping, but it delays the picture. Set in Time (50 to 150 ms), the delay
    is about the same at every frame rate; set in Frames (up to 24), it looks

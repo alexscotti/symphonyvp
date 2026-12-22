@@ -57,7 +57,7 @@ Some films also send a tone curve of their own for each scene, made for a displa
 
 Scene Adaptation and Contrast do nothing to a film's own curve. The room the output keeps for a curve's lift toward black follows the curve in use, so Curve has no say in the shadows of a scene it does not map.
 
-The player delivers the figures a few frames after the picture they describe (about a third of a second with one player). The box finds that delay from the cuts and uses Look-ahead to put each scene's figures back on its first frame. With Look-ahead shorter than the delay, which includes the 50 ms default, and for the first few scenes after a film starts, the figures are ignored and the picture is mapped as HDR10. The status shows `PQ (HDR10+)`.
+The player delivers the figures a few frames after the picture they describe (about a third of a second with one player). The box finds that delay from the cuts and uses Look-ahead to put each scene's figures back on its first frame. With Look-ahead shorter than the delay, which includes the 150 ms default (choose Frames for a longer one), and for the first few scenes after a film starts, the figures are ignored and the picture is mapped as HDR10. The status shows `PQ (HDR10+)`.
 
 ### Dolby Vision, standard (TV-led)
 
@@ -174,16 +174,16 @@ A frame measured over another part of the picture than the frame before it (the 
 
 ## Look-ahead
 
-Look-ahead holds each frame back before showing it, so the curve for each frame is made knowing what comes next. The default is 50 ms. It applies only to pictures the box tone maps: SDR, and anything with **Processing** on Bypass, is never delayed.
+Look-ahead holds each frame back before showing it, so the curve for each frame is made knowing what comes next. The default is 150 ms. It applies only to pictures the box tone maps: SDR, and anything with **Processing** on Bypass, is never delayed.
 
 **Recommendation: use the deepest Look-ahead your installation allows.** More frames ahead always give the algorithm more to work with: highlights are prepared for over more frames, cuts land exactly, and HDR10+ figures can be put back on their own frames. The limits are the box's memory for the incoming picture (the Dashboard shows the delay actually in use) and lip sync: the sound must be delayed to match, by the box or the AVR. Keep it Off only where delay matters, such as games.
 
-The 50 ms default is chosen so a simple setup works out of the box. With the box's own 3 to 4 frames, it keeps the picture's whole delay at about 210 ms or less at every frame rate, so an AVR whose lip sync reaches 250 ms can match it.
+With the box's own 3 to 4 frames, the 150 ms default makes the picture's whole delay about 310 ms at 24 fps and 210 ms at 60 fps. With **Audio** on (the default) the box delays the sound to match. If the sound does not go through the box and the AVR's lip sync stops at 250 ms, choose 50 ms: the whole delay is then about 210 ms or less at every frame rate, but at 24 fps that is a single frame ahead, which prepares for very little.
 
 | Setting | Choices (default) | Effect |
 |---|---|---|
 | Look-ahead In | **Time**, Frames | Time keeps one delay at every frame rate, so one lip-sync setting fits everything. Frames looks further ahead, but the delay depends on the frame rate. |
-| Look-ahead (Time) | Off, **50**, 100, 150 ms | 150 ms is 4 frames at 24 fps, 9 at 60 fps. |
+| Look-ahead (Time) | Off, 50, 100, **150** ms | 150 ms is 4 frames at 24 fps, 9 at 60 fps. |
 | Look-ahead (Frames) | **Off**, 2, 4, 6, 8, 10, 12, 16, 20, 24 | 24 frames is 1 s at 24 fps, 400 ms at 60 fps. |
 | Look-ahead Scene Break | 0.2 to **1.0** | Where look-ahead treats the picture as a new scene (below). |
 
@@ -248,6 +248,7 @@ The curve maps the scene, from black to its smoothed peak, onto the display, fro
 | Brightness | -2 to +2 EV in quarter stops (**0**) | Exposure before the curve. +1 doubles the light going in: brighter midtones and shadows, highlights compressed harder. |
 | Scene Adaptation | Low, **Medium**, High | How far the knee follows the scene's average brightness. |
 | Contrast | 0 to 1 (**0.5**) | Spline and Reinhard: higher keeps midtone contrast, lower keeps highlight detail. |
+| Shadow Depth | 0 to 100 % in tens (**0**) | How much of the curve's lift toward Display Black is left out. At 0 the shadows are raised to stay above Display Black; at 100 they keep the film's own brightness, and what is darker than Display Black is lost. The spline's midtones also go down slightly (about 3 % at 50 nits); BT.2390's do not. No effect with Display Black at 0, or on Dolby's Own curve. |
 | Shadow Lift | 0 to 1 EV in quarter stops (**0**) | Raises the darkest part of the picture: fully below 1 nit, less up to 5 nits, nothing above. For a room or screen that swallows shadows. |
 | Dark Scene Boost | **Off**, Low, Medium, High | Brightens scenes whose peak is below Display Peak, by a quarter, half or three quarters of the stops they sit below it (counting at most two stops: at most 1/2, 1 or 1 1/2 EV). The scene keeps its shape and stays below Display Peak, so nothing clips. For dim displays such as projectors. |
 | Highlight Colour | **Preserve hue**, Balanced, Luminance | What each pixel is mapped by (below). |
@@ -321,7 +322,7 @@ Every setting that changes the tone mapping, in pipeline order. Profile settings
 | HDR10+ | Setup | Offered | Input | HDR10+ |
 | Processing | Setup | On | Whole pipeline | all |
 | Look-ahead In | Setup | Time | Look-ahead | all |
-| Look-ahead | Setup | 50 ms | Look-ahead | all |
+| Look-ahead | Setup | 150 ms | Look-ahead | all |
 | Audio, Audio Offset | Setup | On, 0 ms | Look-ahead (sound delay) | all |
 | Mode | Profile | Dynamic | Measurement | all |
 | Fixed Source Peak | Profile | 1,000 nits | Measurement (Static) | all but LLDV, which uses its target |
@@ -339,6 +340,7 @@ Every setting that changes the tone mapping, in pipeline order. Profile settings
 | Brightness | Profile | 0 EV | Curve | all |
 | Scene Adaptation | Profile | Medium | Curve | all |
 | Contrast | Profile | 0.5 | Curve | all |
+| Shadow Depth | Profile | 0 % | Curve | all but Dolby's Own |
 | Shadow Lift | Profile | 0 EV | Curve | all |
 | Dark Scene Boost | Profile | Off | Curve | all |
 | Highlight Colour | Profile | Preserve hue | Measurement and curve | all |

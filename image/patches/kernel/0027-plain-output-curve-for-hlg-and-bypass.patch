@@ -1,0 +1,158 @@
+SymphonyVP: HLG and the chip's own HDR10 curve get an output curve of their own
+
+vpd writes the SDR output curve (oe_y_lut_sdr) with white at 1/out_scale of
+its axis, and makes its gains to match. The same table was used for gains
+that are not vpd's: an HLG input's fixed ones (HLG_SDR), the chip's own HDR10
+curve (hdr10_tm_sel 1: Processing on Bypass, or a Compare, on a display that
+takes no HDR) and HDR10+'s own (HDR10P_SDR). Those pictures came out
+out_scale times too bright and clipped (1.88 times for a 140-nit display
+with a black of 0.005 nits and the BT.2390 curve; found by reading, not
+measured on a box).
+
+vp_oe_plain is the curve for them: white at the top of the axis, the kernel's
+own table until vpd writes one for the display's gamma (or PQ, for HDR10
+out), loaded at the HDR mode set like oe_y_lut_sdr (vp_oe_seq). A changed
+hdr10_tm_sel counts as an HDR mode change, so the right one is loaded whichever
+of it and force_sdr_out is written first.
+
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
+@@ -583,6 +583,12 @@
+ MODULE_PARM_DESC(vp_hist_sel, "\n hdr histogram tap: 0 input max(R,G,B), 4 before / 6 after the gain (tests)\n");
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
+ static uint cur_vp_oe_seq;
++/* SymphonyVP: which curve maps HDR10 (hdr/am_hdr10_tm.c). The output curve
++ * goes with it (set_hdr2_v0.c, vp_oe_plain), so a change counts as an HDR
++ * mode change too.
++ */
++extern unsigned int hdr10_tm_sel;
++static uint cur_hdr10_tm_sel;
+ #endif
+ module_param(force_sdr_out, uint, 0664);
+ MODULE_PARM_DESC(force_sdr_out, "\n hdr->sdr always: 0 off, 1 bt2020 container, 2 bt709, 3 bt2020 processing labelled bt709, 4 labelled HDR10 (vp_hdr10_out)\n");
+@@ -8936,6 +8942,11 @@
+ 			pr_csc(4, "vp_oe_seq: the SDR output curve changed.\n");
+ 			signal_change_flag |= SIG_HDR_MODE;
+ 		}
++		if (hdr10_tm_sel != cur_hdr10_tm_sel) {
++			pr_csc(4, "hdr10_tm_sel changed from %d to %d.\n",
++			       cur_hdr10_tm_sel, hdr10_tm_sel);
++			signal_change_flag |= SIG_HDR_MODE;
++		}
+ 
+ 		// get source type by hdr policy
+ 		if (get_hdr_policy() == 0) {
+@@ -9106,6 +9117,7 @@
+ 		cur_primary_policy = get_primary_policy();
+ 		cur_force_sdr_out = force_sdr_out;
+ 		cur_vp_oe_seq = vp_oe_seq;
++		cur_hdr10_tm_sel = hdr10_tm_sel;
+ 	}
+ 
+ 	if (cpu_after_eq(MESON_CPU_MAJOR_ID_G12A) &&
+--- a/common_drivers/drivers/media/enhancement/amvecm/hdr/am_hdr10_tm.c
++++ b/common_drivers/drivers/media/enhancement/amvecm/hdr/am_hdr10_tm.c
+@@ -32,7 +32,7 @@
+ module_param(panell, uint, 0664);
+ MODULE_PARM_DESC(panell, "display panel luminance\n");
+ 
+-static unsigned int hdr10_tm_sel = 2; /*1 old algorithm, 2 hdr_tmo algorithm  default 2*/
++unsigned int hdr10_tm_sel = 2; /*1 old algorithm, 2 hdr_tmo algorithm  default 2*/
+ module_param(hdr10_tm_sel, uint, 0664);
+ MODULE_PARM_DESC(hdr10_tm_sel, "hdr10_tm_sel\n");
+ 
+--- a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c
++++ b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c
+@@ -353,6 +353,33 @@
+ module_param_array(oe_y_lut_sdr, int, &num_oe_y_lut_sdr, 0664);
+ MODULE_PARM_DESC(oe_y_lut_sdr, "\n eo_y_lut_hdr\n");
+ 
++/* SymphonyVP: the SDR output curve for gains that are not the client's.
++ * oe_y_lut_sdr is the client's (vpd): its white sits below the top of the
++ * axis (1/out_scale), and only the client's own gains, from the tone mapping
++ * hook, are made to match. HLG and the chip's own HDR10 curve
++ * (hdr10_tm_sel 1) have fixed gains or their own: through the client's curve
++ * they came out out_scale times too bright and clipped. This one has white at
++ * the top, as they expect; the client writes it for the display's gamma.
++ */
++extern unsigned int hdr10_tm_sel;	/* hdr/am_hdr10_tm.c */
++static int num_vp_oe_plain = HDR2_OETF_LUT_SIZE;
++static int vp_oe_plain[HDR2_OETF_LUT_SIZE] = {
++	0, 0, 0, 1, 1, 2, 2, 4, 5, 6, 6, 7, 7, 8, 9, 9, 10, 11, 12, 13,
++	14, 15, 16, 18, 19, 21, 23, 24, 26, 29, 31, 34, 36, 40, 43, 46,
++	49, 55, 59, 64, 68, 75, 81, 87, 93, 98, 103, 107, 112, 116, 120,
++	124, 128, 135, 141, 147, 153, 159, 165, 170, 175, 185, 194, 202,
++	210, 218, 226, 233, 240, 253, 266, 277, 289, 299, 309, 319, 329,
++	347, 364, 380, 396, 410, 424, 438, 451, 476, 499, 521, 542, 562,
++	582, 600, 618, 652, 684, 714, 743, 771, 797, 823, 847, 894, 938,
++	979, 1019, 1056, 1093, 1127, 1161, 1225, 1285, 1342, 1396, 1448,
++	1497, 1545, 1591, 1679, 1761, 1839, 1913, 1984, 2052, 2118, 2181,
++	2301, 2414, 2520, 2622, 2719, 2812, 2902, 2989, 3072, 3153, 3231,
++	3308, 3382, 3454, 3525, 3593, 3661, 3727, 3791, 3854, 3916, 3977,
++	4037, 4095
++};
++module_param_array(vp_oe_plain, int, &num_vp_oe_plain, 0664);
++MODULE_PARM_DESC(vp_oe_plain, "\n SDR output curve with white at the top, for HLG and the chip's own HDR10 curve\n");
++
+ /*ox = ox/2*/
+ int oe_y_lut_sdr_ox2[HDR2_OETF_LUT_SIZE] = {
+ 	0, 0, 1, 1, 2, 2, 4, 5, 7, 8,
+@@ -3404,8 +3431,12 @@
+ 		hdr_lut_param.bitdepth = bit_depth;
+ 	} else if (hdr_process_select & HDR_SDR ||
+ 		hdr_process_select & HDR10P_SDR) {
++		/* SymphonyVP: the client's gains come through the hook alone */
++		const int *oe = (hdr_process_select & HDR_SDR) && hdr10_tm_sel == 2 ?
++				oe_y_lut_sdr : vp_oe_plain;
++
+ 		for (i = 0; i < HDR2_OETF_LUT_SIZE; i++) {
+-			hdr_lut_param.oetf_lut[i]  = oe_y_lut_sdr[i];
++			hdr_lut_param.oetf_lut[i]  = oe[i];
+ 			hdr_lut_param.ogain_lut[i] = oo_y_lut_hdr_sdr[i];
+ 			if (i < HDR2_EOTF_LUT_SIZE) {
+ 				if (eo_gmt_bit_mode)
+@@ -3489,7 +3520,7 @@
+ 				    is_meson_g12b_cpu())
+ 					hdr_lut_param.oetf_lut[i] = oe_y_lut_sdr_ox2[i];
+ 				else
+-					hdr_lut_param.oetf_lut[i] = oe_y_lut_sdr[i];
++					hdr_lut_param.oetf_lut[i] = vp_oe_plain[i];
+ 				hdr_lut_param.ogain_lut[i] = cuva_oo_y_lut_hlg_sdr[i];
+ 				if (i < HDR2_EOTF_LUT_SIZE)
+ 					hdr_lut_param.eotf_lut[i] =
+@@ -3499,7 +3530,7 @@
+ 			}
+ 		} else {
+ 			for (i = 0; i < HDR2_OETF_LUT_SIZE; i++) {
+-				hdr_lut_param.oetf_lut[i]  = oe_y_lut_sdr[i];
++				hdr_lut_param.oetf_lut[i]  = vp_oe_plain[i];
+ 				hdr_lut_param.ogain_lut[i] = oo_y_lut_hlg_sdr[i];
+ 				if (i < HDR2_EOTF_LUT_SIZE) {
+ 					if (eo_gmt_bit_mode)
+@@ -3519,7 +3550,7 @@
+ 		hdr_lut_param.hist_en = LUT_ON;
+ 	} else if (hdr_process_select & CUVAHLG_SDR) {
+ 		for (i = 0; i < HDR2_OETF_LUT_SIZE; i++) {
+-			hdr_lut_param.oetf_lut[i]  = oe_y_lut_sdr[i];
++			hdr_lut_param.oetf_lut[i]  = vp_oe_plain[i];
+ 			hdr_lut_param.ogain_lut[i] = oo_y_lut_hlg_sdr[i];
+ 			if (i < HDR2_EOTF_LUT_SIZE) {
+ 				hdr_lut_param.eotf_lut[i] =
+@@ -4916,7 +4947,7 @@
+ 				vp_oe_due = false;
+ 			}
+ 			spin_unlock_irqrestore(&vp_oe_lock, flags);
+-			if (due) {
++			if (due && hdr10_tm_sel == 2) {
+ 				for (i = 0; i < HDR2_OETF_LUT_SIZE; i++)
+ 					hdr_lut_param.oetf_lut[i] = oe_y_lut_sdr[i];
+ 				hdr_lut_param.bitdepth = bit_depth;
+@@ -5075,7 +5106,7 @@
+ 		hdr_lut_param.cgain_en = LUT_OFF;
+ 	} else if (hdr_process_select & HDR10P_SDR) {
+ 		for (i = 0; i < HDR2_OETF_LUT_SIZE; i++) {
+-			hdr_lut_param.oetf_lut[i]  = oe_y_lut_sdr[i];
++			hdr_lut_param.oetf_lut[i]  = vp_oe_plain[i];
+ 			hdr_lut_param.ogain_lut[i] = oo_y_lut_hdr_sdr[i];
+ 			if (i < HDR2_EOTF_LUT_SIZE) {
+ 				if (eo_gmt_bit_mode)

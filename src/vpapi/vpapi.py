@@ -130,6 +130,12 @@ PROFILE_SCHEMA = [
      'unit': 'EV', 'min': 0, 'max': 1, 'step': 0.25, 'default': 0,
      'help': 'Raises the darkest part of the picture, in stops: in full below 1 nit, less up to 5 nits, '
              'nothing above. For a room or screen that swallows shadow detail.'},
+    {'key': 'shadow_depth', 'group': 'PICTURE', 'label': 'Shadow Depth', 'type': 'number',
+     'unit': '%', 'min': 0, 'max': 100, 'step': 10, 'default': 0,
+     'help': 'A curve lifts the shadows to keep them above Display Black. This is how much of that lift '
+             'is left out: 0 all of it stays, 100 none, so shadows keep the brightness the film gives '
+             'them and what is darker than Display Black is lost. Nothing with Display Black at 0, and '
+             "nothing to a Dolby Vision picture on Dolby's Own curve."},
     {'key': 'highlight_colour', 'group': 'PICTURE', 'label': 'Highlight Colour', 'type': 'choice',
      'choices': [['hue', 'Preserve hue'], ['balanced', 'Balanced'], ['luminance', 'Luminance']],
      'default': 'hue',
@@ -292,12 +298,13 @@ PROCESSOR_SCHEMA = [
              'for films that are all 24 fps, or for a controller that sets the AVR for each film.'},
     {'key': 'lookahead_ms', 'group': 'PROCESSING', 'label': 'Look-ahead', 'type': 'choice',
      'unit': 'ms', 'choices': [[n, f'{n} ms' if n else 'Off'] for n in LOOKAHEAD_MS],
-     'default': 50, 'when': {'lookahead_unit': 'time'},
+     'default': 150, 'when': {'lookahead_unit': 'time'},
      'help': 'How far ahead the box looks: each frame is shown this long after it arrives, so '
              'the curve for it is made knowing the frames that follow. The picture is delayed by '
              'this, at every frame rate. An SDR picture is held the same (it is not tone mapped, '
              'but its bars are found ahead: Aspect Ratio Switching). None with Processing on '
-             'Bypass.'},
+             'Bypass. With Audio on the box delays the sound to match; with it off the AVR must '
+             '(the Dashboard shows the delay): 50 ms for one that cannot go past 250 ms.'},
     {'key': 'lookahead', 'group': 'PROCESSING', 'label': 'Look-ahead', 'type': 'choice',
      'unit': 'frames', 'choices': [[n, f'{n} frames' if n else 'Off'] for n in (0, 2, 4, 6, 8, 10, 12, 16, 20, 24)],
      'default': 0, 'when': {'lookahead_unit': 'frames'},
@@ -779,6 +786,7 @@ class Store:
                  f"slope_tuning={p['highlight_slope']}", f"dark_boost={DARK_BOOST[p['dark_boost']]}",
                  f"slope_offset={p['slope_offset']}", f"knee_offset={p['bt2390_knee']}",
                  f"linear_knee={p['mobius_knee']}", f"shadow_lift={p['shadow_lift']}",
+                 f"shadow_depth={p.get('shadow_depth', 0) / 100}",
                  f"index_luma={HIGHLIGHT[p['highlight_colour']][0]}",
                  f"peak_mix={HIGHLIGHT[p['highlight_colour']][1]}",
                  f"peak_limit={PEAK_LIMIT[p['peak_limit']]}", f"la_cut={p['lookahead_cut']}", f"governor={p.get('governor', 3)}", f"meta_detect={1 if p.get('meta_scene_detect', 'off') == 'on' else 0}",

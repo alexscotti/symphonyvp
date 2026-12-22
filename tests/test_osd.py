@@ -187,6 +187,12 @@ class OsdEncodingTest(unittest.TestCase):
     def test_which(self):
         self.assertIsNone(self.enc(), 'BT.709 SDR, no table: as drawn')
         self.assertEqual(self.enc(lut='on (loads 2)'), ('sdr2020',), 'the table takes the picture as BT.2020')
+        for gamut, want in (('bt709', ('sdr2020',)), ('bt2020', None)):
+            with open(self.lut, 'w') as f:
+                f.write('on (loads 2)\n')
+            self.assertEqual(vposd.osd_encoding({'output': {'signal': 'SDR', 'colorimetry': 'BT.709'},
+                                                 'engine': {'gamut': gamut}}, self.lut), want,
+                             "a table on for a film's trims only maps no gamut")
         self.assertEqual(self.enc(colorimetry='BT.2020'), ('sdr2020',))
         self.assertEqual(self.enc('HDR10', 'BT.2020', peak=1000), ('pq', 203), 'graphics white')
         self.assertEqual(self.enc('HDR10', 'BT.2020', peak=140), ('pq', 140), 'no brighter than the Display Peak')

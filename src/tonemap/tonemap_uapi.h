@@ -30,8 +30,9 @@
  * to map BT.2020 into a smaller gamut, and with a standard Dolby Vision
  * picture's chroma weight, which changes from shot to shot: a table with
  * VP_TM_LUT3D_SEQ is loaded when the captured frame `seq` is shown (a few
- * may wait; one without is loaded at once, and drops those waiting). A load
- * has the table off for one refresh.
+ * may wait; one without is loaded at once, and drops those waiting).
+ * A table is written over the one before between two frames; only turning
+ * it on or off shows within a frame.
  *
  * The curve format (measured on the T7, see the plan's Q-B4):
  *   point i sits at linear light x_i, 10000 nits = 2^32 (the kernel's

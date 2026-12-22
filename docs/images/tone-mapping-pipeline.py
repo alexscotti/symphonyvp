@@ -58,7 +58,7 @@ box(RX + rw + GAP, TOPY, rw, TOPH, "Dolby Vision", "L1 shot figures, trims, bars
 STEPS = [
     ("1 Measure", "128-bin max(R,G,B) histogram gives peak and average", {}),
     ("2 Smooth and cut", "Low-pass over Smoothing frames, reset at a scene cut", {}),
-    ("3 Look-ahead (default 50 ms, can be off)", "Prepares for highlights, switches on the cut frame",
+    ("3 Look-ahead (default 150 ms, can be off)", "Prepares for highlights, switches on the cut frame",
      {"dash": True}),
     ("4 Curve", "libplacebo, Dolby's own or the film's own, onto Display Peak",
      {"fill": "#e6eef8", "stroke": "#2f74d0", "sw": 2}),

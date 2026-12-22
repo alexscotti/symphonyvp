@@ -67,6 +67,7 @@ picture at once.
 | Brightness | Exposure before the curve, in quarter stops (EV, as on a camera). 0 shows the film as mastered; +1 doubles the light going into the curve (brighter midtones and shadows, highlights compressed harder); -1 halves it. For taste or the room, such as a dark film on a dim screen; Display Peak should stay at your display's measured value. |
 | Scene Adaptation | How far the curve's knee follows the scene's average brightness. |
 | Contrast | Spline and Reinhard: higher keeps midtone contrast, lower keeps highlight detail. |
+| Shadow Depth | How much of a curve's lift toward Display Black is left out. At 0 (the default) the curve raises the darkest shadows so none fall below what the display can show; at 100 they keep the brightness the film gives them, and what is darker than Display Black is lost. Does nothing with Display Black at 0, or to a Dolby Vision picture on Dolby's Own curve. |
 | Shadow Lift | Raises the darkest part of the picture, in quarter stops up to one: in full below 1 nit, less up to 5 nits, nothing above. For a room or screen that swallows shadow detail. |
 | Highlight Colour | What each pixel is tone mapped by. Preserve hue (the default): its brightest colour channel, so no colour ever clips and saturated colours come out darker. Luminance: its brightness as the eye sees it, so saturated colours keep their brightness; a very bright saturated colour can reach the top of a channel and lose some saturation there. Balanced: by luminance, with the curve made for a peak half way between the two, so fewer colours reach the top. Luminance and Balanced measure the picture in the look-ahead; with Look-ahead off the curve is made from Preserve hue's measurements, which is safe but darker than it need be. |
 | Dark Scene Boost | Brightens scenes whose brightest part is below Display Peak, the more the darker the scene: Low, Medium and High give a quarter, a half and three quarters of the stops the scene sits below Display Peak, counting at most two (so at most half a stop, one stop, one and a half). The scene keeps its shape and stays below Display Peak, so nothing clips; scenes at or above Display Peak are not changed. For a dim display, such as a projector, where dark films look too dark. Off shows every scene as mastered. |
@@ -218,7 +219,7 @@ choice changes what the input presents, the source briefly loses the picture whi
 ## Look-ahead
 
 **Setup > Processing > Look-ahead**, set in **Time** (Off, 50, 100 or 150
-ms; 50 ms by default) or in **Frames** (Off, 2 to 24), as **Look-ahead In**
+ms; 150 ms by default) or in **Frames** (Off, 2 to 24), as **Look-ahead In**
 chooses. The box holds
 each frame back that long and measures it the moment it arrives, so the
 curve for each frame is made knowing what comes next: the picture makes room
@@ -235,11 +236,13 @@ times that), so a shot keeps one look.
 Use the deepest Look-ahead your installation allows: the more frames the box
 sees ahead, the better the curve follows the film. The limits are the box's
 memory for the picture it is getting (below) and keeping the sound in step.
-The default, 50 ms, keeps the picture's whole delay (the look-ahead and the
-box's own 3 to 4 frames) at about 210 ms or less at every frame rate, within
-the lip sync range of an AVR that reaches 250 ms; when the sound goes through
-the box, or the AVR reaches further, a longer one is better. The box measures
-the delay of what it is playing and the Dashboard shows it.
+The default, 150 ms, makes the picture's whole delay (the look-ahead and the
+box's own 3 to 4 frames) about 310 ms at 24 fps and 210 ms at 60 fps. When the
+sound goes through the box (Audio on, the default) it is delayed to match and
+nothing else needs setting. When it does not, the AVR's lip sync must reach
+that far: for one that stops at 250 ms choose 50 ms, which keeps the whole
+delay at about 210 ms or less at every frame rate. The box measures the delay
+of what it is playing and the Dashboard shows it.
 
 In Time, the picture is delayed by about that time at every frame rate (the
 box holds the frames that make that time: 150 ms is 4 frames at 24 fps and
@@ -372,7 +375,7 @@ a new ratio once it has held for a few frames: Instant (1 frame), Fast (2),
 Normal (4, the default) or Careful (8); twice that when the new ratio brings
 more black bars, since a dark scene can look like one. A shorter Look-ahead
 does not delay the switch: the box decides on the frames it has, so the
-switch lands on the exact frame with any Look-ahead, the default 50 ms
+switch lands on the exact frame with any Look-ahead, 50 ms
 included, with less to go on the shorter it is (a change to more black bars
 is never taken on one frame alone). Off: a new ratio is taken once the bars have shown
 it for a few seconds.

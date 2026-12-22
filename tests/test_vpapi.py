@@ -112,15 +112,15 @@ class StoreTest(unittest.TestCase):
     def test_picture_and_dynamics_settings_reach_the_engine_and_the_module(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         keys = ('shadow_lift', 'index_luma', 'peak_mix', 'peak_limit', 'la_cut', 'knee_offset', 'linear_knee',
-                'slope_offset', 'light_min')
+                'slope_offset', 'light_min', 'shadow_depth')
         e = engine(self.run)
-        self.assertEqual([e[k] for k in keys], ['0', '0', '1', '0', '1.0', '1.0', '0.3', '0.2', '0.0'])
+        self.assertEqual([e[k] for k in keys], ['0', '0', '1', '0', '1.0', '1.0', '0.3', '0.2', '0.0', '0.0'])
         s.change(lambda d: (d['profiles'][0].update(shadow_lift=0.5, highlight_colour='balanced',
                                                     peak_limit='maxcll', lookahead_cut=0.6, curve='bt2390',
-                                                    bt2390_knee=1.4),
+                                                    bt2390_knee=1.4, shadow_depth=70),
                             d['processor'].update(light_mode='on', light_min=35)))
         e = engine(self.run)
-        self.assertEqual([e[k] for k in keys], ['0.5', '1', '0.5', '1', '0.6', '1.4', '0.3', '0.2', '0.35'])
+        self.assertEqual([e[k] for k in keys], ['0.5', '1', '0.5', '1', '0.6', '1.4', '0.3', '0.2', '0.35', '0.7'])
         self.assertEqual(e['curve'], 'bt2390')
         s.change(lambda d: d['profiles'][0].update(highlight_colour='luminance', curve='mobius'))
         e = engine(self.run)
@@ -272,10 +272,10 @@ class StoreTest(unittest.TestCase):
             with open(os.path.join(self.run, 'audio.conf')) as f:
                 d = dict(l.strip().split('=', 1) for l in f)
             return int(d['enabled']), int(d['delay_ms'])
-        self.assertEqual(audio(), (1, 188), "on by default; no input seen yet: the default 50 ms "
-                         "look-ahead (1 frame) and the box's 3.5 frames at 24 Hz")
+        self.assertEqual(audio(), (1, 312), "on by default; no input seen yet: the default 150 ms "
+                         "look-ahead (4 frames) and the box's 3.5 frames at 24 Hz")
         s.follow_rate(60)
-        self.assertEqual(audio(), (1, 108), '3 frames of look-ahead and 3.5 of the box at 60 Hz')
+        self.assertEqual(audio(), (1, 208), '9 frames of look-ahead and 3.5 of the box at 60 Hz')
         s.change(lambda d: d['processor'].update(lookahead_ms=0))
         self.assertEqual(audio(), (1, 58), 'the 3.5 frames at 60 Hz')
         s.change(lambda d: d['processor'].update(lookahead_ms=150))
@@ -650,7 +650,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.call('PATCH', '/api/processor', {'audio_offset': 40})[0], 200)
         a = self.call('GET', '/api/status')[1]['audio']
         self.assertEqual(a['delay_ms'], a['picture_ms'] + 40)
-        self.assertEqual(self.call('PATCH', '/api/processor', {'audio_offset': -200})[0], 200)
+        self.assertEqual(self.call('PATCH', '/api/processor', {'audio_offset': -200, 'lookahead_ms': 50})[0], 200)
         a = self.call('GET', '/api/status')[1]['audio']
         self.assertEqual((a['picture_ms'], a['delay_ms']), (188, 50), "vpaudio's least, not less")
         self.assertEqual(self.call('PATCH', '/api/processor', {'audio_offset': 900})[0], 400)

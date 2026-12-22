@@ -529,5 +529,11 @@ int main(void)
 		vsp_step(&p, 16683333);
 		CHECK("vsp_first_odd_corrected", vsp_steady(&p) && p.ns == 16683333, "%llu", (unsigned long long)p.ns);
 	}
+	/* a table goes in one refresh ahead of its frame's hook, in order, across the wrap */
+	CHECK("lut3d_due_ahead", lut3d_due(99, 100, 1) && !lut3d_due(98, 100, 1), "");
+	CHECK("lut3d_due_as_shown", lut3d_due(100, 100, 0) && !lut3d_due(99, 100, 0), "");
+	CHECK("lut3d_due_late", lut3d_due(105, 100, 1), "");
+	CHECK("lut3d_due_nothing_shown", !lut3d_due(0, 1, 1), "");
+	CHECK("lut3d_due_wrap", lut3d_due(0xffffffffu, 0, 1) && !lut3d_due(0xfffffffeu, 0, 1), "");
 	return fails != 0;
 }

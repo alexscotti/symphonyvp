@@ -226,7 +226,8 @@ static inline bool dvm_whole(const u8 *p, u32 size)
  * trims (every level 2 block, the first VP_TM_TRIMS: six numbers each).
  * A film made with content mapping 4.0 also sends offsets to the shot's
  * figures (level 3: min, max, avg, 2048 for none; seen from an AM9 on
- * 2026-12-17, with levels 8, 9 and 254, which are not used): such a film's
+ * 2026-12-17, with levels 8, 9 and 254; 8 or 254 there is what tells such
+ * a film, their contents are not used): its
  * level 1 average is often a floor or a middle value (1229, 2048), and the
  * shot's own is that plus twice the offset's distance from 2048. */
 struct dvm_info {
@@ -235,6 +236,7 @@ struct dvm_info {
 	bool has_l3;
 	u32 bars[4];
 	bool has_bars;
+	bool cm40;
 	u32 src_max;
 	u32 trims;
 	u16 trim[VP_TM_TRIMS][6];
@@ -268,6 +270,8 @@ static inline void dvm_info_of(const u8 *p, u32 size, struct dvm_info *d)
 		} else if (level == 5 && k >= 4) {
 			d->bars[0] = v[0]; d->bars[1] = v[1]; d->bars[2] = v[2]; d->bars[3] = v[3];
 			d->has_bars = true;
+		} else if (level == 8 || level == 254) {
+			d->cm40 = true;
 		} else if (level == 2 && k >= 6 && d->trims < VP_TM_TRIMS) {
 			for (k = 0; k < 6; k++)
 				d->trim[d->trims][k] = (u16)v[k];
@@ -299,6 +303,8 @@ static inline void dvm_fill(struct vp_tm_frame *r, const struct dvm_info *d)
 	memcpy(r->dv_trim, d->trim, sizeof(r->dv_trim));
 	r->dv_l3 = l3;
 	r->dv_flags = d->has_bars && (d->bars[0] | d->bars[1] | d->bars[2] | d->bars[3]) ? VP_TM_DV_BARS : 0;
+	if (d->cm40)
+		r->dv_flags |= VP_TM_DV_CM40;
 }
 
 /* ---- the picture itself, measured (the look-ahead) ---------------------------

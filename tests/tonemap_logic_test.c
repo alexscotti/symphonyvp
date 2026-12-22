@@ -223,7 +223,7 @@ int main(void)
 				      "%zu bytes: l1 %u %u %u, l3 %d %u %u %u, trims %u", n40, d.l1[0], d.l1[1], d.l1[2], d.has_l3,
 				      d.l3[0], d.l3[1], d.l3[2], d.trims);
 				CHECK("dvm_cm40_fill", rec.dv_min == 0 && rec.dv_max == 4089 && rec.dv_avg == 738 && rec.dv_l3 == 1 &&
-				      rec.dv_flags == (VP_TM_DV_BARS) && rec.dv_trims == 3 && rec.dv_trim[0][0] == 2081,
+				      rec.dv_flags == (VP_TM_DV_BARS | VP_TM_DV_CM40) && rec.dv_trims == 3 && rec.dv_trim[0][0] == 2081,
 				      "%u %u %u l3 %u", rec.dv_min, rec.dv_max, rec.dv_avg, rec.dv_l3);
 				/* a payload with no CRC of its own (vdin's reading) is whole when its
 				 * blocks end where it does: not cut short, not longer, not with a

@@ -92,7 +92,7 @@ Limits:
 
 - **Dim displays.** For a Display Peak below about 94 nits the curve is an extension of the brighter displays', down to about 25 nits, and a straight line on from there. It has no reference to be checked against.
 - **Display Black** above 0.1 nits is treated as 0.1 for the lift.
-- **Content mapping version 4.0.** A film made with it sends offsets to the shot's figures (L3) and its own trims (L8) beside the 2.9 ones. The box counts the offsets into the shot's min, average and max, without which such a film's average is often a placeholder and the picture far too dark. It still applies the 2.9 trims, not the 4.0 ones, so the picture can differ from a 4.0 display's.
+- **Content mapping version 4.0.** A film made with it sends offsets to the shot's figures (L3) and its own trims (L8) beside the 2.9 ones. The box counts the offsets into the shot's min, average and max, without which such a film's average is often a placeholder and the picture far too dark. It applies neither set of trims to such a film: the 4.0 ones are not read yet, and the 2.9 ones are for 2.9 displays. The picture can so differ from a 4.0 display's by the colourist's trims.
 
 Brightness and Dark Scene Boost scale the shot's figures as they scale the other curves' peak and average. Shadow Lift and the trims apply on top of it. Scene Adaptation, Contrast and the Curve Shape settings do nothing to it. The room the output keeps for a curve's lift toward black is this curve's own while it is in use, so Curve has no say in its shadows. Static mode uses Curve.
 

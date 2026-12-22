@@ -584,6 +584,12 @@ class LookaheadTest(unittest.TestCase):
             self.assertAlmostEqual(get(shot(2069, 1)), get(shot(2048, 0)), delta=1e-6)
             self.assertGreater(get(shot(2069, 0)), get(shot(2069, 1)) + 0.005)
             self.assertAlmostEqual(get(shot(1990, 1)), get(shot(1990, 0)), delta=1e-6)
+        # a film made with content mapping 4.0 (dvfl 2): these are not its trims
+        for la in (0, 6):
+            cm40 = self.replay(la, [dict(x, dvfl=2) for x in frames], display_peak=100, dv_trim=1)[20]
+            off = self.replay(la, frames, display_peak=100)[20]
+            self.assertNotEqual(self.replay(la, frames, display_peak=100, dv_trim=1)[20]['omax'], off['omax'])
+            self.assertEqual([cm40.get(k) for k in ('omax', 'sat', 'cw')], [off.get(k) for k in ('omax', 'sat', 'cw')])
         # two trims: a display between their targets gets them mixed
         two = [dict(x, dvtr=trim + [code(600), 2048, 2048, 2048, 2048, 2048]) for x in frames]
         off = self.replay(0, two, display_peak=250, display_black=0.005)[20]['omax']

@@ -92,6 +92,7 @@
 #define VP_TM_GAIN_MAX 4095
 #define VP_TM_CLIENT_TIMEOUT_MS 2000
 #define VP_TM_TRIMS 3
+#define VP_TM_DV_CM40 2         /* made with content mapping 4.0 (level 8 or 254): its trims are level 8's, not dv_trim */
 #define VP_TM_DV_BARS 1         /* the picture's metadata names bars (level 5, any side above 0) */
 #define VP_TM_SAT_ONE 4096
 #define VP_TM_SAT_MIN 2048

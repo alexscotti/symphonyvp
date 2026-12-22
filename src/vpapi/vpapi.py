@@ -214,7 +214,8 @@ PROFILE_SCHEMA = [
              'less of it the brighter the display. They were made for Dolby\'s own mapping, not this '
              'one, so judge the result by eye. The trims\' chroma weight is applied as well: '
              'saturated colours a little brighter or darker, greys as they are, again less of it the '
-             'brighter the display. Off: the curve alone.'},
+             'brighter the display. A film made with content mapping 4.0 is shown without its trims '
+             'for now. Off: the curve alone.'},
     {'key': 'lookahead_cut', 'group': 'DYNAMICS', 'label': 'Look-ahead Scene Break', 'type': 'number',
      'min': 0.2, 'max': 1, 'step': 0.1, 'default': 1.0, 'when': {'mode': 'dynamic'},
      'help': 'With Look-ahead: how strong a change of brightness must be for the frames after it to '

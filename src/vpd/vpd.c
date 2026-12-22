@@ -1064,13 +1064,21 @@ static double cw_per_chroma(double display_pq)
 	return sat_lerp(at, k, 3, d);
 }
 
+/* How many of a frame's trims count: none of a film made with content mapping
+ * 4.0. Its level 2 trims are for a 2.9 display; its own are level 8, not read
+ * yet, and no trim is nearer to them than level 2's. */
+static unsigned trims_of(const struct vp_tm_frame *f)
+{
+	return f->dv_trims > VP_TM_TRIMS || (f->dv_flags & VP_TM_DV_CM40) ? 0 : f->dv_trims;
+}
+
 static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double t[5])
 {
 	double d = nits_to_pq(o->display_peak), best_lo = -1, best_hi = 2;
 	int lo = -1, hi = -1, top = -1;
 
 	t[0] = 1; t[1] = 0; t[2] = 1; t[3] = 1; t[4] = 0;
-	if (o->dv_trim <= 0 || !f->dv_trims || f->dv_trims > VP_TM_TRIMS)
+	if (o->dv_trim <= 0 || !trims_of(f))
 		return;
 	for (unsigned i = 0; i < f->dv_trims; i++) {
 		double tg = f->dv_trim[i][0] / 4095.0;
@@ -1750,7 +1758,7 @@ static int trim_room_frame(const struct opts *o, const struct vp_tm_frame *f)
 	/* (kept while the film's frames carry trims at all, whatever each needs: a
 	 * room given up and taken again from shot to shot changed the output
 	 * curve under the frames on the screen each time, as hp_room_frame says) */
-	if (need >= trim_room || (o->dv_trim > 0 && f->dv_trims > 0))
+	if (need >= trim_room || (o->dv_trim > 0 && trims_of(f)))
 		idle = 0;
 	else if (f->kind == VP_TM_SHOWN && ++idle >= TRIM_ROOM_HOLD) {
 		trim_room = need;
@@ -3786,7 +3794,7 @@ static void la_drain(int fd, struct la *la, const struct hpr *held, const struct
 		oe_send(fd, x.f.seq);	/* a new output curve goes with the first gains made for it */
 		if (write(fd, &tc, sizeof(tc)) != sizeof(tc))
 			printf("vpd: write: %s\n", strerror(errno));
-		lut3d_keep(fd, o->dv_trim > 0 && x.f.dv_trims > 0);
+		lut3d_keep(fd, o->dv_trim > 0 && trims_of(&x.f));
 		lut3d_chroma(fd, x.st.trim[4], x.f.seq);
 		struct sent_curve *sc = &sent[x.f.seq % LA_MAX];
 		sc->seq = x.f.seq;
@@ -4168,7 +4176,7 @@ int main(int argc, char **argv)
 		if (!ahead && write(fd, &c, sizeof(c)) != sizeof(c))	/* look-ahead wrote its own */
 			printf("vpd: write: %s\n", strerror(errno));
 		if (!ahead) {
-			lut3d_keep(fd, o.dv_trim > 0 && f.dv_trims > 0);
+			lut3d_keep(fd, o.dv_trim > 0 && trims_of(&f));
 			lut3d_chroma(fd, st.trim[4], 0);
 		}
 

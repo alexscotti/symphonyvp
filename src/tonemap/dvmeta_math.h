@@ -305,13 +305,16 @@ static inline u32 dvm_offset(u32 v, u32 off)
 }
 
 /* ... into a record: the shot's figures with their offsets, when the film
- * sends them (dv_l3 says so). */
+ * sends them (dv_l3 says so). Offsets can take a shot's max to nothing (seen
+ * on a film's titles, 2026-12-22): it stays 1, for 0 says there are no figures. */
 static inline void dvm_fill(struct vp_tm_frame *r, const struct dvm_info *d)
 {
 	bool l3 = d->has_l3 && (d->l1[0] || d->l1[1] || d->l1[2]);
 
 	r->dv_min = l3 ? dvm_offset(d->l1[0], d->l3[0]) : d->l1[0];
 	r->dv_max = l3 ? dvm_offset(d->l1[1], d->l3[1]) : d->l1[1];
+	if (l3 && !r->dv_max)
+		r->dv_max = 1;
 	r->dv_avg = l3 ? dvm_offset(d->l1[2], d->l3[2]) : d->l1[2];
 	r->dv_src_max = d->src_max;
 	r->dv_trims = d->trims;

@@ -225,6 +225,15 @@ int main(void)
 				CHECK("dvm_cm40_fill", rec.dv_min == 0 && rec.dv_max == 4089 && rec.dv_avg == 738 && rec.dv_l3 == 1 &&
 				      rec.dv_flags == (VP_TM_DV_BARS | VP_TM_DV_CM40) && rec.dv_trims == 3 && rec.dv_trim[0][0] == 2081,
 				      "%u %u %u l3 %u", rec.dv_min, rec.dv_max, rec.dv_avg, rec.dv_l3);
+				{	/* offsets that leave a shot no range (a film's, 2026-12-22): figures still */
+					struct dvm_info e = d;
+					struct vp_tm_frame r2;
+
+					e.l1[1] = 2081; e.l1[2] = 1229; e.l3[1] = 1007; e.l3[2] = 1434;
+					dvm_fill(&r2, &e);
+					CHECK("dvm_fill_empty_range", r2.dv_min == 0 && r2.dv_max == 1 && r2.dv_avg == 1 && r2.dv_l3 == 1,
+					      "%u %u %u", r2.dv_min, r2.dv_max, r2.dv_avg);
+				}
 				CHECK("dvm_l8", d.l8s == 1 && rec.dv_l8[0][0] == 1 && rec.dv_l8[0][1] == 2048 && rec.dv_l8[0][5] == 2048 &&
 				      rec.dv_l8[0][6] == 2048 && rec.dv_l8[0][7] == 2048 && rec.dv_l8[1][0] == 0, "%u", d.l8s);
 				{	/* every length of the block (13, 15, 17, 23, 29 bytes), a short one,

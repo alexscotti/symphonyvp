@@ -1,0 +1,131 @@
+SymphonyVP: chroma sited with the even pixel from the input to the output
+
+HDMI puts 4:2:2 and 4:2:0 chroma on the even pixel of each pair (CTA-861),
+and so does film chroma. The chain averaged the pair in two places:
+
+- VPU_HDMI_FMT_CTRL[3:2] = 2 for a 4:2:2 (or 4:2:0) output: the chroma half
+  a pixel to the right of the luma, and softer. The same change for the
+  Amlogic 4.9 kernel, with measurements on a G12B: pannal/linux-amlogic#39.
+- vdin stores a 4:4:4 or RGB input as 4:2:2, and VDIN_WR_CTRL's HCONV_MODE
+  was 2 as well. The video layer reads an uncompressed store (up to 1080p)
+  back as chroma on the even pixel, with the odd ones interpolated.
+
+Both take the even pixel now (vp_chroma_even bits 1 and 2). A compressed
+store (above 1080p) is read back with each chroma sample repeated over its
+pair instead; bit 4 takes the even pixel there too and interpolates.
+
+diff -ru a/common_drivers/drivers/media/video_sink/video_hw.c b/common_drivers/drivers/media/video_sink/video_hw.c
+--- a/common_drivers/drivers/media/video_sink/video_hw.c	2026-12-22 16:45:33
++++ b/common_drivers/drivers/media/video_sink/video_hw.c	2026-12-22 16:45:33
+@@ -2163,6 +2163,19 @@
+ 
+ }
+ 
++/* SymphonyVP: chroma is sited with the even pixel all the way through (patch
++ * 0028). Bits, each off = stock:
++ *   1  a 4:2:2 / 4:2:0 output is given the even pixel's chroma, not the
++ *      pair's average (hdmi_tx_hw.c; at the next output mode set)
++ *   2  a 4:4:4 / RGB input stored as 4:2:2 uncompressed (up to 1080p) keeps
++ *      the even pixel's chroma (vdin_ctl.c; at the next capture start)
++ *   4  the same for a compressed store (above 1080p), and the video layer
++ *      interpolates a compressed 4:2:2 frame's chroma instead of repeating it
++ */
++uint vp_chroma_even = 3;
++module_param(vp_chroma_even, uint, 0664);
++MODULE_PARM_DESC(vp_chroma_even, "\n chroma of the even pixel: 1 output, 2 plain input, 4 compressed input\n");
++
+ static void vd1_set_dcu(struct video_layer_s *layer,
+ 			struct vpp_frame_par_s *frame_par,
+ 			struct vframe_s *vf)
+@@ -2359,6 +2372,10 @@
+ 				r &= ~HFORMATTER_YC_RATIO_2_1;
+ 			} else if (type & VIDTYPE_VIU_422) {
+ 				r &= ~VFORMATTER_EN;
++				/* SymphonyVP: the odd pixels interpolated */
++				if ((vp_chroma_even & 4) && !is_mvc &&
++				    !is_amdv_on())
++					r &= ~HFORMATTER_REPEAT;
+ 			}
+ 		}
+ 		cur_dev->rdma_func[vpp_index].rdma_wr(vd_afbc_reg->afbc_vd_cfmt_ctrl, r);
+diff -ru a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-22 16:45:33
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-22 16:45:50
+@@ -2313,6 +2313,23 @@
+ /*module_param(vdin_wr_mode, uint, 0644);*/
+ /*MODULE_PARM_DESC(vdin_wr_mode, "vdin_wr_mode");*/
+ 
++/* SymphonyVP: a 4:4:4 or RGB input is stored as 4:2:2; which chroma of each
++ * pixel pair is kept (HCONV_MODE): 0 the even pixel's, where the video layer
++ * puts it back (video_hw.c) and where film chroma was to begin with, 2 the
++ * pair's average (stock). A compressed frame only with bit 2, which changes
++ * how the video layer reads it too. Other inputs keep the driver's choice.
++ */
++extern uint vp_chroma_even;
++static unsigned int vp_hconv_mode(struct vdin_dev_s *devp, unsigned int stock)
++{
++	if ((devp->prop.color_format == TVIN_YUV444 ||
++	     devp->prop.color_format == TVIN_RGB444) &&
++	    vdin_is_convert_to_422(devp->format_convert) &&
++	    (vp_chroma_even & (devp->afbce_valid ? 4 : 2)))
++		return 0;
++	return stock;
++}
++
+ /* set write ctrl regs:
+  * VDIN_WR_H_START_END
+  * VDIN_WR_V_START_END
+@@ -2390,6 +2407,7 @@
+ 	/* win_ve */
+ 	wr_bits(offset, VDIN_WR_V_START_END, (v - 1), WR_VEND_BIT, WR_VEND_WID);
+ 	/* hconv_mode */
++	hconv_mode = vp_hconv_mode(devp, hconv_mode);
+ 	wr_bits(offset, VDIN_WR_CTRL, hconv_mode, HCONV_MODE_BIT, HCONV_MODE_WID);
+ 	/* vconv_mode */
+ 	wr_bits(offset, VDIN_WR_CTRL, 0, VCONV_MODE_BIT, VCONV_MODE_WID);
+diff -ru a/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c b/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c
+--- a/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c	2026-12-22 16:45:33
++++ b/common_drivers/drivers/media/vout/hdmitx21/hw/hdmi_tx_hw.c	2026-12-22 16:45:33
+@@ -80,6 +80,8 @@
+ 
+ #define EDID_RAM_ADDR_SIZE	 (8)
+ 
++extern uint vp_chroma_even;	/* SymphonyVP: video_hw.c */
++
+ /* HSYNC polarity: active high */
+ #define HSYNC_POLARITY	 1
+ /* VSYNC polarity: active high */
+@@ -4594,6 +4596,15 @@
+ 	return pos;
+ }
+ 
++/* SymphonyVP: which chroma a 4:2:2 or 4:2:0 output is given of each pixel
++ * pair: 0 the even pixel's, where HDMI sites it (CTA-861), 2 the pair's
++ * average (stock: half a pixel to the right, and softer).
++ */
++static u32 vp_chroma_dnsmp(void)
++{
++	return (vp_chroma_even & 1) ? 0 : 2;
++}
++
+ static void vpu_hdmi_fmt_config(struct hdmitx_dev *hdev)
+ {
+ 	u32 data32;
+@@ -4663,7 +4674,7 @@
+ 	default:
+ 		data32 = (((para->cs == HDMI_COLORSPACE_YUV420) ? 2 :
+ 			  (para->cs == HDMI_COLORSPACE_YUV422) ? 1 : 0) << 0) |
+-			  (2 << 2) |
++			  (vp_chroma_dnsmp() << 2) |
+ 			  (0 << 4) |
+ 			  (0 << 5) |
+ 			  (0 << 6) |
+@@ -4902,7 +4913,7 @@
+ 		/* 1.VPU_HDMI_FMT*/
+ 		data32 = 0;
+ 		data32 = (1 << 0) |
+-			(2 << 2) |
++			(vp_chroma_dnsmp() << 2) |
+ 			(0 << 10) |
+ 			(2 << 22);
+ 		hd21_write_reg(VPU_HDMI_FMT_CTRL, data32);

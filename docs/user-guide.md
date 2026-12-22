@@ -218,8 +218,8 @@ choice changes what the input presents, the source briefly loses the picture whi
 
 ## Look-ahead
 
-**Setup > Processing > Look-ahead**, set in **Time** (Off, 50, 100 or 150
-ms; 150 ms by default) or in **Frames** (Off, 2 to 24), as **Look-ahead In**
+**Setup > Processing > Look-ahead**, set in **Time** (Off, or 50 to 300
+ms in steps of 50; 150 ms by default) or in **Frames** (Off, 2 to 24), as **Look-ahead In**
 chooses. The box holds
 each frame back that long and measures it the moment it arrives, so the
 curve for each frame is made knowing what comes next: the picture makes room
@@ -241,7 +241,9 @@ box's own 3 to 4 frames) about 310 ms at 24 fps and 210 ms at 60 fps. When the
 sound goes through the box (Audio on, the default) it is delayed to match and
 nothing else needs setting. When it does not, the AVR's lip sync must reach
 that far: for one that stops at 250 ms choose 50 ms, which keeps the whole
-delay at about 210 ms or less at every frame rate. The box measures the delay
+delay at about 210 ms or less at every frame rate. For one that reaches
+further there are 200, 250 and 300 ms: 300 ms makes the whole delay about
+435 ms at 24 fps and 360 ms at 60 fps. The box measures the delay
 of what it is playing and the Dashboard shows it.
 
 In Time, the picture is delayed by about that time at every frame rate (the

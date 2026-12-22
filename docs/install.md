@@ -129,7 +129,7 @@ Work through these once, in this order.
    Bluetooth (next section).
 4. **Look-ahead** (Setup > Processing). 150 ms by default. The box
    sees scene changes before it shows them, which keeps bright scenes from
-   pumping, but it delays the picture. Set in Time (50 to 150 ms), the delay
+   pumping, but it delays the picture. Set in Time (50 to 300 ms), the delay
    is about the same at every frame rate; set in Frames (up to 24), it looks
    further ahead (24 frames is 1 s at 24 fps) and the delay depends on the
    frame rate. The Dashboard shows the picture's whole delay as the box

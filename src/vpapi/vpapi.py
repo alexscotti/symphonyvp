@@ -54,7 +54,9 @@ LOOKAHEAD_MAX_FRAMES = 24
 # pixel, 2.5 otherwise, out of the same pool. vpin reports the count at each
 # capture start (run_dir/vdin_buffers) and no more frames are held than fit.
 LOOKAHEAD_SPARE_BUFFERS = 5
-LOOKAHEAD_MS = (0, 50, 100, 150)
+# At most what fits at every rate: 300 ms is 18 frames at 60 Hz, and a 2160p
+# input through the 12-bit tunnel leaves room for 21 (26 buffers).
+LOOKAHEAD_MS = (0, 50, 100, 150, 200, 250, 300)
 # The picture leaves the box its look-ahead plus this many output frames after
 # it starts arriving (capture and display), for a rate not being played. The
 # delay of the input playing is measured, not worked out: tonemap.ko's
@@ -294,7 +296,7 @@ PROCESSOR_SCHEMA = [
     {'key': 'lookahead_unit', 'group': 'PROCESSING', 'label': 'Look-ahead In', 'type': 'choice',
      'choices': [['time', 'Time'], ['frames', 'Frames']], 'default': 'time',
      'help': 'Time: the same delay at every frame rate, so one lip sync setting on the AVR fits '
-             'every film (at most 150 ms). Frames: up to 24 frames at every rate, so the delay '
+             'every film (at most 300 ms). Frames: up to 24 frames at every rate, so the delay '
              'depends on the frame rate (24 frames: 1 s at 24 fps, 400 ms at 60 fps): fixed '
              'for films that are all 24 fps, or for a controller that sets the AVR for each film.'},
     {'key': 'lookahead_ms', 'group': 'PROCESSING', 'label': 'Look-ahead', 'type': 'choice',

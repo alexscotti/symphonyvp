@@ -465,6 +465,10 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(vpapi.lookahead_frames_of(p, 60, 12), 7)
         self.assertEqual(vpapi.lookahead_frames_of(p, 24, 12), 4, 'a time that fits is kept')
         self.assertEqual(vpapi.lookahead_frames_of(dict(p, lookahead_ms=0), 60, 12), 0)
+        longest = dict(p, lookahead_ms=max(vpapi.LOOKAHEAD_MS))
+        self.assertEqual(vpapi.lookahead_frames_of(longest, 60, 26), 18, 'the longest time fits a 2160p '
+                         '12-bit input at 60 Hz: the same delay at every rate')
+        self.assertEqual(vpapi.lookahead_frames_of(longest, 24, 26), 7)
 
     def test_lookahead_in_frames(self):
         p = {'lookahead_unit': 'frames', 'lookahead': 10, 'lookahead_ms': 50}

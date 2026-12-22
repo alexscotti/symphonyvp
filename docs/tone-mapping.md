@@ -178,12 +178,12 @@ Look-ahead holds each frame back before showing it, so the curve for each frame 
 
 **Recommendation: use the deepest Look-ahead your installation allows.** More frames ahead always give the algorithm more to work with: highlights are prepared for over more frames, cuts land exactly, and HDR10+ figures can be put back on their own frames. The limits are the box's memory for the incoming picture (the Dashboard shows the delay actually in use) and lip sync: the sound must be delayed to match, by the box or the AVR. Keep it Off only where delay matters, such as games.
 
-With the box's own 3 to 4 frames, the 150 ms default makes the picture's whole delay about 310 ms at 24 fps and 210 ms at 60 fps. With **Audio** on (the default) the box delays the sound to match. If the sound does not go through the box and the AVR's lip sync stops at 250 ms, choose 50 ms: the whole delay is then about 210 ms or less at every frame rate, but at 24 fps that is a single frame ahead, which prepares for very little.
+With the box's own 3 to 4 frames, the 150 ms default makes the picture's whole delay about 310 ms at 24 fps and 210 ms at 60 fps. With **Audio** on (the default) the box delays the sound to match. If the sound does not go through the box and the AVR's lip sync stops at 250 ms, choose 50 ms: the whole delay is then about 210 ms or less at every frame rate, but at 24 fps that is a single frame ahead, which prepares for very little. For one that reaches further, 300 ms makes the whole delay about 435 ms at 24 fps and 360 ms at 60 fps.
 
 | Setting | Choices (default) | Effect |
 |---|---|---|
 | Look-ahead In | **Time**, Frames | Time keeps one delay at every frame rate, so one lip-sync setting fits everything. Frames looks further ahead, but the delay depends on the frame rate. |
-| Look-ahead (Time) | Off, 50, 100, **150** ms | 150 ms is 4 frames at 24 fps, 9 at 60 fps. |
+| Look-ahead (Time) | Off, 50, 100, **150**, 200, 250, 300 ms | 150 ms is 4 frames at 24 fps, 9 at 60 fps; 300 ms is 7 and 18. |
 | Look-ahead (Frames) | **Off**, 2, 4, 6, 8, 10, 12, 16, 20, 24 | 24 frames is 1 s at 24 fps, 400 ms at 60 fps. |
 | Look-ahead Scene Break | 0.2 to **1.0** | Where look-ahead treats the picture as a new scene (below). |
 

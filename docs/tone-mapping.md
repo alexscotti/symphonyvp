@@ -71,7 +71,7 @@ The player sends the unmapped 12-bit master picture (I/P/T, packed in an 8-bit c
 
 ### Dolby's own curve
 
-The curve follows content mapping version 2.9, the version the box's trims follow.
+The curve is that of content mapping version 2.9; a film made with version 4.0 is mapped with the same curve and its own trims (Limits, below).
 
 The curve passes through three points, the shot's L1 min, average and max (in PQ), used as the film gives them, and is smooth between them:
 
@@ -92,7 +92,7 @@ Limits:
 
 - **Dim displays.** For a Display Peak below about 94 nits the curve is an extension of the brighter displays', down to about 25 nits, and a straight line on from there. It has no reference to be checked against.
 - **Display Black** above 0.1 nits is treated as 0.1 for the lift.
-- **Content mapping version 4.0.** A film made with it sends offsets to the shot's figures (L3) and its own trims (L8) beside the 2.9 ones. The box counts the offsets into the shot's min, average and max, without which such a film's average is often a placeholder and the picture far too dark. It applies neither set of trims to such a film: the 4.0 ones are not read yet, and the 2.9 ones are for 2.9 displays. The picture can so differ from a 4.0 display's by the colourist's trims.
+- **Content mapping version 4.0.** A film made with it sends offsets to the shot's figures (L3) and its own trims (L8) beside the 2.9 ones. The box counts the offsets into the shot's min, average and max, without which such a film's average is often a placeholder and the picture far too dark. With **Dolby Vision Trims** on it applies the 4.0 trims and leaves the 2.9 ones alone: slope, offset and power (within the display's own range), mid contrast (the curve's slope at the average), clip trim (moves the shot's max), saturation gain and chroma weight, mixed between the displays the film has trims for. Mid contrast and clip trim need Dolby Vision Curve on Dolby's Own. Trims for a display the box does not know by its number, and the hue and saturation adjustments some films carry for six colours, are not applied.
 
 Brightness and Dark Scene Boost scale the shot's figures as they scale the other curves' peak and average. Shadow Lift and the trims apply on top of it. Scene Adaptation, Contrast and the Curve Shape settings do nothing to it. The room the output keeps for a curve's lift toward black is this curve's own while it is in use, so Curve has no say in its shadows. Static mode uses Curve.
 

@@ -225,6 +225,36 @@ int main(void)
 				CHECK("dvm_cm40_fill", rec.dv_min == 0 && rec.dv_max == 4089 && rec.dv_avg == 738 && rec.dv_l3 == 1 &&
 				      rec.dv_flags == (VP_TM_DV_BARS | VP_TM_DV_CM40) && rec.dv_trims == 3 && rec.dv_trim[0][0] == 2081,
 				      "%u %u %u l3 %u", rec.dv_min, rec.dv_max, rec.dv_avg, rec.dv_l3);
+				CHECK("dvm_l8", d.l8s == 1 && rec.dv_l8[0][0] == 1 && rec.dv_l8[0][1] == 2048 && rec.dv_l8[0][5] == 2048 &&
+				      rec.dv_l8[0][6] == 2048 && rec.dv_l8[0][7] == 2048 && rec.dv_l8[1][0] == 0, "%u", d.l8s);
+				{	/* every length of the block (13, 15, 17, 23, 29 bytes), a short one,
+					 * and more blocks than there is room for */
+					static const u8 lens[8] = { 13, 15, 17, 23, 29, 12, 13, 13 };
+					static u8 q[512];
+					u32 o = 71, i, b;
+
+					memset(q, 0, sizeof(q));
+					q[70] = 8;
+					for (b = 0; b < 8; b++) {
+						q[o + 3] = lens[b];
+						q[o + 4] = 8;
+						q[o + 5] = (u8)(b + 1);
+						for (i = 1; i < lens[b]; i++)	/* the k-th number: b.k in hex */
+							q[o + 5 + i] = i & 1 ? (u8)(b + 1) : (u8)(i / 2);
+						o += 5 + lens[b];
+					}
+					dvm_info_of(q, o, &d);
+					dvm_fill(&rec, &d);
+					CHECK("dvm_l8_lengths", d.l8s == 4 && d.cm40 && rec.dv_l8[0][0] == 1 && rec.dv_l8[0][1] == 0x101 &&
+					      rec.dv_l8[0][5] == 0x105 && rec.dv_l8[0][6] == 2048 && rec.dv_l8[0][7] == 2048 &&
+					      rec.dv_l8[1][6] == 0x207 && rec.dv_l8[1][7] == 2048 &&
+					      rec.dv_l8[2][6] == 0x307 && rec.dv_l8[2][7] == 0x308 &&
+					      rec.dv_l8[3][3] == 0x403 && rec.dv_l8[3][7] == 0x408, "%u blocks", d.l8s);
+					q[70] = 1;			/* a block of 12 bytes: no trim, a 4.0 film all the same */
+					q[74] = 12;
+					dvm_info_of(q, 71 + 5 + 12, &d);
+					CHECK("dvm_l8_short", d.l8s == 0 && d.cm40, "%u", d.l8s);
+				}
 				/* a payload with no CRC of its own (vdin's reading) is whole when its
 				 * blocks end where it does: not cut short, not longer, not with a
 				 * packet's bytes missing from the middle (what follows moves up and
@@ -492,8 +522,8 @@ int main(void)
 	}
 	/* the record: no padding (what is copied to the reader is all fields), the
 	 * size vpd reads */
-	CHECK("record_layout", sizeof(struct vp_tm_frame) == 1480 &&
-	      offsetof(struct vp_tm_frame, area_new) + sizeof(u32) == sizeof(struct vp_tm_frame) &&
+	CHECK("record_layout", sizeof(struct vp_tm_frame) == 1544 &&
+	      offsetof(struct vp_tm_frame, dv_l8) == 1480 &&
 	      offsetof(struct vp_tm_frame, zones) == 1472 && offsetof(struct vp_tm_frame, zone) == 1184,
 	      "size %zu", sizeof(struct vp_tm_frame));
 	/* the output's frame period, for timing a 3D LUT write */

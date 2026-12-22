@@ -584,12 +584,35 @@ class LookaheadTest(unittest.TestCase):
             self.assertAlmostEqual(get(shot(2069, 1)), get(shot(2048, 0)), delta=1e-6)
             self.assertGreater(get(shot(2069, 0)), get(shot(2069, 1)) + 0.005)
             self.assertAlmostEqual(get(shot(1990, 1)), get(shot(1990, 0)), delta=1e-6)
-        # a film made with content mapping 4.0 (dvfl 2): these are not its trims
+        # a film made with content mapping 4.0 (dvfl 2) with none of its own: these are not its trims
         for la in (0, 6):
             cm40 = self.replay(la, [dict(x, dvfl=2) for x in frames], display_peak=100, dv_trim=1)[20]
             off = self.replay(la, frames, display_peak=100)[20]
             self.assertNotEqual(self.replay(la, frames, display_peak=100, dv_trim=1)[20]['omax'], off['omax'])
             self.assertEqual([cm40.get(k) for k in ('omax', 'sat', 'cw')], [off.get(k) for k in ('omax', 'sat', 'cw')])
+        # its own (level 8: index 1 is 100 nits), on the output's place in the display's range,
+        # twice level 2's scale; faded toward the source's peak for a brighter display
+        def cm40(la, peak, l8, fl=2, black=0.005, **kw):
+            fr = [dict(x, dvfl=fl, dvsm8=code(4000), dvl8=l8) for x in frames]
+            return self.replay(la, fr, display_peak=peak, display_black=black, dv_trim=1, **kw)[20]
+        one = lambda i=1, s=2048, o=2048, p=2048, cw=2048, sat=2048, mid=2048, clip=2048: [i, s, o, p, cw, sat, mid, clip]
+        def expect40(omax_off, peak, black, w, s, o, p):
+            lo, hi = pq(black), pq(peak)
+            x = (pq(omax_off * peak) - lo) / (hi - lo) * (1 + w * (s - 2048) / 2048) + w * (o - 2048) / 2048
+            return min(peak, max(black, nits(lo + (hi - lo) * min(1, max(0, x)) ** (1 + w * (p - 2048) / 2048)))) / peak
+        for la in (0, 6):
+            for peak, w in ((100, 1.0), (60, 1.0), (1000, (pq(4000) - pq(1000)) / (pq(4000) - pq(100)))):
+                off = self.replay(la, frames, display_peak=peak, display_black=0.005)[20]['omax']
+                self.assertAlmostEqual(cm40(la, peak, one(s=1800, o=2030, p=2200))['omax'],
+                                       expect40(off, peak, 0.005, w, 1800, 2030, 2200), delta=0.004, msg=f'{la} {peak}')
+            # bars: no offset above 0; an index not known: no trim
+            self.assertEqual(cm40(la, 100, one(s=1800, o=2100), 3)['omax'], cm40(la, 100, one(s=1800))['omax'])
+            self.assertEqual(cm40(la, 100, one(9, s=1800))['omax'], cm40(la, 100, one())['omax'])
+        # two targets, in either order: mixed by the display's place between them in PQ
+        off = self.replay(0, frames, display_peak=250, display_black=0.005)[20]['omax']
+        w = (pq(600) - pq(250)) / (pq(600) - pq(100))
+        for l8 in (one(s=1700) + one(27), one(27) + one(s=1700)):
+            self.assertAlmostEqual(cm40(0, 250, l8)['omax'], expect40(off, 250, 0.005, w, 1700, 2048, 2048), delta=0.004)
         # two trims: a display between their targets gets them mixed
         two = [dict(x, dvtr=trim + [code(600), 2048, 2048, 2048, 2048, 2048]) for x in frames]
         off = self.replay(0, two, display_peak=250, display_black=0.005)[20]['omax']
@@ -626,6 +649,19 @@ class LookaheadTest(unittest.TestCase):
         # raised as well as lowered, by the same amount
         up = sat(0, frames([2081, 2048, 2048, 2048, 2048, 2048 + 1000]), 2315, dv_trim=1)
         self.assertAlmostEqual(up, 1 + 1000 / 4096 * 0.374, delta=0.004)
+        # a 4.0 film's: mixed between its targets and toward the source's peak (its weights, measured)
+        def sat40(l8, display, src=3696):
+            fr = [{k: v for k, v in dict(x, dvfl=2, dvsm8=src, dvl8=l8).items() if k != 'dvtr'} for x in frames(one)]
+            return (sat(0, fr, display, dv_trim=1) - 1) * 4096 / 400
+        n8 = lambda i, s=2048: [i, 2048, 2048, 2048, 2048, s, 2048, 2048]
+        for l8, src, want in ((n8(1, 2448), 3696, {2055: .557, 2315: .372, 2575: .215, 3095: 0}),
+                              (n8(27, 2448), 3696, {2055: 1, 2445: 1, 2705: .634, 2965: .151}),
+                              (n8(1, 2448), 3079, {2055: .483, 2315: .264, 2705: .005}),
+                              (n8(1, 2448) + n8(48), 3696, {2055: .483, 2315: .264}),
+                              (n8(1) + n8(48, 2448), 3696, {2055: .517, 2315: .732, 2835: .614}),
+                              (n8(1) + n8(27, 2448) + n8(48), 3696, {2055: .579, 2575: .794, 2770: 0})):
+            for display, w in want.items():
+                self.assertAlmostEqual(sat40(l8, display, src), w, delta=0.025, msg=f'{l8} {src} {display}')
         # two trims: the one with the highest target alone, in either order
         for two in (one + [2851, 2048, 2048, 2048, 2048, 2048 + 400], [2851, 2048, 2048, 2048, 2048, 2048 + 400] + one):
             self.assertAlmostEqual(sat(0, frames(two), 2315, dv_trim=1), 1 + 400 / 4096 * 0.604, delta=0.004)

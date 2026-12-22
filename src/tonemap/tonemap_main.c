@@ -779,7 +779,7 @@ static ssize_t tm_read(struct file *file, char __user *buf, size_t len, loff_t *
 	ssize_t ret;
 
 	/* the record has no padding: every byte copied out is a field's */
-	BUILD_BUG_ON(sizeof(*f) != offsetofend(struct vp_tm_frame, area_new));
+	BUILD_BUG_ON(sizeof(*f) != offsetofend(struct vp_tm_frame, dv_l8));
 	if (len < sizeof(*f))
 		return -EINVAL;
 	if (!newer_frame(file)) {

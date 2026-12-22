@@ -377,6 +377,21 @@ class CurveTest(unittest.TestCase):
         _, dup = self.dump(60, 5, display_peak=60, display_black=0, shadow_lift=1)
         self.assertAlmostEqual(self.at(dup, 0.5) / self.at(dflat, 0.5), 2, delta=0.08)
 
+    def test_cm40_mid_contrast_and_clip(self):
+        # Dolby's own curve for a 4.0 shot: the slope at the middle anchor moves by trim_mid, the
+        # anchors stay; the clip trim moves the shot's max (dvc_max as the engine makes it)
+        base = dict(display_peak=94, display_black=0, dv_curve=1, dvc_min=6, dvc_max=3400, dvc_avg=1500)
+        pq = lambda n: ((3424 / 4096 + 2413 / 128 * (n / 1e4) ** (2610 / 16384)) / (1 + 2392 / 128 * (n / 1e4) ** (2610 / 16384))) ** (2523 / 32)
+        def slope(pts, code):
+            i = min(range(len(pts)), key=lambda k: abs(pq(pts[k]['x']) * 4096 - code))
+            a, b = pts[i - 1], pts[i + 1]
+            return (pq(b['want']) - pq(a['want'])) / (pq(b['x']) - pq(a['x']))
+        plain, low = self.dump(1000, 20, **base)[1], self.dump(1000, 20, **base, trim_mid=-0.365)[1]
+        self.assertAlmostEqual(slope(low, 1500) - slope(plain, 1500), -0.365, delta=0.05)
+        for code in (1500, 3400):
+            at = lambda pts: min(pts, key=lambda p: abs(pq(p['x']) * 4096 - code))['want']
+            self.assertAlmostEqual(pq(at(low)), pq(at(plain)), delta=0.004, msg=f'the anchor at {code}')
+
     def test_shadow_depth(self):
         for curve in ('bt2390', 'spline'):
             base = dict(display_peak=140, display_black=0.005, curve=curve)

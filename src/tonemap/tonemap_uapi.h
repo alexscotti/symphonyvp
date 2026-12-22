@@ -76,7 +76,7 @@
 #include <linux/types.h>
 
 #define VP_TM_DEVICE "/dev/symphonyvp_tm"
-#define VP_TM_VERSION 9
+#define VP_TM_VERSION 10
 #define VP_TM_QUEUE 128
 #define VP_TM_SHOWN 0
 #define VP_TM_CAPTURED 1
@@ -92,6 +92,7 @@
 #define VP_TM_GAIN_MAX 4095
 #define VP_TM_CLIENT_TIMEOUT_MS 2000
 #define VP_TM_TRIMS 3
+#define VP_TM_L8S 4
 #define VP_TM_DV_CM40 2         /* made with content mapping 4.0 (level 8 or 254): its trims are level 8's, not dv_trim */
 #define VP_TM_DV_BARS 1         /* the picture's metadata names bars (level 5, any side above 0) */
 #define VP_TM_SAT_ONE 4096
@@ -144,6 +145,11 @@ struct vp_tm_frame {
 	 * the picture's, and its zones, laid over another area, are not sent
 	 * (zones 0). Until version 9 these four bytes were padding. */
 	__u32 area_new;
+	/* A content mapping 4.0 film's trims (level 8), at most VP_TM_L8S: the
+	 * target display's index (0: none here), slope, offset, power, chroma
+	 * weight, saturation gain, mid contrast and clip trim, 2048 for none as
+	 * the picture carries them (also for those a shorter block leaves out). */
+	__u16 dv_l8[VP_TM_L8S][8];
 };
 
 #define VP_TM_LUT3D_SIDE 17

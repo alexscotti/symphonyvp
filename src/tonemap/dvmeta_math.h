@@ -227,7 +227,7 @@ static inline bool dvm_whole(const u8 *p, u32 size)
  * A film made with content mapping 4.0 also sends offsets to the shot's
  * figures (level 3: min, max, avg, 2048 for none; seen from an AM9 on
  * 2026-12-17, with levels 8, 9 and 254; 8 or 254 there is what tells such
- * a film, their contents are not used): its
+ * a film; level 8 is its trims, one block a target display): its
  * level 1 average is often a floor or a middle value (1229, 2048), and the
  * shot's own is that plus twice the offset's distance from 2048. */
 struct dvm_info {
@@ -237,6 +237,8 @@ struct dvm_info {
 	u32 bars[4];
 	bool has_bars;
 	bool cm40;
+	u32 l8s;
+	u16 l8[VP_TM_L8S][8];	/* as vp_tm_frame's dv_l8 */
 	u32 src_max;
 	u32 trims;
 	u16 trim[VP_TM_TRIMS][6];
@@ -272,6 +274,19 @@ static inline void dvm_info_of(const u8 *p, u32 size, struct dvm_info *d)
 			d->has_bars = true;
 		} else if (level == 8 || level == 254) {
 			d->cm40 = true;
+			/* level 8: a target's index in one byte, six numbers of two,
+			 * then (blocks of 15 bytes and of 17 up) mid contrast and
+			 * clip trim; the hue and saturation vectors after them are
+			 * not used */
+			if (level == 8 && len >= 13 && p[o + 5] && d->l8s < VP_TM_L8S) {
+				u16 *t = d->l8[d->l8s++];
+
+				t[0] = p[o + 5];
+				for (k = 0; k < 5; k++)
+					t[1 + k] = (u16)((p[o + 6 + 2 * k] << 8) | p[o + 7 + 2 * k]);
+				t[6] = len >= 15 ? (u16)((p[o + 18] << 8) | p[o + 19]) : 2048;
+				t[7] = len >= 17 ? (u16)((p[o + 20] << 8) | p[o + 21]) : 2048;
+			}
 		} else if (level == 2 && k >= 6 && d->trims < VP_TM_TRIMS) {
 			for (k = 0; k < 6; k++)
 				d->trim[d->trims][k] = (u16)v[k];
@@ -302,6 +317,7 @@ static inline void dvm_fill(struct vp_tm_frame *r, const struct dvm_info *d)
 	r->dv_trims = d->trims;
 	memcpy(r->dv_trim, d->trim, sizeof(r->dv_trim));
 	r->dv_l3 = l3;
+	memcpy(r->dv_l8, d->l8, sizeof(r->dv_l8));
 	r->dv_flags = d->has_bars && (d->bars[0] | d->bars[1] | d->bars[2] | d->bars[3]) ? VP_TM_DV_BARS : 0;
 	if (d->cm40)
 		r->dv_flags |= VP_TM_DV_CM40;

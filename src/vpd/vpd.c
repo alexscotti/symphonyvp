@@ -446,6 +446,8 @@ struct opts {
 				 * the display peak it is for (nits), knee x, knee y (0-1), the anchors (0-1) */
 	double trim_s, trim_o, trim_p;	/* the frame's trim, set per frame (not settings): slope, offset, power; 1 0 1: none */
 	double trim_sat;	/* ... and its saturation (1: none) */
+	double trim_mid;	/* a 4.0 film's mid contrast: added to the slope at the curve's middle anchor (0: none) */
+	double trim_own;	/* 1: slope, offset and power are for the display's own range (content mapping 4.0) */
 	double trim_cw;		/* a chroma weight by hand, for --dump-lut3d (a of lut3d_cw; 0: none) */
 	double index_luma;	/* 1: the gain is indexed by luminance (tonemap.ko index_mode 1), statistics from it */
 	double peak_mix;	/* with index_luma: the curve's peak, from the luminance peak (0) to max(R,G,B)'s (1) */
@@ -552,6 +554,8 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "trim_s", &o->trim_s, 0.25, 2 },	/* a trim by hand, for --dump-curve (the engine sets its own per frame) */
 		{ "trim_o", &o->trim_o, -0.5, 0.5 },
 		{ "trim_p", &o->trim_p, 0.25, 2 },
+		{ "trim_mid", &o->trim_mid, -0.5, 0.5 },
+		{ "trim_own", &o->trim_own, 0, 1 },
 		{ "index_luma", &o->index_luma, 0, 1 },
 		{ "peak_mix", &o->peak_mix, 0, 1 },
 		{ "light_min", &o->light_min, 0, 1 },
@@ -953,6 +957,7 @@ struct engine {
 	int defer;			/* the look-ahead decides picture cuts (la_decide), on frames with zones */
 };
 
+#define TRIM_N 8	/* a frame's trim (frame_trim40 says which) */
 struct step {
 	double peak_pq, avg_pq, active, src_peak;
 	double raw_peak_pq;	/* the frame's peak, not floored at PEAK_FLOOR_PQ */
@@ -962,7 +967,7 @@ struct step {
 	double omax;		/* the curve's output at the frame's peak, share of white */
 	double olev;		/* the same at light_percentile (-1: not asked) */
 	int cut;
-	double trim[5];		/* the frame's trim for this display: slope, offset, power, saturation, chroma weight (1 0 1 1 0: none) */
+	double trim[TRIM_N];	/* the frame's trim for this display (frame_trim) */
 	double hpc[HPC_N];	/* the frame's own curve (frame_hpc; all 0: none) */
 	int hp_plain;		/* an HDR10+ scene without one, mapped with a curve of that form (hp_curve 2) */
 	double dvc[3];		/* the shot's level 1 for Dolby's curve (frame_dvc; all 0: none) */
@@ -1064,22 +1069,160 @@ static double cw_per_chroma(double display_pq)
 	return sat_lerp(at, k, 3, d);
 }
 
-/* How many of a frame's trims count: none of a film made with content mapping
- * 4.0. Its level 2 trims are for a 2.9 display; its own are level 8, not read
- * yet, and no trim is nearer to them than level 2's. */
-static unsigned trims_of(const struct vp_tm_frame *f)
+/* A film made with content mapping 4.0: its trims are level 8's (dv_l8), one
+ * for each of up to four target displays, named by an index. The level 2 ones
+ * it carries beside them are for 2.9 displays and are not used.
+ *   slope, offset, power: 1, 0 and 1 plus (v - 2048) / 2048, on the output's
+ *   place in the display's own range in PQ, black to peak (trim_own);
+ *   mid contrast: (v - 2048) / 4096 more slope at the curve's middle anchor;
+ *   clip trim: v - 2048 codes on the shot's max before the curve is made;
+ *   all mixed between targets, faded and kept from lifting bars as level 2's.
+ * Mid contrast and clip trim are for Dolby's own curve (dv_curve) alone. */
+static double l8_target(unsigned index)		/* 12-bit PQ; 0: a display not known here */
 {
-	return f->dv_trims > VP_TM_TRIMS || (f->dv_flags & VP_TM_DV_CM40) ? 0 : f->dv_trims;
+	switch (index) {
+	case 1: return 2081;			/* 100 nits */
+	case 27: case 28: return 2851;		/* 600 */
+	case 48: case 49: return 3079;		/* 1000 */
+	case 37: case 38: return 3388;		/* 2000 */
+	}
+	return 0;
 }
 
-static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double t[5])
+/* The targets a 4.0 film's frame has trims for, dimmest first, one each. */
+static int l8_sorted(const struct vp_tm_frame *f, const __u16 *at[VP_TM_L8S], double tg[VP_TM_L8S])
+{
+	int n = 0;
+
+	for (int i = 0; i < VP_TM_L8S; i++) {
+		double g = l8_target(f->dv_l8[i][0]);
+		int k = n, same = 0;
+
+		for (int j = 0; j < n; j++)
+			same |= tg[j] == g;
+		if (g <= 0 || same)
+			continue;
+		for (; k > 0 && tg[k - 1] > g; k--) {
+			tg[k] = tg[k - 1];
+			at[k] = at[k - 1];
+		}
+		tg[k] = g;
+		at[k] = f->dv_l8[i];
+		n++;
+	}
+	return n;
+}
+
+/* Saturation gain and chroma weight under 4.0 are mixed between the targets,
+ * and toward none at the source's peak, by another measure than the display's
+ * PQ: the display counts as a brighter one (l8_sat_place: nits, for displays
+ * of 12-bit PQ 2055 up in steps of 65), and the mix is in nits to the power
+ * L8_SAT_P. The two together give the measured weights within 0.02. */
+#define L8_SAT_P -0.64
+static const double l8_sat_place[17] = { 221.8, 247.0, 280.3, 317.6, 363.0, 418.5, 486.9, 565.8, 657.0, 793.4,
+	967.1, 1190.0, 1478.2, 1891.2, 2467.8, 3350.6, 3993.8 };
+
+static void l8_sat_weights(const double *tg, int n, double display_pq, double src_max, double *w)
+{
+	double k = fmin((display_pq * 4095 - 2055) / 65, 16), at[VP_TM_L8S + 1];
+	int i = (int)fmin(fmax(floor(k), 0), 15), m = n;
+	double l0 = log(l8_sat_place[i]), l1 = log(l8_sat_place[i + 1]);
+	double g = exp((l0 + (l1 - l0) * (k - i)) * L8_SAT_P);
+
+	for (int j = 0; j < n; j++) {
+		at[j] = pow(pq_to_nits(tg[j] / 4095), L8_SAT_P);
+		w[j] = 0;
+	}
+	src_max = fmin(src_max, 3696);		/* a source above 4000 nits counts as 4000 (sat_weight) */
+	if (src_max > tg[n - 1])
+		at[m++] = pow(pq_to_nits(src_max / 4095), L8_SAT_P);
+	if (g >= at[0]) {
+		w[0] = 1;
+		return;
+	}
+	for (int j = 0; j + 1 < m; j++) {
+		if (g > at[j] || g < at[j + 1])
+			continue;
+		double x = (at[j] - g) / (at[j] - at[j + 1]);
+		w[j] = 1 - x;
+		if (j + 1 < n)
+			w[j + 1] = x;
+		return;
+	}
+	if (m == n)
+		w[n - 1] = 1;
+}
+
+/* A frame's trim for this display, TRIM_N numbers: slope, offset, power,
+ * saturation, chroma weight, the slope added at the middle anchor, whether
+ * the first three are for the display's own range, and the codes added to the
+ * shot's max. None: 1 0 1 1 0 0 0 0. */
+static void frame_trim40(const struct opts *o, const struct vp_tm_frame *f, double t[TRIM_N])
+{
+	const __u16 *at[VP_TM_L8S];
+	double tg[VP_TM_L8S], w[VP_TM_L8S], v[2][5] = { { 0 }, { 0 } };
+	double d = nits_to_pq(o->display_peak), dc = d * 4095, sat = 0, cw = 0;
+	double sm = f->dv_src_max <= 4095 ? f->dv_src_max : 0;
+	int n = l8_sorted(f, at, tg), lo = -1, hi = -1;
+	static const int from[5] = { 1, 2, 3, 6, 7 };	/* slope, offset, power, mid contrast, clip trim */
+
+	if (!n)
+		return;
+	for (int i = 0; i < n; i++) {
+		if (tg[i] <= dc)
+			lo = i;
+		if (tg[i] >= dc && hi < 0)
+			hi = i;
+	}
+	double pa = lo >= 0 ? tg[lo] : tg[hi], pb = hi >= 0 ? tg[hi] : fmax(sm, pa);
+	for (int k = 0; k < 5; k++) {
+		v[0][k] = at[lo >= 0 ? lo : hi][from[k]] - 2048.0;
+		v[1][k] = hi >= 0 ? at[hi][from[k]] - 2048.0 : 0;
+	}
+	double x = pb > pa ? fmin(1, fmax(0, (dc - pa) / (pb - pa))) : 0, m[5];
+	for (int k = 0; k < 5; k++)
+		m[k] = v[0][k] + x * (v[1][k] - v[0][k]);
+	t[0] = fmin(2, fmax(0.25, 1 + m[0] / 2048));
+	t[1] = fmin(0.5, fmax(-0.5, m[1] / 2048));
+	t[2] = fmin(2, fmax(0.25, 1 + m[2] / 2048));
+	if ((f->dv_flags & VP_TM_DV_BARS) && t[1] > 0)
+		t[1] = 0;
+	t[5] = m[3] / 4096;
+	t[6] = 1;
+	t[7] = m[4];
+	l8_sat_weights(tg, n, d, sm, w);
+	for (int i = 0; i < n; i++) {
+		cw += w[i] * (at[i][4] - 2048.0) / 4096;
+		sat += w[i] * (at[i][5] - 2048.0) / 4096;
+	}
+	t[3] = fmin(VP_TM_SAT_MAX, fmax(VP_TM_SAT_MIN, (1 + sat) * VP_TM_SAT_ONE)) / VP_TM_SAT_ONE;
+	t[4] = fmin(CW_MAX, fmax(-CW_MAX, round(cw_per_chroma(d) * cw * CW_STEP) / CW_STEP));
+}
+
+/* How many trims a frame has that can be used. */
+static unsigned trims_of(const struct vp_tm_frame *f)
+{
+	const __u16 *at[VP_TM_L8S];
+	double tg[VP_TM_L8S];
+
+	if (f->dv_flags & VP_TM_DV_CM40)
+		return (unsigned)l8_sorted(f, at, tg);
+	return f->dv_trims > VP_TM_TRIMS ? 0 : f->dv_trims;
+}
+
+static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double t[TRIM_N])
 {
 	double d = nits_to_pq(o->display_peak), best_lo = -1, best_hi = 2;
 	int lo = -1, hi = -1, top = -1;
 
 	t[0] = 1; t[1] = 0; t[2] = 1; t[3] = 1; t[4] = 0;
+	t[5] = t[6] = t[7] = 0;
 	if (o->dv_trim <= 0 || !trims_of(f))
 		return;
+	if (f->dv_flags & VP_TM_DV_CM40) {
+		frame_trim40(o, f, t);
+		return;
+	}
 	for (unsigned i = 0; i < f->dv_trims; i++) {
 		double tg = f->dv_trim[i][0] / 4095.0;
 		if (f->dv_trim[i][0] == 0 || f->dv_trim[i][0] > 4095)
@@ -1161,6 +1304,16 @@ static void frame_dvc(const struct opts *o, const struct vp_tm_frame *f, double 
 	c[0] = f->dv_min;
 	c[1] = f->dv_max;
 	c[2] = f->dv_avg;
+	if (f->dv_flags & VP_TM_DV_CM40) {
+		double t[TRIM_N];
+
+		/* the average inside the range first (its offsets can take it
+		 * out), then the clip trim */
+		c[0] = fmax(0, fmin(c[0], c[2] - 1));
+		c[1] = fmax(c[1], c[2] + 1);
+		frame_trim(o, f, t);
+		c[1] = fmin(4096, fmax(c[1] + t[7], c[2] + 1));
+	}
 }
 
 static void opts_trim(struct opts *ob, const struct step *st)
@@ -1172,6 +1325,8 @@ static void opts_trim(struct opts *ob, const struct step *st)
 	ob->trim_o = st->trim[1];
 	ob->trim_p = st->trim[2];
 	ob->trim_sat = st->trim[3];
+	ob->trim_mid = st->trim[5];
+	ob->trim_own = st->trim[6];
 }
 
 #define HP_SOFT 0x8000		/* vp_tm_hp.flags, set here only: these figures began inside a shot */
@@ -1411,7 +1566,6 @@ struct curve {
 	struct pl_tone_map_params p;
 	int dv;			/* 1: Dolby's curve (dv_curve) in place of p */
 	double x[3], y[3], s[3];	/* ... its anchors and slopes, PQ 0-1 */
-	double top;		/* ... and the display's peak, PQ */
 };
 
 /* Dolby's offset of the mid-tone anchor (dv_curve), 12-bit PQ codes: the
@@ -1468,7 +1622,8 @@ static double dv_lift(double a, double u, double c)
 	return fmin(fmax((v[0] + (v[1] - v[0]) * wc) / DVC_Q, 0), u);
 }
 
-/* Dolby's own curve for a standard Dolby Vision shot (CM v2.9). Three anchors in
+/* Dolby's own curve for a standard Dolby Vision shot (CM v2.9, and 4.0
+ * with its own trims). Three anchors in
  * PQ (a 12-bit code / 4096), joined by two Hermite segments, straight
  * beyond them:
  *   x1, x2, x3 = the shot's min, average and max (its level 1), as they are;
@@ -1478,6 +1633,7 @@ static double dv_lift(double a, double u, double c)
  *   y3 = y2 + (x3 - x2), at most the display's peak;
  *   y1 = y2 - (x2 - x1), at least the display's black;
  *   slopes ((y2 - y1) / (x2 - x1))^2, 1 - (x2 - y2), ((y3 - y2) / (x3 - x2))^2.
+ * A 4.0 film's mid contrast (trim_mid) is added to the middle slope.
  * So a shot inside the display's range is shown as it is. Brightness and Dark
  * Scene Boost scale the anchors as they scale libplacebo's peak and average:
  * kx for the min and average, kmax for the max. */
@@ -1493,18 +1649,19 @@ static void dv_curve(const struct opts *o, double kx, double kmax, struct curve 
 	x[2] = fmax(x[2], 3e-4);
 	x[1] = fmin(fmax(x[1], 2e-4), x[2] - 1e-4);
 	x[0] = fmin(fmax(x[0], 0), x[1] - 1e-4);
-	cv->top = top;
 	cv->dv = 1;
 	y[1] = x[1] - dv_mid_offset((x[1] - black) * 4096, (x[2] - top) * 4096, (top - black) * 4096) / 4096
 		    + dv_lift((x[1] - black) * 4096, (black - x[0]) * 4096, (top - black) * 4096) / 4096;
 	y[2] = fmin(y[1] + (x[2] - x[1]), top);
 	y[0] = fmax(y[1] - (x[1] - x[0]), black);
 	s[0] = pow((y[1] - y[0]) / (x[1] - x[0]), 2);
-	s[1] = 1 - (x[1] - y[1]);
+	s[1] = 1 - (x[1] - y[1]) + o->trim_mid;
 	s[2] = pow((y[2] - y[1]) / (x[2] - x[1]), 2);
 }
 
-/* Dolby's curve (dv_curve) at `x` (PQ), PQ out, within the display's range. */
+/* Dolby's curve (dv_curve) at `x` (PQ), PQ out. Above the shot's max (a clip
+ * trim can put that below the picture's) it goes on past the display's peak:
+ * a trim comes before the limit (curve_sample). */
 static double dv_sample(const struct curve *cv, double x)
 {
 	const double *X = cv->x, *Y = cv->y, *S = cv->s;
@@ -1522,7 +1679,7 @@ static double dv_sample(const struct curve *cv, double x)
 		y = ya * (2 * t3 - 3 * t2 + 1) + h * (t - 2 * t2 + t3) * ma +
 		    yb * (3 * t2 - 2 * t3) + h * (t3 - t2) * mb;
 	}
-	return fmin(fmax(y, 0), cv->top);
+	return fmin(fmax(y, 0), 1);
 }
 
 /* The curve for a source peak (nits) and average (PQ). Brightness is exposure
@@ -1616,7 +1773,7 @@ static void curve_room_set(const struct opts *o)
 	if (!fn || o->display_black <= 0)
 		return;
 	ob.brightness_ev = 0; ob.boost_ev = 0; ob.dark_boost = 0; ob.shadow_lift = 0;
-	ob.trim_s = 1; ob.trim_o = 0; ob.trim_p = 1;
+	ob.trim_s = 1; ob.trim_o = 0; ob.trim_p = 1; ob.trim_mid = 0;
 	memset(ob.hpc, 0, sizeof(ob.hpc));	/* a frame's own curve is not a setting */
 	ob.hp_plain = 0;
 	memset(ob.dvc, 0, sizeof(ob.dvc));
@@ -1706,11 +1863,16 @@ static int dv_room_frame(const struct opts *o, const struct vp_tm_frame *f)
 }
 
 /* The trim alone, on an output of `y` nits (curve_sample). */
-static double trimmed(const struct opts *o, const double t[4], double y)
+static double trimmed(const struct opts *o, const double t[TRIM_N], double y)
 {
-	double x = nits_to_pq(fmax(y, 0)) * t[0] + t[1];
+	double lo = 0, range = 1, x = nits_to_pq(fmax(y, 0));
 
-	x = x > 0 ? pow(fmin(x, 1), t[2]) : 0;
+	if (t[6] > 0) {			/* a 4.0 film's */
+		lo = nits_to_pq(fmax(o->display_black, 0));
+		range = nits_to_pq(o->display_peak) - lo;
+	}
+	x = (x - lo) / range * t[0] + t[1];
+	x = lo + range * (x > 0 ? pow(fmin(x, 1), t[2]) : 0);
 	return fmin(o->display_peak, fmax(fmax(o->display_black, 0), pq_to_nits(x)));
 }
 
@@ -1723,7 +1885,7 @@ static double trimmed(const struct opts *o, const double t[4], double y)
  * the room halves the precision of the gains at the top of the input range,
  * so it is kept only for the trim in hand. */
 #define TRIM_ROOM_MAX 4.0
-static double trim_need(const struct opts *o, const double t[4])
+static double trim_need(const struct opts *o, const double t[TRIM_N])
 {
 	double need = 1;
 
@@ -1742,7 +1904,7 @@ static double trim_need(const struct opts *o, const double t[4])
  * needed). 1: the room changed, the output curve and the gains are to be
  * made for the new scale. */
 #define TRIM_ROOM_HOLD 240
-static double trim_last[5] = { 1, 0, 1, 1, 0 };
+static double trim_last[TRIM_N] = { 1, 0, 1, 1 };
 static int trim_room_frame(const struct opts *o, const struct vp_tm_frame *f)
 {
 	static unsigned idle;
@@ -1788,13 +1950,14 @@ static double curve_sample(const struct opts *o, const struct curve *p, double n
 	if (o->trim_s != 1 || o->trim_o != 0 || o->trim_p != 1) {
 		/* The picture's trim (dv_trim): slope, offset and power on the
 		 * output's PQ value itself (0 to 1, as Dolby's own curve applies
-		 * them under CM v2.9): (x * slope + offset) ^ power, kept within the
-		 * display's range. */
-		double t[4] = { o->trim_s, o->trim_o, o->trim_p, 1 };
+		 * them under CM v2.9; a 4.0 film's: on its place in the display's
+		 * range): (x * slope + offset) ^ power, kept within the display's
+		 * range. */
+		double t[TRIM_N] = { o->trim_s, o->trim_o, o->trim_p, 1, 0, 0, o->trim_own };
 
 		y = trimmed(o, t, y);
 	}
-	return y;
+	return p->dv ? fmin(y, o->display_peak) : y;
 }
 
 /* The curve's output for `nits` of input (after Brightness), as a share of
@@ -1915,7 +2078,7 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
 			 * shadows (where the curve asks for more than the gains reach
 			 * on any display: bt2390 at 0.01 nits, 2.8 times its input). */
 			struct opts on = *o;
-			double t[4] = { o->trim_s, o->trim_o, o->trim_p, 1 };
+			double t[TRIM_N] = { o->trim_s, o->trim_o, o->trim_p, 1, 0, 0, o->trim_own };
 
 			on.trim_s = 1; on.trim_o = 0; on.trim_p = 1;
 			y = fmin(curve_sample(&on, &p, x_nits[i]),
@@ -2589,6 +2752,12 @@ static void frame_json_fields(FILE *j, uint32_t frame, double t, const struct st
 					f->dv_trim[i][2], f->dv_trim[i][3], f->dv_trim[i][4], f->dv_trim[i][5]);
 			fprintf(j, "]");
 		}
+		if (f->dv_l8[0][0]) {
+			fprintf(j, ",\"dvsm8\":%u,\"dvl8\":[", f->dv_src_max);
+			for (unsigned i = 0; i < VP_TM_L8S * 8 && f->dv_l8[i / 8][0]; i++)
+				fprintf(j, "%s%u", i ? "," : "", f->dv_l8[i / 8][i % 8]);
+			fprintf(j, "]");
+		}
 		if (f->hp.flags & VP_TM_HP_VALID) {	/* the struct's figures, in its order */
 			const uint16_t *v = &f->hp.flags;
 
@@ -2775,6 +2944,12 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 			printf(",\"sat\":%.4f", c.sat / (double)VP_TM_SAT_ONE);
 		if (x.st.trim[4] != 0)
 			printf(",\"cw\":%.4f", x.st.trim[4]);
+		if (getenv("VPD_REPLAY_CURVE")) {	/* the whole curve, share of white at each point's input */
+			printf(",\"curve\":[");
+			for (int i = 1; i < VP_TM_POINTS; i++)
+				printf("%s%.6f", i > 1 ? "," : "", curve_out(&ob, fn, pk, avg, x_nits[i]));
+			printf("]");
+		}
 		frame_bins(stdout, &ob, fn, pk, avg, &x.f);
 		printf("}\n");
 		(*frames)++;
@@ -2868,6 +3043,21 @@ static int replay(const char *path, const struct opts *o)
 				f.dv_trim[k / 6][k % 6] = (uint16_t)v;
 				if (k % 6 == 5)
 					f.dv_trims = k / 6 + 1;
+				q = end;
+				while (*q == ',' || *q == ' ')
+					q++;
+			}
+		}
+		if ((m = json_val(line, "dvsm8")))
+			f.dv_src_max = (uint32_t)strtoul(m, NULL, 10);
+		if ((m = json_val(line, "dvl8")) && *m == '[') {
+			char *end;
+			q = m + 1;
+			for (unsigned k = 0; k < VP_TM_L8S * 8; k++) {
+				unsigned long v = strtoul(q, &end, 10);
+				if (end == q)
+					break;
+				f.dv_l8[k / 8][k % 8] = (uint16_t)v;
 				q = end;
 				while (*q == ',' || *q == ' ')
 					q++;
@@ -3657,7 +3847,7 @@ static int dump_curve(const char *arg, const struct opts *o)
 	 * room another scene of the film left in force */
 	hp_room = fmax(o->hpc[0] >= 1 || o->hp_plain > 0 ? CURVE_ROOM_MAX : 0, o->hp_room_hand);
 	{
-		double t[4] = { o->trim_s, o->trim_o, o->trim_p, 1 };
+		double t[TRIM_N] = { o->trim_s, o->trim_o, o->trim_p, 1, 0, 0, o->trim_own };
 
 		trim_room = trim_need(o, t);	/* as the engine, for a trim given by hand */
 	}

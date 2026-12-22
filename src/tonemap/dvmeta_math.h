@@ -298,7 +298,7 @@ static inline void dvm_fill(struct vp_tm_frame *r, const struct dvm_info *d)
 	r->dv_trims = d->trims;
 	memcpy(r->dv_trim, d->trim, sizeof(r->dv_trim));
 	r->dv_l3 = l3;
-	r->dv_pad = 0;
+	r->dv_flags = d->has_bars && (d->bars[0] | d->bars[1] | d->bars[2] | d->bars[3]) ? VP_TM_DV_BARS : 0;
 }
 
 /* ---- the picture itself, measured (the look-ahead) ---------------------------

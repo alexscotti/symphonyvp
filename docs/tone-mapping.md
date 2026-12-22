@@ -67,7 +67,7 @@ The player sends the unmapped 12-bit master picture (I/P/T, packed in an 8-bit c
 - **Cuts:** a change of L1 max is a scene cut. These are the colourist's own shot boundaries.
 - **Bars:** L5 names them; they are left out of the measurement.
 - **Curve:** with **Dolby Vision Curve** on Dolby's Own (default, Dynamic mode), each shot is mapped with the curve Dolby's own mapping makes from its L1 figures for this display, instead of **Curve** (below).
-- **Trims:** with **Dolby Vision Trims** on (default), the colourist's slope, offset and power for a display of a given peak are applied to the curve's output, fully for a display at the trim's peak and less for a brighter one. Saturation gain and chroma weight are applied too. The trims are meant for Dolby's own mapping, which Dolby's Own follows; with Dolby Vision Curve on As Curve they land on a different curve: judge them by eye there.
+- **Trims:** with **Dolby Vision Trims** on (default), the colourist's slope, offset and power for a display of a given peak are applied to the curve's output, fully for a display at the trim's peak and less for a brighter one. In a film with black bars (L5) an offset that would raise black is not applied, as in Dolby's own mapping. Saturation gain and chroma weight are applied too. The trims are meant for Dolby's own mapping, which Dolby's Own follows; with Dolby Vision Curve on As Curve they land on a different curve: judge them by eye there.
 
 ### Dolby's own curve
 

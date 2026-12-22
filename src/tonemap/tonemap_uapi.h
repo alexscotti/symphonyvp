@@ -92,6 +92,7 @@
 #define VP_TM_GAIN_MAX 4095
 #define VP_TM_CLIENT_TIMEOUT_MS 2000
 #define VP_TM_TRIMS 3
+#define VP_TM_DV_BARS 1         /* the picture's metadata names bars (level 5, any side above 0) */
 #define VP_TM_SAT_ONE 4096
 #define VP_TM_SAT_MIN 2048
 #define VP_TM_SAT_MAX 6144
@@ -129,7 +130,7 @@ struct vp_tm_frame {
 	__u32 dv_trims;
 	__u16 dv_trim[VP_TM_TRIMS][6];
 	__u16 dv_l3;            /* 1: dv_min, dv_max and dv_avg include the picture's level 3 offsets */
-	__u16 dv_pad;
+	__u16 dv_flags;         /* VP_TM_DV_*; padding, always 0, before 2026-12-22 */
 	struct vp_tm_hp hp;
 	/* CAPTURED: the picture (inside the bars) in VP_TM_ZX x VP_TM_ZY zones, row by
 	 * row from the top left: each zone's mean max(R,G,B) bin times VP_TM_ZONE_ONE.

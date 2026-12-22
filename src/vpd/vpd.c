@@ -987,7 +987,8 @@ static double frame_level(const struct opts *o, const struct pl_tone_map_functio
  *   a display between two targets gets the two trims mixed by where its peak
  *   lies between them in PQ; one dimmer than every target the dimmest trim
  *   whole; one brighter than every target the brightest trim faded to none at
- *   the source's own peak (dv_src_max), where the picture needs no mapping.
+ *   the source's own peak (dv_src_max), where the picture needs no mapping;
+ *   an offset above 0, once mixed, counts as 0 in a picture that names bars.
  *   All of that is as Dolby's own mapping does (CM v2.9), as is what they
  *   are applied to: the output's PQ
  *   value itself (curve_sample). The curve they were made for is Dolby's, not
@@ -1100,6 +1101,8 @@ static void frame_trim(const struct opts *o, const struct vp_tm_frame *f, double
 	double w = pb > pa ? fmin(1, fmax(0, (d - pa) / (pb - pa))) : 0;
 	for (int k = 0; k < 3; k++)
 		t[k] = a[k] + w * (b[k] - a[k]);
+	if ((f->dv_flags & VP_TM_DV_BARS) && t[1] > 0)
+		t[1] = 0;		/* it would lift the bars off black */
 	t[0] = fmin(2, fmax(0.25, t[0]));
 	t[1] = fmin(0.5, fmax(-0.5, t[1]));
 	t[2] = fmin(2, fmax(0.25, t[2]));
@@ -2569,6 +2572,8 @@ static void frame_json_fields(FILE *j, uint32_t frame, double t, const struct st
 		if (f->dv_max)
 			fprintf(j, ",\"dvmin\":%u,\"dvmax\":%u,\"dvavg\":%u%s", f->dv_min, f->dv_max, f->dv_avg,
 				f->dv_l3 ? ",\"dvl3\":1" : "");
+		if (f->dv_flags)
+			fprintf(j, ",\"dvfl\":%u", f->dv_flags);
 		if (f->dv_trims && f->dv_trims <= VP_TM_TRIMS) {
 			fprintf(j, ",\"dvsm\":%u,\"dvtr\":[", f->dv_src_max);
 			for (unsigned i = 0; i < f->dv_trims; i++)
@@ -2843,6 +2848,8 @@ static int replay(const char *path, const struct opts *o)
 			f.dv_avg = (uint32_t)strtoul(m, NULL, 10);
 		if ((m = json_val(line, "dvsm")))
 			f.dv_src_max = (uint32_t)strtoul(m, NULL, 10);
+		if ((m = json_val(line, "dvfl")))
+			f.dv_flags = (uint16_t)strtoul(m, NULL, 10);
 		if ((m = json_val(line, "dvtr")) && *m == '[') {
 			char *end;
 			q = m + 1;

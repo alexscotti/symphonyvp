@@ -577,6 +577,13 @@ class LookaheadTest(unittest.TestCase):
             a_ = self.replay(0, fr, display_peak=100)[20]['omax']
             b_ = self.replay(0, fr, display_peak=100, dv_trim=1)[20]['omax']
             self.assertAlmostEqual(a_, b_, delta=1e-4)
+        # a picture that names bars (dvfl 1): an offset above 0 counts as none, one below stays
+        for la in (0, 6):
+            get = lambda fr: self.replay(la, fr, display_peak=100, display_black=0.005, dv_trim=1)[20]['omax']
+            shot = lambda offset, bars: [dict(x, dvtr=trim[:2] + [offset] + trim[3:], dvfl=bars) for x in frames]
+            self.assertAlmostEqual(get(shot(2069, 1)), get(shot(2048, 0)), delta=1e-6)
+            self.assertGreater(get(shot(2069, 0)), get(shot(2069, 1)) + 0.005)
+            self.assertAlmostEqual(get(shot(1990, 1)), get(shot(1990, 0)), delta=1e-6)
         # two trims: a display between their targets gets them mixed
         two = [dict(x, dvtr=trim + [code(600), 2048, 2048, 2048, 2048, 2048]) for x in frames]
         off = self.replay(0, two, display_peak=250, display_black=0.005)[20]['omax']

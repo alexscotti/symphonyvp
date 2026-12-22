@@ -197,7 +197,10 @@ int main(void)
 				      "l1 max %u, bars %d, src %u, trims %u: %u %u %u %u", d.l1[1], d.has_bars, d.src_max, d.trims,
 				      d.trim[0][0], d.trim[0][1], d.trim[0][2], d.trim[0][3]);
 				CHECK("dvm_fill", rec.dv_max == 3317 && rec.dv_src_max == 3696 && rec.dv_trims == 1 && rec.dv_trim[0][1] == 1382 &&
-				      rec.dv_trim[1][0] == 0 && rec.dv_l3 == 0 && rec.dv_pad == 0, "%u %u %u", rec.dv_max, rec.dv_src_max, rec.dv_trims);
+				      rec.dv_trim[1][0] == 0 && rec.dv_l3 == 0 && rec.dv_flags == VP_TM_DV_BARS, "%u %u %u", rec.dv_max, rec.dv_src_max, rec.dv_trims);
+				memset(d.bars, 0, sizeof(d.bars));	/* level 5 there, no bars in it */
+				dvm_fill(&rec, &d);
+				CHECK("dvm_fill_no_bars", rec.dv_flags == 0, "%u", rec.dv_flags);
 				dvm_info_of(want, 60, &d);
 				CHECK("dvm_info_short", d.trims == 0 && d.l1[1] == 0 && !d.has_bars && d.src_max == 0, "something read from 60 bytes");
 			}
@@ -220,7 +223,7 @@ int main(void)
 				      "%zu bytes: l1 %u %u %u, l3 %d %u %u %u, trims %u", n40, d.l1[0], d.l1[1], d.l1[2], d.has_l3,
 				      d.l3[0], d.l3[1], d.l3[2], d.trims);
 				CHECK("dvm_cm40_fill", rec.dv_min == 0 && rec.dv_max == 4089 && rec.dv_avg == 738 && rec.dv_l3 == 1 &&
-				      rec.dv_pad == 0 && rec.dv_trims == 3 && rec.dv_trim[0][0] == 2081,
+				      rec.dv_flags == (VP_TM_DV_BARS) && rec.dv_trims == 3 && rec.dv_trim[0][0] == 2081,
 				      "%u %u %u l3 %u", rec.dv_min, rec.dv_max, rec.dv_avg, rec.dv_l3);
 				/* a payload with no CRC of its own (vdin's reading) is whole when its
 				 * blocks end where it does: not cut short, not longer, not with a

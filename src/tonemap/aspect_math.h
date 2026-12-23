@@ -50,7 +50,8 @@ static const u32 asp_known[] = { 133, 137, 166, 178, 185, 190, 200, 220, 235, 23
 #define ASP_STICK	6	/* per mille */
 #define ASP_EVEN	100	/* top and bottom bars the same, or one none, within 1/100 of the height */
 #define ASP_SAME	270	/* a ratio being watched: its bars stay within 1/270 of the frame (4 rows at 1080) */
-#define ASP_JUMP	40	/* the bars moved by at least 1/40 of the frame: a cut */
+#define ASP_JUMP	40
+#define ASP_BACK	32	/* readings after a cut in which a new ratio may still start */	/* the bars moved by at least 1/40 of the frame: a cut */
 
 struct asp_reading {
 	bool known;		/* false: not read (changes nothing) */
@@ -67,6 +68,12 @@ struct asp_state {
 	u32 pt, pb, pl, pr;	/* the last reading's bars */
 	u32 cb[4], sb[4];	/* the bars the candidate and the slow one started on */
 	u32 ub[4];		/* the bars of the ratio taken */
+	bool cand_more;		/* the candidate has more bars than the ratio taken */
+	u32 cand_gap;		/* frames in a row that neither count for it nor end it */
+	/* the readings since the last jump (none of them the ratio taken), while
+	 * they are at most ASP_BACK: a new ratio may start on any of them */
+	u32 jn;			/* how many (ASP_BACK + 1: too long ago, or none) */
+	u32 jseq[ASP_BACK], jb[ASP_BACK][4];
 };
 
 /* Are a reading's bars the ones in `at` (top bottom left right), each within
@@ -90,6 +97,16 @@ static inline bool asp_deeper(const struct asp_reading *rd, const u32 *at)
 	u32 tv = rd->h / ASP_SAME > 2 ? rd->h / ASP_SAME : 2, th = rd->w / ASP_SAME > 2 ? rd->w / ASP_SAME : 2;
 
 	return rd->t > at[0] + tv || rd->b > at[1] + tv || rd->l > at[2] + th || rd->r > at[3] + th;
+}
+
+/* Is a reading no evidence against bars `at`: none of its bars shallower
+ * (beyond ASP_SAME)? A dark shot reads deeper bars than the film has; picture
+ * where a bar should be is evidence. */
+static inline bool asp_within(const u32 *bars, u32 w, u32 h, const u32 *at)
+{
+	u32 tv = h / ASP_SAME > 2 ? h / ASP_SAME : 2, th = w / ASP_SAME > 2 ? w / ASP_SAME : 2;
+
+	return bars[0] + tv >= at[0] && bars[1] + tv >= at[1] && bars[2] + th >= at[2] && bars[3] + th >= at[3];
 }
 
 static inline void asp_bars_of(const struct asp_reading *rd, u32 *at)
@@ -158,7 +175,7 @@ static inline u32 asp_absdiff(u32 a, u32 b)
 static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_reading *rd,
 			   u32 hold, u32 ahead, u32 slow, bool narrow, u32 *from)
 {
-	u32 r, r1000, need, move;
+	u32 r, r1000, need, move, now[4];
 	bool jump, more;
 
 	if (!hold || !rd->known || !rd->w || !rd->h)
@@ -173,6 +190,7 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 	s->have_prev = true;
 	s->prev_black = false;
 	s->pt = rd->t; s->pb = rd->b; s->pl = rd->l; s->pr = rd->r;
+	asp_bars_of(rd, now);
 
 	r1000 = asp_ratio1000(rd);
 	r = asp_snap(r1000, s->cur);
@@ -187,24 +205,68 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 	/* the frame filled, and a narrower picture: not taken (unless asked for) */
 	if (!narrow && r && r < s->cur && s->cur == asp_snap((u32)((u64)rd->w * 1000 / rd->h), 0))
 		r = 0;
+
+	/* The readings since the last cut. A new ratio's first shot may be dark
+	 * (deeper bars, uneven ones: no ratio), so the ratio may start on any of
+	 * the first ASP_BACK readings after the cut, not only on its frame
+	 * (Tron: Legacy 1:22: a scope scene from a cut into a dark shot, its
+	 * first clean frame 3 frames in and no cut after it, was taken 118
+	 * frames late). A reading of the ratio taken ends that. */
+	if (r && r == s->cur)
+		s->jn = ASP_BACK + 1;
+	else if (jump && s->jn > ASP_BACK)	/* a cut soon after one: the same run */
+		s->jn = 0;
+	if (s->jn < ASP_BACK) {
+		s->jseq[s->jn] = seq;
+		memcpy(s->jb[s->jn], now, sizeof(now));
+		s->jn++;
+	} else {
+		s->jn = ASP_BACK + 1;
+	}
+
+	/* The candidate. A film's bars stand still: the dark edges of a picture
+	 * that add up to a ratio move with it, a column or a row a frame (The
+	 * Fountain 4:02: left 79 78 77 75 74 73 72 71 over the 8 frames that
+	 * took 1.66). A reading that is not its bars but shows no picture where
+	 * they are (a darker frame: deeper bars) neither counts nor ends it, for
+	 * as many frames in a row as it needs; picture inside its bars, or the
+	 * ratio taken again, ends it. */
+	if (s->cand) {
+		need = s->cand_more ? 2 * hold : hold;
+		if (r == s->cand && asp_same(rd, s->cb)) {
+			s->cand_n++;
+			s->cand_gap = 0;
+		} else if (r != s->cur && asp_within(now, rd->w, rd->h, s->cb) && ++s->cand_gap <= need) {
+			;
+		} else {
+			s->cand = s->cand_n = 0;
+		}
+	}
 	if (!r || r == s->cur) {
-		s->cand = s->cand_n = 0;
+		if (r)
+			s->cand = s->cand_n = 0;
 		s->slow_r = s->slow_n = 0;
 		return 0;
 	}
-	/* a film's bars stand still: the dark edges of a picture that add up
-	 * to a ratio move with it, a column or a row a frame (The Fountain
-	 * 4:02: left 79 78 77 75 74 73 72 71 over the 8 frames that took 1.66) */
 	more = s->cur && asp_deeper(rd, s->ub);
-	if (s->cand == r && asp_same(rd, s->cb)) {
-		s->cand_n++;
-	} else if (jump || !more) {
+	/* a new one: after a cut; or with fewer bars than the ratio taken at
+	 * any time (picture where the bars were is no bars) */
+	if (!s->cand && (jump || s->jn <= ASP_BACK || !more)) {
 		s->cand = r;
 		s->cand_from = seq;
 		s->cand_n = 1;
-		asp_bars_of(rd, s->cb);
-	} else {
-		s->cand = s->cand_n = 0;
+		s->cand_gap = 0;
+		s->cand_more = more;
+		memcpy(s->cb, now, sizeof(now));
+		/* more bars: from the cut's first frame, if every reading since
+		 * then showed no picture in them */
+		if (more && s->jn <= ASP_BACK) {
+			u32 k = s->jn - 1;
+
+			while (k > 0 && asp_within(s->jb[k - 1], rd->w, rd->h, s->cb))
+				k--;
+			s->cand_from = s->jseq[k];
+		}
 	}
 	if (s->slow_r == r && asp_same(rd, s->sb)) {
 		s->slow_n++;
@@ -212,15 +274,15 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 		s->slow_r = r;
 		s->slow_from = seq;
 		s->slow_n = 1;
-		asp_bars_of(rd, s->sb);
+		memcpy(s->sb, now, sizeof(now));
 	}
-	need = more ? 2 * hold : hold;
+	need = s->cand && s->cand_more ? 2 * hold : hold;
 	/* never more than the look-ahead holds; but more bars never on one
 	 * frame alone (The Dark Knight 0:20-0:32: one frame took a dark shot
 	 * for 2.55, two did not) */
 	if (need > ahead)
-		need = max_t(u32, ahead, more ? 2 : 1);
-	if (s->cand && s->cand_n >= need) {
+		need = max_t(u32, ahead, s->cand && s->cand_more ? 2 : 1);
+	if (s->cand == r && s->cand_n >= need) {
 		*from = s->cand_from;
 		memcpy(s->ub, s->cb, sizeof(s->ub));
 	} else if (slow && s->slow_n >= slow) {
@@ -233,6 +295,7 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 	s->cur_from = *from;
 	s->cand = s->cand_n = 0;
 	s->slow_r = s->slow_n = 0;
+	s->jn = ASP_BACK + 1;
 	return r;
 }
 

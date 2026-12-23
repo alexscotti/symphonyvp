@@ -360,6 +360,35 @@ int main(void)
 				got |= asp_step(&s, seq++, &dark, 4, 24, 144, true, &f);
 			CHECK("asp_sides_in_scope_are_more_bars", !got && s.cur == 235, "got %u", got);
 		}
+		/* a scope scene from a cut into a dark shot (Tron: Legacy 1:22): deeper
+		 * and uneven bars first, clean frames with darker ones between, no
+		 * cut after the first; taken from the cut's frame, inside the look-ahead */
+		{
+			struct asp_reading sc = { true, false, 3840, 2160, 263, 263, 0, 0 };
+			struct asp_reading deep = { true, false, 3840, 2160, 350, 263, 0, 0 };
+			struct asp_reading f4k = { true, false, 3840, 2160, 0, 0, 0, 0 };
+			u32 when = 0, cut;
+
+			memset(&s, 0, sizeof(s));
+			seq = 0; got = 0;
+			for (i = 0; i < 30; i++)
+				asp_step(&s, seq++, &f4k, 4, 24, 144, false, &f);
+			cut = seq;
+			for (i = 0; i < 40 && !got; i++, seq++) {
+				got = asp_step(&s, seq, i < 3 || i == 9 ? &deep : &sc, 4, 24, 144, false, &f);
+				when = seq;
+			}
+			CHECK("asp_dark_first_shot", got == 235 && f == cut && when == cut + 11, "got %u from %u at %u (cut %u)",
+			      got, f, when, cut);
+			/* and the dark shot alone, for good: nothing */
+			memset(&s, 0, sizeof(s));
+			seq = 0; got = 0;
+			for (i = 0; i < 30; i++)
+				asp_step(&s, seq++, &f4k, 4, 24, 144, false, &f);
+			for (i = 0; i < 300; i++)
+				got |= asp_step(&s, seq++, &deep, 4, 24, 144, false, &f);
+			CHECK("asp_dark_shot_alone", !got, "got %u", got);
+		}
 		/* off */
 		memset(&s, 0, sizeof(s));
 		got = 0;

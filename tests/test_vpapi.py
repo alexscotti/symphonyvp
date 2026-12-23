@@ -320,6 +320,8 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(audio(), 139, 'a new start, a new phase')
         s.change(lambda d: d['processor'].update(audio_offset=-20))
         self.assertEqual(audio(), 119, 'the offset on top')
+        with open(os.path.join(self.run, 'audio.conf')) as f:
+            self.assertIn('offset_ms=-20\n', f.read(), "vpaudio is told the user's part")
         s.follow_picture(None)
         self.assertEqual(audio(), 126, 'no frames going through: worked out again')
 

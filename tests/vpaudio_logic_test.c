@@ -192,6 +192,15 @@ static void test_servo(void)
 	CHECK("servo_takes_up_an_offset", worst < 0.2 && peak <= VA_SERVO_MAX_PPM, "worst %.3f ms peak %.0f ppm", worst, peak);
 	worst = servo_run(60, 0, 9, 3600, 900, &peak);
 	CHECK("servo_coarse_clock", worst < 1.5, "worst %.3f ms", worst);
+	/* the picture's delay a frame longer or shorter at 24 Hz, mid-film */
+	worst = servo_run(7, 42, 0, 3600, 150, &peak);
+	CHECK("servo_takes_up_a_frame", worst < 10 && peak <= VA_SERVO_MAX_PPM, "worst %.3f ms peak %.0f ppm", worst, peak);
+	worst = servo_run(7, -42, 0, 3600, 0, &peak);
+	CHECK("servo_frame_never_resyncs", worst < VA_RESYNC_MS, "worst %.3f ms", worst);
+	CHECK("retarget_frame_playing", !va_retarget_restarts(42, 0, 2000) && !va_retarget_restarts(-42, 0, 30), "restarts");
+	CHECK("retarget_new_start", va_retarget_restarts(-50, 0, 2), "does not restart");
+	CHECK("retarget_offset", va_retarget_restarts(20, 1, 2000) && !va_retarget_restarts(5, 1, 2000), "offset");
+	CHECK("retarget_far", va_retarget_restarts(-1000, 0, 2000), "does not restart");
 	/* never past the limit, whatever the error */
 	{
 		struct va_servo s = { 0 };

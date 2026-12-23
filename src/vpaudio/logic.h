@@ -205,17 +205,35 @@ static inline void va_ring_drop(struct va_ring *r, size_t n)
  * reading that is off by a millisecond (the devices count in steps of 64
  * frames: measured on the box, the one second average moves by 1.4 ms with
  * no change of clock) moves the clock by 10 ppm only. Beyond VA_RESYNC_MS
- * the output starts again instead. */
+ * the output starts again instead.
+ *
+ * A wanted delay that moves is followed by the clock as well when it can be:
+ * starting again is a second and more of silence (the ring fills to the whole
+ * delay). The picture's delay moves by one frame in the middle of a film: the
+ * input and the output are not locked, so their phase drifts until a frame is
+ * shown twice or left out (seen 2026-12-22 at 23.976: 1084 -> 1126 ms after
+ * 34 minutes, each such move a dropout). One frame at 24 Hz is 42 ms, taken
+ * up in about two minutes, never further out of step than that. */
 #define VA_SERVO_KP 10.0	/* ppm per ms */
 #define VA_SERVO_KI 0.05	/* ppm per ms second */
 #define VA_SERVO_STEP_S 2.0	/* the delay is averaged this long for a step */
 #define VA_SERVO_MAX_PPM 500.0
-#define VA_RESYNC_MS 40.0
-#define VA_RETARGET_MS 10	/* a wanted delay that moves by less is followed without starting again */
+#define VA_RESYNC_MS 80.0	/* more than VA_SLEW_MS and the error there was before it */
+#define VA_RETARGET_MS 10	/* a wanted delay that moves by less never starts the output again */
+#define VA_SLEW_MS 60		/* nor does one that moves by less than this once the sound has settled */
+#define VA_SETTLE_S 10.0	/* playing this long: settled (a new start finds its phase before) */
 
 struct va_servo {
 	double integ;	/* ms seconds */
 };
+
+/* 1: a wanted delay that moved by diff_ms is worth starting the output again.
+ * by_user: the Audio Offset changed (heard at once, for setting it by ear);
+ * playing_s: since the output started. */
+static inline int va_retarget_restarts(long diff_ms, int by_user, double playing_s)
+{
+	return labs(diff_ms) >= (by_user || playing_s < VA_SETTLE_S ? VA_RETARGET_MS : VA_SLEW_MS);
+}
 
 static inline double va_servo_step(struct va_servo *s, double err_ms, double dt_s)
 {

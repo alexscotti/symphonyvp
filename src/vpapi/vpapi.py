@@ -927,7 +927,8 @@ class Store:
         """vpaudio's file: whether it carries the sound, and the delay it holds
         (it reads the file again when it changes)."""
         text = (f"enabled={1 if self.data['processor'].get('audio', 'on') == 'on' else 0}\n"
-                f"delay_ms={self.audio_delay_ms()}\n")
+                f"delay_ms={self.audio_delay_ms()}\n"
+                f"offset_ms={self.data['processor'].get('audio_offset', 0)}\n")
         os.makedirs(self.run_dir, exist_ok=True)
         path = os.path.join(self.run_dir, 'audio.conf')
         if read_text(path) != text:

@@ -11,6 +11,7 @@
  * The config (written by vpapi, read again when it changes):
  *   enabled=1        0: nothing is carried
  *   delay_ms=125     the delay to hold (VA_DELAY_MIN_MS at least)
+ *   offset_ms=0      the user's part of it (Audio Offset)
  *
  * How: the receiver's audio is read from an ALSA capture device (device tree
  * patch 0003): "EXTN" for two channels ("Audio In Source" = FRHDMIRX, the
@@ -29,9 +30,10 @@
  * playback). It is measured every pass and averaged over two seconds; the
  * output clock is trimmed to hold it ("SPDIF CLK Fine Setting" /
  * "TDM MCLK Fine Setting", in Hz of the device's master clock). When the
- * delay is off by more than VA_RESYNC_MS, the wanted delay or the kind of
- * audio changes, or a device over/underruns, the output starts again: the
- * ring is emptied and fills to the delay before the first sample plays.
+ * delay is off by more than VA_RESYNC_MS, the wanted delay moves too far for
+ * the clock to follow (va_retarget_restarts), the kind of audio changes, or a
+ * device over/underruns, the output starts again: the ring is emptied and
+ * fills to the delay before the first sample plays.
  */
 #define _GNU_SOURCE
 #include <alsa/asoundlib.h>
@@ -183,7 +185,7 @@ static int same_input(const struct input *a, const struct input *b)
 
 /* --- config and status --------------------------------------------------------- */
 struct conf {
-	int enabled, delay_ms;
+	int enabled, delay_ms, offset_ms;
 	time_t mtime;
 	long mtime_ns;
 };
@@ -213,9 +215,11 @@ static int read_conf(struct conf *c)
 		return 0;
 	c->enabled = 0;
 	c->delay_ms = 0;
+	c->offset_ms = 0;
 	while (fgets(line, sizeof(line), f)) {
 		sscanf(line, "enabled=%d", &c->enabled);
 		sscanf(line, "delay_ms=%d", &c->delay_ms);
+		sscanf(line, "offset_ms=%d", &c->offset_ms);
 	}
 	fclose(f);
 	c->mtime = st.st_mtim.tv_sec;
@@ -384,8 +388,9 @@ static void session(const struct input *in, struct conf *conf)
 	struct trim trim = { 0 };
 	struct status st = { .state = "starting", .in = *in };
 	struct input now;
-	double sum_frames = 0, t_servo = now_s();
+	double sum_frames = 0, t_servo = now_s(), t_started = 0;
 	long target = va_delay_frames(in->rate, conf->delay_ms), n_sum = 0;
+	int offset = conf->offset_ms;
 	int32_t *buf;
 
 	/* Two channels come as SPDIF into "EXTN"; more, and the high bit rate
@@ -448,7 +453,7 @@ static void session(const struct input *in, struct conf *conf)
 			servo.integ = 0;
 			sum_frames = 0;
 			n_sum = 0;
-			t_servo = now_s();
+			t_servo = t_started = now_s();
 			say("output: %s, %s, %d channels", rt.tdm ? "TDM" : "SPDIF", va_kind_name[kind], rt.channels);
 		}
 		if (started && !restart) {
@@ -488,13 +493,16 @@ static void session(const struct input *in, struct conf *conf)
 
 				if (!conf->enabled)
 					break;
-				/* a few ms (the picture's delay follows the frame rate as
-				 * read, which wavers: 292, 293 ms) is taken up by the clock */
-				if (labs(t - target) * 1000 / in->rate >= VA_RETARGET_MS) {
-					say("delay %d ms", conf->delay_ms);
-					restart = started;
+				long diff_ms = (t - target) * 1000 / in->rate;
+
+				/* small moves, and a frame's while playing, are taken up by the clock */
+				if (labs(diff_ms) >= VA_RETARGET_MS) {
+					if (started && va_retarget_restarts(diff_ms, conf->offset_ms != offset, now_s() - t_started))
+						restart = 1;	/* (it may be set already) */
+					say("delay %d ms%s", conf->delay_ms, started && !restart ? ", followed by the clock" : "");
 				}
 				target = t;
+				offset = conf->offset_ms;
 			}
 		}
 		/* every VA_SERVO_STEP_S: hold the delay */

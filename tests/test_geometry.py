@@ -782,6 +782,11 @@ class AspectTest(unittest.TestCase):
             st = self.inp(t, '140 49 0 0' if t % 3 else '140 140 0 0')
         self.assertEqual(st['ratio'], 2.4)
 
+    def test_subtitles_that_read_as_a_ratio(self):
+        self.run_inp(100, 6, '140 140 0 0')
+        st = self.run_inp(106, 30, '140 67 0 0')                # the two bars add up to 2.20
+        self.assertEqual((st['ratio'], st['measured']), (2.4, None))
+
     def test_a_dark_edge_on_one_side_is_no_bar(self):
         st = self.run_inp(100, 5, '0 13 0 0')                   # 1.80: a 16:9 picture dark at its foot
         self.assertEqual(st['ratio'], 1.78)

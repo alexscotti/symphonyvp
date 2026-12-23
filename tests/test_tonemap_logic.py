@@ -66,7 +66,7 @@ class TonemapLogicTest(unittest.TestCase):
                   'tdk_open_hold1', 'tdk_open_hold2', 'tdk_open_hold4', 'tdk_open_hold8',
                   'tdk_close_hold1', 'tdk_close_hold2', 'tdk_close_hold4', 'tdk_close_hold8',
                   'tdk_dark_hold1', 'tdk_dark_hold2', 'tdk_dark_hold4', 'tdk_dark_hold8',
-                  'asp_subtitle_in_bar', 'asp_black_not_counted', 'asp_black_inside_candidate', 'asp_candidate_stick',
+                  'asp_subtitle_in_bar', 'asp_subtitle_reads_220', 'asp_uneven_bars_no_ratio', 'asp_black_not_counted', 'asp_black_inside_candidate', 'asp_candidate_stick',
                   'asp_slow_without_jump', 'asp_off'):
             with self.subTest(n):
                 self.check(n)

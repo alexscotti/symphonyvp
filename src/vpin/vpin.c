@@ -1181,11 +1181,11 @@ static void apply_placements(int force)
 	if (out_3d != 1 && read_file(PLACEMENTS, in, sizeof(in)) == 0) {
 		for (line = strtok_r(in, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
 			struct placement q;
-			int r, stretch, pt, pl, pb, pr, n = 0;
+			int r, stretch, pt, pl, pb, pr, skip = 0;
 			long a[4];
 			char axis[64];
 
-			if (sscanf(line, "%d %n", &r, &n) != 1 || r <= 0 || !parse_placement(line + n, &q))
+			if (sscanf(line, "%d %n", &r, &skip) != 1 || r <= 0 || !parse_placement(line + skip, &q))
 				continue;
 			stretch = q.stretch;
 			if (!place_px(q.ct, q.cl, q.cb, q.cr, q.x, q.y, q.w, q.h, q.stretch, q.panel, &pt, &pl, &pb, &pr,
@@ -1203,9 +1203,12 @@ static void apply_placements(int force)
 				a[2] = w - 1;
 				a[3] = h - 1;
 			}
-			used += snprintf(out + used, sizeof(out) - used, "%s%d %d %d %d %d %ld %ld %ld %ld %d",
-					 n ? ";" : "", r, pt, pl, pb, pr, a[0], a[1], a[2] - a[0] + 1, a[3] - a[1] + 1,
-					 stretch);
+			{
+				int crop[4] = { pt, pl, pb, pr };
+
+				used = placements_add(out, sizeof(out), used, n, r, crop, a[0], a[1], a[2] - a[0] + 1,
+						      a[3] - a[1] + 1, stretch);
+			}
 			n++;
 			if (used >= sizeof(out) - 64)
 				break;

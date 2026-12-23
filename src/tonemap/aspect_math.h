@@ -4,9 +4,14 @@
  * real films (tests/data/tdk_bars_*.txt).
  *
  * Each captured frame's bars (fbars.h) are a reading: the picture is the
- * frame less the top and bottom bars, whatever their split, and less the left
- * and right ones when both are there (a pillarbox is centred; a dark edge on
- * one side is no bar). A reading within ASP_SNAP of a standard film ratio is
+ * frame less the top and bottom bars, and less the left and right ones when
+ * both are there (a pillarbox is centred; a dark edge on one side is no bar).
+ * The top and bottom bars are a film's when they are the same (within
+ * 1/ASP_EVEN of the height), or all on one side (a source that moves the
+ * picture for an image shift sends all the black above or below it). Bars
+ * split any other way are no ratio: a subtitle in the bottom bar of a 2.40
+ * film, ending 57 to 78 rows above the foot of a 1080 frame, read 2.20
+ * with the two added. A reading within ASP_SNAP of a standard film ratio is
  * that ratio, and within ASP_STICK of the ratio now it is the ratio now (2.39
  * and 2.40 are a row apart at 1080). Anything else (a subtitle in a bar, a
  * dark scene reaching into one) is no ratio: it changes nothing and ends a
@@ -33,6 +38,7 @@ static const u32 asp_known[] = { 133, 137, 166, 178, 185, 190, 200, 220, 235, 23
 #define ASP_N_KNOWN	(sizeof(asp_known) / sizeof(asp_known[0]))
 #define ASP_SNAP	12	/* per mille */
 #define ASP_STICK	6	/* per mille */
+#define ASP_EVEN	100	/* top and bottom bars the same, or one none, within 1/100 of the height */
 #define ASP_JUMP	40	/* the bars moved by at least 1/40 of the frame: a cut */
 
 struct asp_reading {
@@ -60,9 +66,13 @@ static inline u32 asp_off(u32 a, u32 b)
 static inline u32 asp_ratio1000(const struct asp_reading *rd)
 {
 	u32 side = rd->l && rd->r ? rd->l + rd->r : 0;
+	u32 even = rd->h / ASP_EVEN > 2 ? rd->h / ASP_EVEN : 2;
+	u32 lo = rd->t < rd->b ? rd->t : rd->b, hi = rd->t < rd->b ? rd->b : rd->t;
 	u32 pw, ph;
 
 	if (rd->t + rd->b >= rd->h || side >= rd->w)
+		return 0;
+	if (hi - lo > even && lo > even)	/* neither centred nor moved to an edge */
 		return 0;
 	pw = rd->w - side;
 	ph = rd->h - rd->t - rd->b;

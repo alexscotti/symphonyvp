@@ -2900,10 +2900,12 @@ class Aspect:
       unavailable  no bars are being found (no input)
 
     The input's bars (one reading a second): the picture is the frame less
-    the bars found at the top and bottom, whatever their split (a source that
-    moves the picture down for an image shift sends all the black on top), and
-    less the left and right bars when both are there (a pillarbox is centred;
-    a dark edge on one side is no bar). Each reading's ratio within SNAP of a
+    the bars found at the top and bottom, when they are the same or all on
+    one side (within EVEN of the height; a source that moves the picture down
+    for an image shift sends all the black on top; split any other way, a
+    subtitle in a bar, they are no reading), and less the left and right bars
+    when both are there (a pillarbox is centred; a dark edge on one side is
+    no bar). Each reading's ratio within SNAP of a
     standard one is a vote; the ratio is the one with at least VOTE_SHARE of
     the votes of the last HISTORY_S, and at least MIN_VOTES; a reading within
     STICK of the ratio taken votes for it (standard ratios a row apart, 2.39
@@ -2928,6 +2930,7 @@ class Aspect:
     STICK = 0.006
     MIN_VOTES = 5
     EDGE = 0.005            # a bar within this share of the frame of the crop reaches it
+    EVEN = 0.01             # top and bottom bars the same, or one none, within this share of the height
 
     def __init__(self, tonemap_params=TONEMAP_PARAMS, clock=time.monotonic):
         self.params, self.clock = tonemap_params, clock
@@ -3049,6 +3052,9 @@ class Aspect:
         t, b, l, r = v
         side = l + r if min(l, r) else 0
         if w - side <= 0 or h - t - b <= 0:
+            return self._view(held, now, bars=v)
+        even = max(2, h * self.EVEN)
+        if abs(t - b) > even and min(t, b) > even:      # neither centred nor moved to an edge
             return self._view(held, now, bars=v)
         raw = (w - side) / (h - t - b)
         if ahead is not None:                   # reported; the ratio is tonemap.ko's

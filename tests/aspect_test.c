@@ -207,6 +207,28 @@ int main(void)
 		for (i = 0; i < 400; i++)
 			got |= asp_step(&s, seq++, &sub, 8, 24, 144, &f);
 		CHECK("asp_subtitle_in_bar", s.cur == 240 && !got, "cur %u got %u", s.cur, got);
+		/* a subtitle in the bottom bar that ends where the two bars add up
+		 * to 2.20 (57 to 78 rows above the foot at 1080): bars that are
+		 * neither the same nor all on one side are no ratio */
+		{
+			struct asp_reading sub220 = { true, false, 1920, 1080, 140, 67, 0, 0 };
+			struct asp_reading down = { true, false, 1920, 1080, 280, 0, 0, 0 };	/* moved down by its source */
+			u32 b;
+
+			got = 0;
+			for (b = 57; b <= 78; b++) {
+				sub220.b = b;
+				memset(&s, 0, sizeof(s));
+				seq = 0;
+				for (i = 0; i < 20; i++)
+					asp_step(&s, seq++, &scope, 4, 24, 144, &f);
+				for (i = 0; i < 400; i++)
+					got |= asp_step(&s, seq++, &sub220, 4, 24, 144, &f);
+			}
+			CHECK("asp_subtitle_reads_220", !got, "got %u", got);
+			CHECK("asp_uneven_bars_no_ratio", asp_ratio1000(&sub220) == 0 && asp_snap(asp_ratio1000(&down), 0) == 240 &&
+			      asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 136, 144, 0, 0 }), 0) == 240, "");
+		}
 		/* black frames and frames not read inside a candidate: counted neither way */
 		memset(&s, 0, sizeof(s));
 		seq = 0;

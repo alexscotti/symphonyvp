@@ -537,4 +537,18 @@ static inline unsigned int dv_crc_mask(unsigned int mask, int started, int tvled
 {
 	return started && tvled ? mask | DV_CRC_FORCE_TRUE : mask & ~DV_CRC_FORCE_TRUE;
 }
+/* One placement of aspect ratio switching added to tonemap.ko's aspect_place
+ * line (after vpin's count and ";"): "<r> <crop t l b r> <window x y w h>
+ * <mode>", a ";" between entries and none before the first (the module
+ * refuses the whole line otherwise: 2026-12-21 to 23 every entry had one, the
+ * count of entries read for the %n offset, and no placement was ever set).
+ * `n`: the entries already in `out`. Returns the length used. */
+static inline size_t placements_add(char *out, size_t len, size_t used, int n, int r, const int *crop,
+				    long x, long y, long w, long h, int mode)
+{
+	if (used >= len)
+		return used;
+	return used + snprintf(out + used, len - used, "%s%d %d %d %d %d %ld %ld %ld %ld %d", n ? ";" : "",
+			       r, crop[0], crop[1], crop[2], crop[3], x, y, w, h, mode);
+}
 #endif

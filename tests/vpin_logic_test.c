@@ -371,5 +371,30 @@ int main(void)
 		panel_to_output(0, 3840, 2160, &x, &w);			/* no panel: the output's own */
 		CHECK("panel_none", x == 0.2 && w == 0.5, "%f %f", x, w);
 	}
+	{
+		/* the placements line, read back the way tonemap.ko's aspect_place_set does */
+		char out[256], msg[300];
+		const char *s;
+		int crop[4] = { 280, 0, 280, 0 }, none[4] = { 0, 0, 0, 0 }, used = 0, got = 0;
+		unsigned int gen, r;
+		int c[4], w[4], mode;
+		size_t u = 0;
+
+		u = placements_add(out, sizeof(out), u, 0, 178, none, 448, 0, 3200, 2160, 1);
+		u = placements_add(out, sizeof(out), u, 1, 240, crop, 0, 226, 4096, 1707, 1);
+		snprintf(msg, sizeof(msg), "%u;%s", 7u, out);
+		s = msg;
+		if (sscanf(s, "%u;%n", &gen, &used) == 1)
+			s += used;
+		while (*s && sscanf(s, "%u %d %d %d %d %d %d %d %d %d%n", &r, &c[0], &c[1], &c[2], &c[3], &w[0], &w[1],
+				    &w[2], &w[3], &mode, &used) == 10) {
+			s += used;
+			if (*s == ';')
+				s++;
+			got++;
+		}
+		CHECK("placements_line_parses", got == 2 && !*s && r == 240 && c[0] == 280 && w[3] == 1707, "'%s': %d read, left '%s'",
+		      msg, got, s);
+	}
 	return fails != 0;
 }

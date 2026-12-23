@@ -81,6 +81,10 @@ class VpinLogicTest(unittest.TestCase):
     def test_menu_cleared_inside_the_buffer(self):
         self.check('osd_clear_clipped')
 
+    def test_placements_line(self):
+        self.check('placements_line_parses')
+
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)

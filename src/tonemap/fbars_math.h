@@ -66,10 +66,15 @@ static inline void fb_edges(fb_luma_fn luma, void *ctx, u32 w, u32 h, u32 xstep,
 {
 	u32 t = bars[0], b = bars[1], l = bars[2], r = bars[3];
 
+	u32 k;
+
 	edge[0] = t < h ? fb_row_lit(luma, ctx, w, t, xstep, black) : 0;
 	edge[1] = b < h ? fb_row_lit(luma, ctx, w, h - 1 - b, xstep, black) : 0;
 	edge[2] = l < w ? fb_col_lit(luma, ctx, l, t, h - b, ystep, black) : 0;
 	edge[3] = r < w ? fb_col_lit(luma, ctx, w - 1 - r, t, h - b, ystep, black) : 0;
+	for (k = 0; k < 4; k++)		/* 0 is "not measured" to aspect_math.h */
+		if (!edge[k])
+			edge[k] = 1;
 }
 
 /* bars[4]: top bottom left right (pixels of this frame); false: all black. */

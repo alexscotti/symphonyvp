@@ -50,6 +50,7 @@ static const u32 asp_known[] = { 133, 137, 166, 178, 185, 190, 200, 220, 235, 23
 #define ASP_STICK	6	/* per mille */
 #define ASP_EVEN	100	/* top and bottom bars the same, or one none, within 1/100 of the height */
 #define ASP_SAME	270	/* a ratio being watched: its bars stay within 1/270 of the frame (4 rows at 1080) */
+#define ASP_EDGE	51	/* a bar's picture edge is lit along at least 1/5 of it (of 255) */
 #define ASP_JUMP	40
 #define ASP_BACK	32	/* readings after a cut in which a new ratio may still start */	/* the bars moved by at least 1/40 of the frame: a cut */
 
@@ -58,7 +59,8 @@ struct asp_reading {
 	bool black;		/* the whole frame black */
 	u32 w, h;		/* the frame */
 	u32 t, b, l, r;		/* its bars */
-	u8 edge[4];		/* how much of the picture's edge beside each is lit, 0-255 (fbars_math.h) */
+	u8 edge[4];		/* how much of the picture's edge beside each is lit, 1-255
+				 * (fbars_math.h); 0: not measured */
 };
 
 struct asp_state {
@@ -108,6 +110,25 @@ static inline bool asp_within(const u32 *bars, u32 w, u32 h, const u32 *at)
 	u32 tv = h / ASP_SAME > 2 ? h / ASP_SAME : 2, th = w / ASP_SAME > 2 ? w / ASP_SAME : 2;
 
 	return bars[0] + tv >= at[0] && bars[1] + tv >= at[1] && bars[2] + th >= at[2] && bars[3] + th >= at[3];
+}
+
+/* Is a bar that is new against `at` (deeper, beyond ASP_SAME) beside an edge
+ * lit along too little of it? A film's picture is lit along most of its edge
+ * in most frames. Text or a logo on black, and the dark side of a shot, are
+ * lit along little: the titles Stop Making Sense opens with read bars 73 and
+ * 76 at the sides, their edges lit along 4 to 9 % (9 to 24 of 255), and were
+ * taken for 1.66 as the picture's first ratio. An edge not measured (0)
+ * passes. */
+static inline bool asp_weak(const struct asp_reading *rd, const u32 *at)
+{
+	u32 tv = rd->h / ASP_SAME > 2 ? rd->h / ASP_SAME : 2, th = rd->w / ASP_SAME > 2 ? rd->w / ASP_SAME : 2;
+	u32 bar[4] = { rd->t, rd->b, rd->l, rd->r }, tol[4] = { tv, tv, th, th };
+	unsigned int k;
+
+	for (k = 0; k < 4; k++)
+		if (bar[k] > at[k] + tol[k] && rd->edge[k] && rd->edge[k] < ASP_EDGE)
+			return true;
+	return false;
 }
 
 static inline void asp_bars_of(const struct asp_reading *rd, u32 *at)
@@ -206,6 +227,15 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 	/* the frame filled, and a narrower picture: not taken (unless asked for) */
 	if (!narrow && r && r < s->cur && s->cur == asp_snap((u32)((u64)rd->w * 1000 / rd->h), 0))
 		r = 0;
+
+	/* bars beside an edge hardly lit are no reading of a ratio (a candidate
+	 * they fit is kept, as by any darker frame) */
+	if (r && r != s->cur) {
+		static const u32 none[4];
+
+		if (asp_weak(rd, s->cur ? s->ub : none))
+			r = 0;
+	}
 
 	/* The readings since the last cut. A new ratio's first shot may be dark
 	 * (deeper bars, uneven ones: no ratio), so the ratio may start on any of

@@ -389,6 +389,22 @@ int main(void)
 				got |= asp_step(&s, seq++, &deep, 4, 24, 144, false, &f);
 			CHECK("asp_dark_shot_alone", !got, "got %u", got);
 		}
+		/* titles on black as a picture's first frames (Stop Making Sense): bars
+		 * at the sides beside edges hardly lit are no ratio; the same bars
+		 * beside a lit edge are (a pillarboxed film) */
+		{
+			struct asp_reading titles = { true, false, 1920, 1080, 0, 0, 73, 76, { 149, 149, 11, 17 } };
+			struct asp_reading pillar = { true, false, 1920, 1080, 0, 0, 240, 240, { 250, 240, 200, 180 } };
+
+			memset(&s, 0, sizeof(s));
+			seq = 0; got = 0;
+			for (i = 0; i < 400; i++)
+				got |= asp_step(&s, seq++, &titles, 4, 24, 144, false, &f);
+			CHECK("asp_titles_on_black_first", !got && !s.cur, "got %u", got);
+			for (i = 0; i < 8 && !got; i++)
+				got = asp_step(&s, seq++, &pillar, 4, 24, 144, false, &f);
+			CHECK("asp_lit_edges_are_bars", got == 133, "got %u", got);
+		}
 		/* off */
 		memset(&s, 0, sizeof(s));
 		got = 0;

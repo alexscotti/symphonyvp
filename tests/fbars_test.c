@@ -40,6 +40,20 @@ int main(void)
 	sub_on = 0;
 	px0 = 240; px1 = 1680; py0 = 0; py1 = 1080;
 	CHECK("fb_pillarbox", bars_are(0, 0, 240, 240), "");
+	{
+		/* the picture's edges: a film's lit along all of them; text on black along little */
+		u32 v[4], e[4];
+
+		px0 = 240; px1 = 1680; py0 = 0; py1 = 1080;
+		fb_bars(luma, NULL, W, H, 4, 8, 28, v);
+		fb_edges(luma, NULL, W, H, 4, 8, 28, v, e);
+		CHECK("fb_edges_film", e[2] > 240 && e[3] > 240, "%u %u", e[2], e[3]);
+		dark = 1; sub_on = 1; sub[0] = 700; sub[1] = 1200; sub[2] = 300; sub[3] = 700;	/* a block of text */
+		fb_bars(luma, NULL, W, H, 4, 8, 28, v);
+		fb_edges(luma, NULL, W, H, 4, 8, 28, v, e);
+		CHECK("fb_edges_text", v[0] == 300 && e[0] > 0 && e[0] < 80, "top %u edge %u", v[0], e[0]);
+		dark = 0; sub_on = 0;
+	}
 	dark = 1;
 	{
 		u32 v[4];

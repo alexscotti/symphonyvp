@@ -67,7 +67,7 @@ class TonemapLogicTest(unittest.TestCase):
                   'tdk_close_hold1', 'tdk_close_hold2', 'tdk_close_hold4', 'tdk_close_hold8',
                   'tdk_dark_hold1', 'tdk_dark_hold2', 'tdk_dark_hold4', 'tdk_dark_hold8',
                   'asp_subtitle_in_bar', 'asp_subtitle_reads_220', 'asp_no_narrower_from_full', 'asp_narrower_when_asked', 'asp_first_ratio_may_be_narrow',
-                  'asp_wider_from_narrow', 'asp_moving_edges_no_bars', 'asp_uneven_sides_no_ratio', 'asp_dark_first_shot', 'asp_dark_shot_alone', 'asp_sides_in_scope_are_more_bars', 'asp_uneven_bars_no_ratio', 'asp_black_not_counted', 'asp_black_inside_candidate', 'asp_candidate_stick',
+                  'asp_wider_from_narrow', 'asp_moving_edges_no_bars', 'asp_uneven_sides_no_ratio', 'asp_dark_first_shot', 'asp_titles_on_black_first', 'asp_lit_edges_are_bars', 'asp_dark_shot_alone', 'asp_sides_in_scope_are_more_bars', 'asp_uneven_bars_no_ratio', 'asp_black_not_counted', 'asp_black_inside_candidate', 'asp_candidate_stick',
                   'asp_slow_without_jump', 'asp_opens_without_jump', 'asp_off'):
             with self.subTest(n):
                 self.check(n)
@@ -138,7 +138,8 @@ class TonemapLogicTest(unittest.TestCase):
                 self.check(n)
 
     def test_tunnel_frame_bars(self):
-        for n in ('fb_letterbox', 'fb_shifted', 'fb_subtitle_in_bar', 'fb_pillarbox', 'fb_all_black'):
+        for n in ('fb_letterbox', 'fb_shifted', 'fb_subtitle_in_bar', 'fb_pillarbox', 'fb_all_black',
+                  'fb_edges_film', 'fb_edges_text'):
             with self.subTest(n):
                 self.check(n)
 

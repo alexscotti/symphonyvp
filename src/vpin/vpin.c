@@ -147,13 +147,25 @@ static int file_changed(const char *path, struct fstamp *last)
 }
 
 /* The vfm route capture -> video layer: through tonemap.ko's look-ahead hold
- * ("vptm") when it is loaded, else straight. Set before capture starts. */
+ * ("vptm") when it is loaded, else straight. Set before capture starts.
+ *
+ * The video layer is told its frames are the HDMI input's (hdmi_in_onvideo,
+ * the kernel's own switch for it): it then shows the next frame at every
+ * refresh. Without it the layer holds each frame's time stamp against its
+ * own clock, which counts 0.1 % faster than vdin stamps frames; every 3000 s
+ * the two are 3 s apart (tsync's av_threshold_min), the layer takes it for a
+ * break in the stream, shows a frame twice and 31 s later leaves one out:
+ * the picture a frame late for those 31 s, and two moves of the sound's
+ * delay (seen 2026-12-22/23 in every film, 50 minutes apart; brought about
+ * at will by lowering the threshold, and not with the switch on). */
+#define HDMI_IN_ONVIDEO "/sys/module/aml_media/parameters/hdmi_in_onvideo"
 static void route_to_video(void)
 {
 	static char map[8192];
 	int hold = access("/sys/module/tonemap/parameters/lookahead", F_OK) == 0;
 	const char *want = hold ? "add tvpath vdin0 vptm amvideo" : "add tvpath vdin0 amvideo";
 
+	write_file(HDMI_IN_ONVIDEO, "1");
 	if (read_file("/sys/class/vfm/map", map, sizeof(map)) == 0) {
 		char *p = strstr(map, "tvpath {");
 		if (p) {

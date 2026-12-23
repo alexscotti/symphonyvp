@@ -37,6 +37,41 @@ static inline bool fb_col_black(fb_luma_fn luma, void *ctx, u32 x, u32 y0, u32 y
 	return true;
 }
 
+/* How much of a row (a column) is lit, 0-255: the samples at or above `black`. */
+static inline u32 fb_row_lit(fb_luma_fn luma, void *ctx, u32 w, u32 y, u32 xstep, u32 black)
+{
+	u32 x, lit = 0, n = 0;
+
+	for (x = xstep / 2; x < w; x += xstep, n++)
+		lit += luma(ctx, x, y) >= black;
+	return n ? lit * 255 / n : 0;
+}
+
+static inline u32 fb_col_lit(fb_luma_fn luma, void *ctx, u32 x, u32 y0, u32 y1, u32 ystep, u32 black)
+{
+	u32 y, lit = 0, n = 0;
+
+	for (y = y0 + ystep / 2; y < y1; y += ystep, n++)
+		lit += luma(ctx, x, y) >= black;
+	return n ? lit * 255 / n : 0;
+}
+
+/* The picture's edges: how much of its first row inside the top bar, its
+ * last above the bottom one and its first and last columns is lit (0-255
+ * each: edge[4], top bottom left right). A film's picture is lit along most
+ * of an edge in most frames; text or a logo on black, and a dark shot's
+ * edge, along little of it. `bars` as fb_bars gave them. */
+static inline void fb_edges(fb_luma_fn luma, void *ctx, u32 w, u32 h, u32 xstep, u32 ystep,
+			    u32 black, const u32 *bars, u32 *edge)
+{
+	u32 t = bars[0], b = bars[1], l = bars[2], r = bars[3];
+
+	edge[0] = t < h ? fb_row_lit(luma, ctx, w, t, xstep, black) : 0;
+	edge[1] = b < h ? fb_row_lit(luma, ctx, w, h - 1 - b, xstep, black) : 0;
+	edge[2] = l < w ? fb_col_lit(luma, ctx, l, t, h - b, ystep, black) : 0;
+	edge[3] = r < w ? fb_col_lit(luma, ctx, w - 1 - r, t, h - b, ystep, black) : 0;
+}
+
 /* bars[4]: top bottom left right (pixels of this frame); false: all black. */
 static inline bool fb_bars(fb_luma_fn luma, void *ctx, u32 w, u32 h, u32 xstep, u32 ystep,
 			   u32 black, u32 *bars)

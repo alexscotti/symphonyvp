@@ -37,7 +37,9 @@
  *                 frames from now (a masking controller starts early on it)
  *   aspect_stats  counts: frames read, switches, frames placed, unplaced
  *   aspect_reads  the last ASP_READS readings, oldest first: "<seq> <t> <b>
- *                 <l> <r>" a line, "<seq> black" for a black frame
+ *                 <l> <r> <et> <eb> <el> <er>" a line (the bars, and how
+ *                 much of the picture's edge beside each is lit, 0-255),
+ *                 "<seq> black" for a black frame
  *
  * A frame of a ratio with no placement, or with switching off, is shown with
  * the video layer's own placement (vpin's). */
@@ -65,7 +67,7 @@ static struct { u32 from, ratio; } asp_sw[ASP_RING];
 static unsigned int asp_sw_n;		/* switches kept (newest at asp_sw_n - 1, mod ASP_RING) */
 static unsigned long asp_reads, asp_switches, asp_placed, asp_unplaced;
 #define ASP_READS 128
-static struct { u32 seq; u16 t, b, l, r; bool black; } asp_rd[ASP_READS];
+static struct { u32 seq; u16 t, b, l, r; u8 edge[4]; bool black; } asp_rd[ASP_READS];
 
 /* the placements: ratio -> tag (0: none) and its crop, for the measuring window */
 #define ASP_PLACES 16
@@ -111,6 +113,7 @@ static void asp_feed(u32 seq, const struct asp_reading *rd)
 		asp_rd[k].b = rd->b;
 		asp_rd[k].l = rd->l;
 		asp_rd[k].r = rd->r;
+		memcpy(asp_rd[k].edge, rd->edge, sizeof(asp_rd[k].edge));
 	}
 	asp_reads++;
 	r = asp_step(&asp, seq, rd, READ_ONCE(aspect_hold), hold_ahead(), READ_ONCE(aspect_slow),
@@ -283,8 +286,9 @@ static int aspect_reads_get(char *buf, const struct kernel_param *kp)
 		if (asp_rd[k].black)
 			len += scnprintf(buf + len, PAGE_SIZE - len, "%u black\n", asp_rd[k].seq);
 		else
-			len += scnprintf(buf + len, PAGE_SIZE - len, "%u %u %u %u %u\n", asp_rd[k].seq,
-					 asp_rd[k].t, asp_rd[k].b, asp_rd[k].l, asp_rd[k].r);
+			len += scnprintf(buf + len, PAGE_SIZE - len, "%u %u %u %u %u %u %u %u %u\n", asp_rd[k].seq,
+					 asp_rd[k].t, asp_rd[k].b, asp_rd[k].l, asp_rd[k].r, asp_rd[k].edge[0],
+					 asp_rd[k].edge[1], asp_rd[k].edge[2], asp_rd[k].edge[3]);
 	}
 	spin_unlock_irqrestore(&asp_lock, flags);
 	return len;

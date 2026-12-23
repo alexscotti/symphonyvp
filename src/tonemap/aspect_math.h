@@ -58,6 +58,7 @@ struct asp_reading {
 	bool black;		/* the whole frame black */
 	u32 w, h;		/* the frame */
 	u32 t, b, l, r;		/* its bars */
+	u8 edge[4];		/* how much of the picture's edge beside each is lit, 0-255 (fbars_math.h) */
 };
 
 struct asp_state {

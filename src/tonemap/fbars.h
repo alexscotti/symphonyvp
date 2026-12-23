@@ -192,6 +192,14 @@ static void fb_measure(const struct fb_job *j)
 		asp_feed(j->seq, &rd);
 		return;
 	}
+	{
+		u32 edge[4], k;
+
+		fb_edges(j->kind == FB_DW ? fb_luma_dw : j->kind == FB_P10 ? fb_luma_p10 : fb_luma, &f, j->w, j->h,
+			 max_t(u32, 2, j->w / 480), ys, READ_ONCE(in_black_code), bars, edge);
+		for (k = 0; k < 4; k++)
+			rd.edge[k] = edge[k];
+	}
 	if (j->fw != j->w || j->fh != j->h) {		/* the copy: back to the frame */
 		bars[0] = bars[0] * j->fh / j->h;
 		bars[1] = bars[1] * j->fh / j->h;

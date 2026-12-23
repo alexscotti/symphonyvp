@@ -29,7 +29,13 @@
  * candidate's FIRST frame: inside the look-ahead that frame has not been shown
  * yet. A ratio that comes on without a jump is taken after `slow` frames in a
  * row, from the first of them. The first ratio of a picture is taken after
- * `hold` frames, from its first frame. */
+ * `hold` frames, from its first frame.
+ *
+ * From a picture that fills the frame (16:9) to a narrower one (a pillarbox:
+ * 1.66, 1.37, 1.33) no ratio is taken unless `narrow` says so: the dark sides
+ * of a 16:9 picture read as one far more often than a film turns narrower
+ * (The Fountain: 9 times in its first 5 minutes). The first ratio of a
+ * picture is taken whatever it is. */
 #ifndef VP_ASPECT_MATH_H
 #define VP_ASPECT_MATH_H
 
@@ -39,6 +45,7 @@ static const u32 asp_known[] = { 133, 137, 166, 178, 185, 190, 200, 220, 235, 23
 #define ASP_SNAP	12	/* per mille */
 #define ASP_STICK	6	/* per mille */
 #define ASP_EVEN	100	/* top and bottom bars the same, or one none, within 1/100 of the height */
+#define ASP_SAME	270	/* a ratio being watched: its bars stay within 1/270 of the frame (4 rows at 1080) */
 #define ASP_JUMP	40	/* the bars moved by at least 1/40 of the frame: a cut */
 
 struct asp_reading {
@@ -54,7 +61,24 @@ struct asp_state {
 	u32 slow_r, slow_from, slow_n;
 	bool have_prev, prev_black;
 	u32 pt, pb, pl, pr;	/* the last reading's bars */
+	u32 cb[4], sb[4];	/* the bars the candidate and the slow one started on */
 };
+
+/* Are a reading's bars the ones in `at` (top bottom left right), each within
+ * ASP_SAME of the frame? */
+static inline bool asp_same(const struct asp_reading *rd, const u32 *at)
+{
+	u32 tv = rd->h / ASP_SAME > 2 ? rd->h / ASP_SAME : 2, th = rd->w / ASP_SAME > 2 ? rd->w / ASP_SAME : 2;
+	u32 dt = rd->t > at[0] ? rd->t - at[0] : at[0] - rd->t, db = rd->b > at[1] ? rd->b - at[1] : at[1] - rd->b;
+	u32 dl = rd->l > at[2] ? rd->l - at[2] : at[2] - rd->l, dr = rd->r > at[3] ? rd->r - at[3] : at[3] - rd->r;
+
+	return dt <= tv && db <= tv && dl <= th && dr <= th;
+}
+
+static inline void asp_bars_of(const struct asp_reading *rd, u32 *at)
+{
+	at[0] = rd->t; at[1] = rd->b; at[2] = rd->l; at[3] = rd->r;
+}
 
 /* |a / b - 1| in per mille */
 static inline u32 asp_off(u32 a, u32 b)
@@ -65,7 +89,11 @@ static inline u32 asp_off(u32 a, u32 b)
 /* The reading's ratio x1000; 0: no picture. */
 static inline u32 asp_ratio1000(const struct asp_reading *rd)
 {
-	u32 side = rd->l && rd->r ? rd->l + rd->r : 0;
+	u32 near = rd->l < rd->r ? rd->l : rd->r, far = rd->l < rd->r ? rd->r : rd->l;
+	u32 wide = rd->w / ASP_EVEN > 2 ? rd->w / ASP_EVEN : 2;
+	/* a pillarbox is centred: bars that differ are the smaller one twice
+	 * (the picture is dark at the other edge) */
+	u32 side = far - near <= wide ? near + far : 2 * near;
 	u32 even = rd->h / ASP_EVEN > 2 ? rd->h / ASP_EVEN : 2;
 	u32 lo = rd->t < rd->b ? rd->t : rd->b, hi = rd->t < rd->b ? rd->b : rd->t;
 	u32 pw, ph;
@@ -122,7 +150,7 @@ static inline u32 asp_absdiff(u32 a, u32 b)
  * still taken before its first frame is shown, on what the look-ahead has,
  * rather than after it. */
 static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_reading *rd,
-			   u32 hold, u32 ahead, u32 slow, u32 *from)
+			   u32 hold, u32 ahead, u32 slow, bool narrow, u32 *from)
 {
 	u32 r, r1000, need, move, frame;
 	bool jump, more;
@@ -150,26 +178,34 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 		else if (s->slow_r && asp_off(r1000, s->slow_r * 10) <= ASP_STICK)
 			r = s->slow_r;
 	}
+	/* the frame filled, and a narrower picture: not taken (unless asked for) */
+	if (!narrow && r && r < s->cur && s->cur == asp_snap((u32)((u64)rd->w * 1000 / rd->h), 0))
+		r = 0;
 	if (!r || r == s->cur) {
 		s->cand = s->cand_n = 0;
 		s->slow_r = s->slow_n = 0;
 		return 0;
 	}
-	if (s->cand == r) {
+	/* a film's bars stand still: the dark edges of a picture that add up
+	 * to a ratio move with it, a column or a row a frame (The Fountain
+	 * 4:02: left 79 78 77 75 74 73 72 71 over the 8 frames that took 1.66) */
+	if (s->cand == r && asp_same(rd, s->cb)) {
 		s->cand_n++;
 	} else if (jump) {
 		s->cand = r;
 		s->cand_from = seq;
 		s->cand_n = 1;
+		asp_bars_of(rd, s->cb);
 	} else {
 		s->cand = s->cand_n = 0;
 	}
-	if (s->slow_r == r) {
+	if (s->slow_r == r && asp_same(rd, s->sb)) {
 		s->slow_n++;
 	} else {
 		s->slow_r = r;
 		s->slow_from = seq;
 		s->slow_n = 1;
+		asp_bars_of(rd, s->sb);
 	}
 	frame = (u32)((u64)rd->w * 100 / rd->h);
 	more = s->cur && asp_more_bars(s->cur, r, frame);

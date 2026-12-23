@@ -382,6 +382,12 @@ included, with less to go on the shorter it is (a change to more black bars
 is never taken on one frame alone). Off: a new ratio is taken once the bars have shown
 it for a few seconds.
 
+Switch to Narrower Ratios (Off by default): a picture that fills the 16:9
+frame is never taken for a narrower one (1.66, 1.37, 1.33), because the dark
+sides of a 16:9 picture look like that far more often than a film turns
+narrower. A film that is narrower from its start is still found. On: those
+changes are followed as well.
+
 ## Scaling
 
 **Setup > Scaling**. Scaling Filter: how the picture is resized to the

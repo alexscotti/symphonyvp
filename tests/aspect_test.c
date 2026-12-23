@@ -52,7 +52,7 @@ static int run(u32 hold, u32 ahead, u32 slow, u32 *ratio, u32 *from, u32 *at)
 
 	memset(&s, 0, sizeof(s));
 	for (i = 0; i < n_film && n < 8; i++) {
-		u32 f, r = asp_step(&s, i, &film[i], hold, ahead, slow, &f);
+		u32 f, r = asp_step(&s, i, &film[i], hold, ahead, slow, false, &f);
 
 		if (r) {
 			ratio[n] = r;
@@ -203,9 +203,9 @@ int main(void)
 		/* a subtitle in a bar for a long time: never a switch */
 		memset(&s, 0, sizeof(s));
 		for (i = 0; i < 20; i++)
-			asp_step(&s, seq++, &scope, 8, 24, 144, &f);
+			asp_step(&s, seq++, &scope, 8, 24, 144, false, &f);
 		for (i = 0; i < 400; i++)
-			got |= asp_step(&s, seq++, &sub, 8, 24, 144, &f);
+			got |= asp_step(&s, seq++, &sub, 8, 24, 144, false, &f);
 		CHECK("asp_subtitle_in_bar", s.cur == 240 && !got, "cur %u got %u", s.cur, got);
 		/* a subtitle in the bottom bar that ends where the two bars add up
 		 * to 2.20 (57 to 78 rows above the foot at 1080): bars that are
@@ -221,9 +221,9 @@ int main(void)
 				memset(&s, 0, sizeof(s));
 				seq = 0;
 				for (i = 0; i < 20; i++)
-					asp_step(&s, seq++, &scope, 4, 24, 144, &f);
+					asp_step(&s, seq++, &scope, 4, 24, 144, false, &f);
 				for (i = 0; i < 400; i++)
-					got |= asp_step(&s, seq++, &sub220, 4, 24, 144, &f);
+					got |= asp_step(&s, seq++, &sub220, 4, 24, 144, false, &f);
 			}
 			CHECK("asp_subtitle_reads_220", !got, "got %u", got);
 			CHECK("asp_uneven_bars_no_ratio", asp_ratio1000(&sub220) == 0 && asp_snap(asp_ratio1000(&down), 0) == 240 &&
@@ -233,16 +233,16 @@ int main(void)
 		memset(&s, 0, sizeof(s));
 		seq = 0;
 		for (i = 0; i < 20; i++)
-			asp_step(&s, seq++, &scope, 8, 24, 144, &f);
+			asp_step(&s, seq++, &scope, 8, 24, 144, false, &f);
 		got = 0;
 		for (i = 0; i < 4; i++)
-			got |= asp_step(&s, seq++, &full, 8, 24, 144, &f);
-		asp_step(&s, seq++, &black, 8, 24, 144, &f);
-		asp_step(&s, seq++, &none, 8, 24, 144, &f);
+			got |= asp_step(&s, seq++, &full, 8, 24, 144, false, &f);
+		asp_step(&s, seq++, &black, 8, 24, 144, false, &f);
+		asp_step(&s, seq++, &none, 8, 24, 144, false, &f);
 		for (i = 0; i < 3; i++)
-			got |= asp_step(&s, seq++, &full, 8, 24, 144, &f);
+			got |= asp_step(&s, seq++, &full, 8, 24, 144, false, &f);
 		CHECK("asp_black_not_counted", !got && s.cur == 240, "got %u", got);
-		got = asp_step(&s, seq++, &full, 8, 24, 144, &f);
+		got = asp_step(&s, seq++, &full, 8, 24, 144, false, &f);
 		CHECK("asp_black_inside_candidate", got == 178 && f == 20, "got %u from %u", got, f);
 		/* a new ratio whose bar reads a row apart frame by frame (The Dark
 		 * Knight 6:29 at 4K: bottom 280 / 276, 2.40 / 2.39): one candidate */
@@ -253,11 +253,11 @@ int main(void)
 			memset(&s, 0, sizeof(s));
 			seq = 0;
 			for (i = 0; i < 20; i++)
-				asp_step(&s, seq++, &full, 8, 24, 144, &f);
+				asp_step(&s, seq++, &full, 8, 24, 144, false, &f);
 			got = 0;
 			for (i = 0; i < 40 && !got; i++, seq++) {
 				row.b = i & 1 ? 138 : 140;
-				got = asp_step(&s, seq, &row, 8, 24, 144, &f);
+				got = asp_step(&s, seq, &row, 8, 24, 144, false, &f);
 				when = seq;
 			}
 			CHECK("asp_candidate_stick", got == 240 && f == 20 && when == 35,
@@ -271,22 +271,66 @@ int main(void)
 			memset(&s, 0, sizeof(s));
 			seq = 0;
 			for (i = 0; i < 20; i++)
-				asp_step(&s, seq++, &scope, 8, 24, 144, &f);
+				asp_step(&s, seq++, &scope, 8, 24, 144, false, &f);
 			for (creep.t = 140; creep.t > 0; creep.t -= 2, creep.b -= 2)	/* opens up slowly */
-				asp_step(&s, seq++, &creep, 8, 24, 144, &f);
+				asp_step(&s, seq++, &creep, 8, 24, 144, false, &f);
 			creep.t = creep.b = 0;
 			got = 0;
 			for (i = 0; i < 200 && !got; i++, seq++) {
-				got = asp_step(&s, seq, &creep, 8, 24, 144, &f);
+				got = asp_step(&s, seq, &creep, 8, 24, 144, false, &f);
 				when = seq;
 			}
 			CHECK("asp_slow_without_jump", got == 178 && when - f == 143, "got %u from %u at %u", got, f, when);
+		}
+		/* a picture that fills the frame never turns narrower by its dark
+		 * sides, unless asked; a picture's first ratio may be a pillarbox */
+		{
+			struct asp_reading pillar = { true, false, 1920, 1080, 0, 0, 240, 240 };
+
+			memset(&s, 0, sizeof(s));
+			seq = 0; got = 0;
+			for (i = 0; i < 20; i++)
+				asp_step(&s, seq++, &full, 4, 24, 144, false, &f);
+			for (i = 0; i < 400; i++)
+				got |= asp_step(&s, seq++, &pillar, 4, 24, 144, false, &f);
+			CHECK("asp_no_narrower_from_full", !got && s.cur == 178, "got %u cur %u", got, s.cur);
+			for (i = 0; i < 4; i++)
+				asp_step(&s, seq++, &full, 4, 24, 144, true, &f);
+			for (i = 0; i < 8 && !got; i++)			/* more bars: twice the hold */
+				got = asp_step(&s, seq++, &pillar, 4, 24, 144, true, &f);
+			CHECK("asp_narrower_when_asked", got == 133, "got %u", got);
+			memset(&s, 0, sizeof(s));
+			got = 0;
+			for (i = 0; i < 8 && !got; i++)
+				got = asp_step(&s, seq++, &pillar, 4, 24, 144, false, &f);
+			CHECK("asp_first_ratio_may_be_narrow", got == 133, "got %u", got);
+			got = 0;
+			for (i = 0; i < 8 && !got; i++)
+				got = asp_step(&s, seq++, &full, 4, 24, 144, false, &f);
+			CHECK("asp_wider_from_narrow", got == 178, "got %u", got);
+		}
+		/* dark edges that move with the picture are no bars (The Fountain
+		 * 4:02: 8 frames within 1.66, the left one a column less each) */
+		{
+			struct asp_reading drift = { true, false, 1920, 1080, 0, 0, 79, 65 };
+			struct asp_reading uneven = { true, false, 1920, 1080, 0, 0, 140, 2 };
+
+			memset(&s, 0, sizeof(s));
+			seq = 0; got = 0;
+			for (i = 0; i < 20; i++)
+				asp_step(&s, seq++, &full, 4, 24, 144, true, &f);
+			for (i = 0; i < 300; i++) {
+				drift.l = 60 + (i * 7) % 20; drift.r = 80 - (i * 7) % 20;
+				got |= asp_step(&s, seq++, &drift, 4, 24, 144, true, &f);
+			}
+			CHECK("asp_moving_edges_no_bars", !got, "got %u", got);
+			CHECK("asp_uneven_sides_smaller_twice", asp_snap(asp_ratio1000(&uneven), 0) == 178, "%u", asp_ratio1000(&uneven));
 		}
 		/* off */
 		memset(&s, 0, sizeof(s));
 		got = 0;
 		for (i = 0; i < 300; i++)
-			got |= asp_step(&s, i, i < 100 ? &scope : &full, 0, 24, 144, &f);
+			got |= asp_step(&s, i, i < 100 ? &scope : &full, 0, 24, 144, false, &f);
 		CHECK("asp_off", !got && !s.cur, "got %u", got);
 	}
 	return fails != 0;

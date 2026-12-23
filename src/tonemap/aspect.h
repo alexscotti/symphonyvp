@@ -19,6 +19,8 @@
  *   aspect_hold   frames a new ratio must hold (0: off; vpapi, from the
  *                 Aspect Ratio Switching setting)
  *   aspect_slow   frames in a row for a ratio that comes on without a cut
+ *   aspect_narrow 1: from a picture filling the frame to a narrower one too
+ *                 (vpapi, Switch to Narrower Ratios); 0: never
  *   aspect_place  the placements, from vpin: "<gen>;<r> <ct> <cl> <cb> <cr>
  *                 <x> <y> <w> <h> <mode>;..." (r: ratio x100; crop in source
  *                 pixels, top left bottom right; window in output pixels;
@@ -50,6 +52,7 @@ void vp_place_set(u32 tag, const int *crop, const int *win, u32 wide);
 
 static uint aspect_hold;
 static uint aspect_slow = 144;
+static uint aspect_narrow;
 static char aspect_now[48] = "0 0 0";
 
 static DEFINE_SPINLOCK(asp_lock);
@@ -109,7 +112,8 @@ static void asp_feed(u32 seq, const struct asp_reading *rd)
 		asp_rd[k].r = rd->r;
 	}
 	asp_reads++;
-	r = asp_step(&asp, seq, rd, READ_ONCE(aspect_hold), hold_ahead(), READ_ONCE(aspect_slow), &from);
+	r = asp_step(&asp, seq, rd, READ_ONCE(aspect_hold), hold_ahead(), READ_ONCE(aspect_slow),
+		     READ_ONCE(aspect_narrow) != 0, &from);
 	if (r) {
 		asp_sw[asp_sw_n % ASP_RING].from = from;
 		asp_sw[asp_sw_n % ASP_RING].ratio = r;
@@ -313,6 +317,8 @@ module_param_cb(aspect_reads, &aspect_reads_ops, NULL, 0444);
 module_param_cb(aspect_stats, &aspect_stats_ops, NULL, 0444);
 module_param(aspect_hold, uint, 0644);
 MODULE_PARM_DESC(aspect_hold, "aspect ratio switching: frames a new ratio holds before it is taken (0 off)");
+module_param(aspect_narrow, uint, 0644);
+MODULE_PARM_DESC(aspect_narrow, "1: a picture that fills the frame may turn narrower (a pillarbox); 0: never");
 module_param(aspect_slow, uint, 0644);
 MODULE_PARM_DESC(aspect_slow, "frames in a row for a ratio that comes on without a cut");
 module_param_string(aspect_now, aspect_now, sizeof(aspect_now), 0444);

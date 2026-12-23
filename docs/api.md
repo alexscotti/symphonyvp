@@ -230,7 +230,10 @@ the screen's edge). The picture's aspect ratio is the one a controller set
 (`PUT /api/screen`), else the one the box finds from the black bars (`GET
 /api/aspect`), else the whole 16:9 frame. A controller that changes the
 projector's lens (say, to another lens memory) sets `screen_ratio` with
-`PATCH /api/processor`. `aspect_switch`: `normal` (the default), `instant`,
+`PATCH /api/processor`. `aspect_narrower` (`off`, the default, or `on`): off,
+a picture that fills the 16:9 frame is never taken for a narrower one (1.66,
+1.37, 1.33) by its dark sides; a film that starts narrower is still found.
+`aspect_switch`: `normal` (the default), `instant`,
 `fast`, `careful` or `off`: a film that changes ratio is placed anew on the frame it
 changes. Each frame's bars are read as it arrives, in the look-ahead, and a
 new ratio is taken from its first frame once it has held 1 (`instant`), 2

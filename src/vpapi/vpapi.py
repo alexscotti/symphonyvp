@@ -406,6 +406,13 @@ PROCESSOR_SCHEMA = [
              'cuts it to the frames the box has (2 at least for more bars), so the switch '
              'stays on the exact frame. Off: a ratio is taken once the bars have '
              'shown it for some seconds.'},
+    {'key': 'aspect_narrower', 'group': 'SCREEN', 'label': 'Switch to Narrower Ratios', 'type': 'choice',
+     'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off',
+     'when': {'screen_mode': ['ratio', 'anamorphic']},
+     'help': 'Off: Aspect Ratio Switching never takes a picture that fills the 16:9 frame for a '
+             'narrower one (1.66, 1.37, 1.33): the dark sides of a 16:9 picture look like '
+             "that far more often than a film turns narrower. A film that starts narrower is "
+             'still found. On: those changes are followed too.'},
     {'key': 'scaling', 'group': 'SCALING', 'label': 'Scaling Filter', 'type': 'choice',
      'choices': [['auto', 'Automatic'], ['lanczos', 'Lanczos (sharp)'], ['bicubic', 'Bicubic'],
                  ['mitchell', 'Mitchell'], ['soft', 'Soft (B-spline)'], ['bilinear', 'Bilinear']],
@@ -865,6 +872,9 @@ class Store:
                           str(self.lookahead_frames()), 'lookahead')
         self._write_param(os.path.join(self.tonemap_params, 'aspect_hold'),
                           str(self.aspect_hold()), 'aspect_switch')
+        self._write_param(os.path.join(self.tonemap_params, 'aspect_narrow'),
+                          '1' if self.data['processor'].get('aspect_narrower', 'off') == 'on' else '0',
+                          'aspect_narrower')
         self._write_param(os.path.join(self.tonemap_params, 'window_mode'),
                           str(WINDOW_MODE[p['measure']]), 'measure')
         # the gain indexed by luminance, and the captured frames' luminance measured for it

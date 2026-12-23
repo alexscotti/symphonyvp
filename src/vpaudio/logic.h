@@ -219,7 +219,13 @@ static inline void va_ring_drop(struct va_ring *r, size_t n)
  * measured). So what the servo holds (va_aim) walks to the wanted delay at
  * VA_AIM_MS_S and the trim follows a few ppm at a time: one frame at 24 Hz
  * takes about seven minutes, never further out of step than that frame. An
- * output that starts begins at the delay it has, for the same reason. */
+ * output that starts begins at the delay it has, for the same reason.
+ *
+ * Since 2026-12-23 the box holds its output's clock to the input's
+ * (src/tonemap/lock.c), so the picture's delay no longer moves by a frame in
+ * a film: what is left to follow here is the few milliseconds the lock moves
+ * the picture when a film starts near the end of a period, and a frame's move
+ * with a source further off than the lock reaches. */
 #define VA_SERVO_KP 10.0	/* ppm per ms */
 #define VA_SERVO_KI 0.05	/* ppm per ms second */
 #define VA_SERVO_STEP_S 2.0	/* the delay is averaged this long for a step */

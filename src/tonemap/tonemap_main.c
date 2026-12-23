@@ -212,6 +212,7 @@ void hold_reset(void)
 	asp_reset();
 	dvmeta_reset();
 	hp_reset();
+	lock_reset();
 }
 
 /* hold.c, as vdin registers or unregisters (process context, may sleep): the
@@ -942,6 +943,9 @@ static int __init tonemap_init(void)
 	/* the frame recorder is a test instrument: the box works without it */
 	if (rec_init())
 		pr_warn("tonemap: no frame recorder\n");
+	/* without it the output's clock runs free of the input's, as before */
+	if (lock_init())
+		pr_warn("tonemap: the output's clock is not held to the input's\n");
 	WRITE_ONCE(tmo->pre_hdr10_tmo_alg, vp_tone_curve);
 	schedule_delayed_work(&clip_work, 0);
 	pr_info("tonemap: hooked; " VP_TM_DEVICE " ready\n");
@@ -951,6 +955,7 @@ static int __init tonemap_init(void)
 static void __exit tonemap_exit(void)
 {
 	cancel_delayed_work_sync(&clip_work);
+	lock_exit();
 	lut3d_exit();
 	hold_exit();
 	rec_exit();

@@ -13,6 +13,7 @@
 #include "sat_math.h"
 #include "fbars_math.h"
 #include "lut3d_math.h"
+#include "lock_math.h"
 
 static int fails;
 #define CHECK(name, cond, ...) do { if (cond) printf("ok %s\n", name); \
@@ -577,5 +578,66 @@ int main(void)
 	CHECK("lut3d_due_late", lut3d_due(105, 100, 1), "");
 	CHECK("lut3d_due_nothing_shown", !lut3d_due(0, 1, 1), "");
 	CHECK("lut3d_due_wrap", lut3d_due(0xffffffffu, 0, 1) && !lut3d_due(0xfffffffeu, 0, 1), "");
+	/* the output's clock held to the input's (lock_math.h) */
+	CHECK("lock_period", lock_period_us(4004) == 41708 && lock_period_us(1600) == 16666 && lock_period_us(0) == 0, "%u", lock_period_us(4004));
+	CHECK("lock_wrap", lock_wrap(100, 41708) == 100 && lock_wrap(-100, 41708) == -100 && lock_wrap(41000, 41708) == -708 &&
+	      lock_wrap(-41000, 41708) == 708 && lock_wrap(20854, 41708) == 20854 && lock_wrap(-20854, 41708) == 20854,
+	      "%d %d", lock_wrap(41000, 41708), lock_wrap(-20854, 41708));
+	CHECK("lock_setpoint", lock_setpoint(20000, 41708) == 20000 && lock_setpoint(700, 41708) == 10427 &&
+	      lock_setpoint(41000, 41708) == 31281 && lock_setpoint(41708 + 20000, 41708) == 20000, "%u", lock_setpoint(41000, 41708));
+	CHECK("lock_same_rate", lock_same_rate(41708, 41666) && lock_same_rate(16666, 16683) && !lock_same_rate(41708, 16683) &&
+	      !lock_same_rate(41708, 40000) && !lock_same_rate(41708, 0) && !lock_same_rate(0, 0), "");
+	CHECK("lock_trim_slew", lock_trim(0, 10000, 500) == 2500 && lock_trim(0, -10000, 500) == -2500 &&
+	      lock_trim(0, 100, 500) == 2000 && lock_trim(99000, 100000, 500) == LOCK_MAX_PPB &&
+	      lock_trim(-99000, -100000, 500) == -LOCK_MAX_PPB && lock_trim(5000, 0, 500) == 2500 &&
+	      lock_trim(0, 10000, 60000) == 10000, "%d", lock_trim(0, 10000, 60000));
+	{
+		u32 f = 0;
+		bool fits = lock_frac(185, 0x14000, 100000, &f);	/* measured on the box: 2430 steps for 100 ppm at 4455 MHz */
+
+		CHECK("lock_frac_100ppm", fits && f == 0x14000 + 2433, "%#x", f);
+		fits = lock_frac(185, 0x14000, -100000, &f);
+		CHECK("lock_frac_minus", fits && f == 0x14000 - 2433, "%#x", f);
+		fits = lock_frac(247, 0x8168, 0, &f);
+		CHECK("lock_frac_none", fits && f == 0x8168, "%#x", f);
+		fits = lock_frac(225, 0, -10000, &f);
+		CHECK("lock_frac_low_end", !fits && f == 0, "%#x", f);
+		fits = lock_frac(225, LOCK_FRAC_MAX - 10, 10000, &f);
+		CHECK("lock_frac_high_end", !fits && f == LOCK_FRAC_MAX, "%#x", f);
+	}
+	{
+		/* The box as measured: the phase moves by (drift - trim) us a second
+		 * per ppm. From any phase found and a source up to 60 ppm either
+		 * way, the phase is held: once the first frames have chosen the
+		 * place it never passes an end of the period, the trim never moves
+		 * more than the slew, and it rests within 3.1 ms of the place. */
+		static const int drifts[] = { -60, -10, 0, 7, 60 };
+		static const u32 periods[] = { 41708, 16683 };
+		int bad = 0, di, pi, start;
+		double worst_rest = 0;
+
+		for (pi = 0; pi < 2; pi++)
+			for (di = 0; di < 5; di++)
+				for (start = 0; start < 20; start++) {
+					u32 T = periods[pi], want;
+					double phase = T * (start + 0.5) / 20.0;
+					s32 trim = 0, was;
+					int t;
+
+					want = lock_setpoint((u32)phase, T);
+					for (t = 0; t < 2 * 3600; t++) {	/* an hour of half seconds */
+						was = trim;
+						trim = lock_trim(trim, lock_wrap((s32)phase - (s32)want, T), 500);
+						if (abs(trim - was) > 2500 || abs(trim) > LOCK_MAX_PPB)
+							bad++;
+						phase += (drifts[di] - trim / 1000.0) * 0.5;
+						if (phase < 0 || phase >= T)
+							bad++;
+					}
+					if (fabs(phase - want) > worst_rest)
+						worst_rest = fabs(phase - want);
+				}
+		CHECK("lock_holds_every_start", !bad && worst_rest < 3100, "%d bad, rests %.0f us off", bad, worst_rest);
+	}
 	return fails != 0;
 }

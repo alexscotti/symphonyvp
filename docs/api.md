@@ -177,6 +177,21 @@ and the offset, 50 ms at least), and from the audio service `state` (`running`, 
 (the delay as measured), `trim_ppm` (the output clock's trim that holds it)
 and `restarts`.
 
+The output's clock is held to the input's: the input's clock is the source's
+and the output's the box's own, a few parts in a million apart, and left alone
+the output's refresh drifts against the input's frames until one is shown
+twice or left out (once in an hour or two) and the picture's delay moves by a
+frame. The box trims its HDMI clock to keep the two in step, so the delay a
+film starts with is the delay it keeps; nothing to set. `GET /api/status`
+reports `clock` (absent before the first frame): `state` (`locked`; `idle`, no
+frames; `apart`, the output's rate is not the input's and there is nothing to
+hold; `limit`, the clocks are further apart than the 100 ppm the trim
+reaches), `trim_ppm` (the output clock's trim), `phase_ms` (where in the
+output's period frames are taken) and `held_ms` (where they are held: where
+the first frames were, a quarter period from either end at least), and `steps`
+(times the delay has moved by half a period or more between two frames since
+the box started: a new input counts one).
+
 `lookahead_unit` chooses how it is set: `time` (the default: `lookahead_ms`)
 or `frames` (`lookahead`: 0, 2, 4, 6, 8, 10, 12, 16, 20 or 24 frames whatever the rate, so the
 delay depends on the frame rate: fixed for films that are all 24 fps, or for

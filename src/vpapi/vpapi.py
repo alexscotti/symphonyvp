@@ -509,6 +509,21 @@ PEAK_LIMIT = {'off': 0, 'maxcll': 1, 'mastering': 2}
 DARK_BOOST = {'off': 0, 'low': 0.25, 'medium': 0.5, 'high': 0.75}   # share of the stops below Display Peak (at most 2)
 COMPARE_S = 30
 LOW_LATENCY_MAX_S = 600
+def clock_of(text):
+    """tonemap.ko's lock_state ("locked phase P want W period T trim N ppb
+    ... steps S ...") as /api/status reports it; None when it says nothing."""
+    words = (text or '').split()
+    if not words or words[0] not in ('idle', 'apart', 'locked', 'limit'):
+        return None
+    vals = {k: words[words.index(k) + 1] for k in ('phase', 'want', 'trim', 'steps') if k in words[:-1]}
+    try:
+        return {'state': words[0], 'trim_ppm': round(int(vals['trim']) / 1000, 1),
+                'phase_ms': round(int(vals['phase']) / 1000, 1), 'held_ms': round(int(vals['want']) / 1000, 1),
+                'steps': int(vals['steps'])}
+    except (KeyError, ValueError):
+        return None
+
+
 def lookahead_frames_of(proc, rate, buffers=None):
     """The frames the hold keeps for these processor settings at this input rate:
     a time (lookahead_ms) gives the frames nearest it at this rate; frames
@@ -1339,6 +1354,10 @@ class Live:
             except (OSError, ValueError):
                 audio['state'] = 'not_running'
             out['audio'] = audio
+        # the output's clock held to the input's (tonemap.ko, lock.c)
+        clock = clock_of(read_text(os.path.join(TONEMAP_PARAMS, 'lock_state')))
+        if clock:
+            out['clock'] = clock
         pic = (read_text(os.path.join(TONEMAP_PARAMS, 'picture')) or '').split()
         bars = (read_text(os.path.join(TONEMAP_PARAMS, 'bars')) or '').split()
         if len(pic) == 4 and all(x.isdigit() for x in pic):

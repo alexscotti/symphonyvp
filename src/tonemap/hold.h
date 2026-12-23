@@ -31,6 +31,14 @@ u32 hold_ahead(void);
 /* hold.c: is captured frame `seq` still in the hold (not given back)? */
 bool hold_is_queued(u32 seq);
 
+/* lock.c: the output's clock held to the input's. A frame the video layer
+ * takes taken_us after it arrived, its duration (1/96000 s) and the frames
+ * queued then (interrupt context); the hold was emptied. */
+void lock_sample(u32 taken_us, u32 duration, u32 queued);
+void lock_reset(void);
+int lock_init(void);
+void lock_exit(void);
+
 struct vp_tm_frame;
 /* capture.c: measure a captured frame (interrupt context: queues the work). */
 void capture_frame(struct vframe_s *vf, u32 seq);

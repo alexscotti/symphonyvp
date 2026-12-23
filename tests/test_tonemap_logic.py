@@ -141,6 +141,13 @@ class TonemapLogicTest(unittest.TestCase):
             with self.subTest(n):
                 self.check(n)
 
+    def test_output_clock_held_to_the_input(self):
+        for n in ('lock_period', 'lock_wrap', 'lock_setpoint', 'lock_same_rate', 'lock_trim_slew', 'lock_frac_100ppm',
+                  'lock_frac_minus', 'lock_frac_none', 'lock_frac_low_end', 'lock_frac_high_end',
+                  'lock_holds_every_start'):
+            with self.subTest(n):
+                self.check(n)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)

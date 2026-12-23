@@ -171,8 +171,10 @@ static struct vframe_s *hold_get(void *arg)
 	n = trim_locked(back);
 	if (!stopping && q_count > depth()) {
 		vf = q[q_head];
-		if (vf->ready_clock[0] > 0)
+		if (vf->ready_clock[0] > 0) {
 			WRITE_ONCE(taken_us, (u32)div_u64(sched_clock() - vf->ready_clock[0], 1000));
+			lock_sample(taken_us, vf->duration, q_count);
+		}
 		WRITE_ONCE(shown_seq, qseq[q_head]);
 		WRITE_ONCE(shown_vf, q[q_head]);
 		hold_frame_out(vf, qseq[q_head]);

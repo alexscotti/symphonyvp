@@ -640,6 +640,16 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((code, a['state'], a['ratio']), (200, 'unavailable', None))
         self.assertEqual(self.call('GET', '/api/status')[1]['aspect']['state'], 'unavailable')
 
+    def test_clock_of(self):
+        c = vpapi.clock_of('locked phase 31507 want 31281 period 41708 trim 4520 ppb frac 0xe17c base 0xe10e '
+                           'steps 1 last 100025 us gap 116693 us held 1')
+        self.assertEqual(c, {'state': 'locked', 'trim_ppm': 4.5, 'phase_ms': 31.5, 'held_ms': 31.3, 'steps': 1})
+        self.assertEqual(vpapi.clock_of('idle phase 0 want 0 period 0 trim 0 ppb frac 0x0 base 0x0 steps 0 '
+                                        'last 0 us gap 0 us held 0')['state'], 'idle')
+        self.assertEqual(vpapi.clock_of('limit phase 1 want 2 period 3 trim -100000 ppb steps 4')['trim_ppm'], -100.0)
+        for text in (None, '', 'idle', 'locked phase x want 1 trim 2 steps 3', 'something else'):
+            self.assertIsNone(vpapi.clock_of(text), text)
+
     def test_status_without_engine(self):
         self.srv.live.store = self.srv.store       # as main() joins them
         code, s = self.call('GET', '/api/status')

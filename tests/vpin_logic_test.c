@@ -116,6 +116,33 @@ int main(void)
 		rate_watch_start(&w, 6000, 1080);
 		rate_watch_step(&w, 6000, 2160); rate_watch_step(&w, 6000, 2160);
 		CHECK("rate_watch_lines", rate_watch_step(&w, 6000, 2160), "no restart");
+		{
+			/* a whole rate read low: the receiver's own dips, as measured on a
+			 * 60.00 Hz input (three and more in a row among them): no restart;
+			 * a source that goes to 59.94 for good: after RATE_LOW_ROW */
+			static const int dips[] = { 5998, 5987, 5988, 5993, 5999, 5990, 5987, 5996, 5994, 5995, 5988, 5998,
+						    5987, 5987, 5987, 5987, 5987, 5987, 5987, 5987, 5987, 5987, 5987, 5999 };
+			int at = 0;
+
+			rate_watch_start(&w, 5998, 1080);
+			n = 0;
+			for (int i = 0; i < 24; i++)
+				n += rate_watch_step(&w, dips[i], 1080);
+			CHECK("rate_watch_low_dips", n == 0, "%d restarts", n);
+			for (int i = 1; i <= 20 && !at; i++)
+				if (rate_watch_step(&w, 5994, 1080))
+					at = i;
+			CHECK("rate_watch_to_fractional", at == RATE_LOW_ROW, "at %d", at);
+			rate_watch_start(&w, 2400, 1080);
+			n = 0;
+			for (int i = 0; i < 11; i++)
+				n += rate_watch_step(&w, 2390, 1080);
+			CHECK("rate_watch_low_dips_24", n == 0 && rate_watch_step(&w, 2397, 1080), "%d", n);
+			/* up from the /1.001 rate: three, as before (it never reads high) */
+			rate_watch_start(&w, 5994, 1080);
+			r1 = rate_watch_step(&w, 5998, 1080); r2 = rate_watch_step(&w, 5999, 1080);
+			CHECK("rate_watch_to_whole", !r1 && !r2 && rate_watch_step(&w, 5998, 1080), "%d %d", r1, r2);
+		}
 	}
 	CHECK("tunnel_422", tunnel_422(1, 0, 0, 3840, 2160) && !tunnel_422(0, 0, 0, 3840, 2160) &&
 	      !tunnel_422(1, 1080, 0, 1920, 2205) && !tunnel_422(1, 0, 1, 1920, 540),

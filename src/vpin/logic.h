@@ -182,7 +182,18 @@ static inline void osd_clear(uint8_t *map, size_t pitch, int w, int h, int x, in
 /* While capturing: the input's rate class and lines, read once a second.
  * The receiver's own status need not change when a source moves between
  * 23.976 and 24 (it tolerates 0.4 Hz, and its fps is whole Hz): three
- * readings in a row of another class or height restart the capture. */
+ * readings in a row of another class or height restart the capture.
+ *
+ * Except from a whole rate to its /1.001: RATE_LOW_ROW in a row. The
+ * receiver's rate reads low now and then, never high (its clock count dips:
+ * measured 2026-12-23 on a 60.00 Hz input, 148.5 MHz, 4 readings a second
+ * for 90 s: 32 of 360 between 59.87 and 59.96, singly and twice in a row,
+ * all others 59.98 or 59.99). Three such in a row are a matter of time: the
+ * capture restarted, the picture black for a second, 59 minutes into a
+ * 60 Hz film (and at about 1 in 12 readings, once in some 25 to 50 minutes
+ * of any whole-rate input). A source that really goes to the /1.001 rate
+ * reads it every time. */
+#define RATE_LOW_ROW 12
 struct rate_watch {
 	int rate_x100, lines;	/* what capture started with */
 	int differ;		/* readings in a row that differ */
@@ -215,7 +226,13 @@ static inline int rate_watch_step(struct rate_watch *w, int rate_x100, int lines
 		w->differ = 0;
 		return 0;
 	}
-	return ++w->differ >= 3;
+	{
+		int f_now, f_was;
+		int low = lines == w->lines && rate_class(rate_x100, &f_now) == rate_class(w->rate_x100, &f_was) &&
+			  f_now && !f_was;
+
+		return ++w->differ >= (low ? RATE_LOW_ROW : 3);
+	}
 }
 
 /* A file's change stamp: its time to the nanosecond, its size and its inode,

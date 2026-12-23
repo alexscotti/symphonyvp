@@ -43,7 +43,8 @@ class VpinLogicTest(unittest.TestCase):
 
     def test_rates(self):
         self.check('rate_class', 'rate_60_not_fractional', 'median3', 'rate_watch_measured_60', 'rate_watch_three', 'rate_watch_steady', 'rate_watch_unknown_start', 'rate_watch_unknown_twice', 'rate_watch_unknown_in_a_row',
-                   'rate_watch_never_read', 'rate_watch_lines')
+                   'rate_watch_never_read', 'rate_watch_lines', 'rate_watch_low_dips', 'rate_watch_to_fractional',
+                   'rate_watch_low_dips_24', 'rate_watch_to_whole')
 
     def test_3d_422_flag(self):
         self.check('fp422_cycle', 'fp422_444_never')

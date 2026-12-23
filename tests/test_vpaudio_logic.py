@@ -60,7 +60,8 @@ class VpaudioLogicTest(unittest.TestCase):
     def test_clock_servo(self):
         self.check('servo_holds_drift', 'servo_drift_never_far', 'servo_holds_negative_drift',
                    'servo_takes_up_an_offset', 'servo_coarse_clock', 'servo_limit', 'servo_limit_negative',
-                   'servo_takes_up_a_frame', 'servo_frame_never_resyncs')
+                   'frame_longer_no_jump', 'frame_shorter_no_jump',
+                   'frame_longer_taken_up', 'frame_shorter_taken_up')
 
     def test_a_moved_delay(self):
         self.check('retarget_frame_playing', 'retarget_new_start', 'retarget_offset', 'retarget_far')

@@ -192,11 +192,30 @@ static void test_servo(void)
 	CHECK("servo_takes_up_an_offset", worst < 0.2 && peak <= VA_SERVO_MAX_PPM, "worst %.3f ms peak %.0f ppm", worst, peak);
 	worst = servo_run(60, 0, 9, 3600, 900, &peak);
 	CHECK("servo_coarse_clock", worst < 1.5, "worst %.3f ms", worst);
-	/* the picture's delay a frame longer or shorter at 24 Hz, mid-film */
-	worst = servo_run(7, 42, 0, 3600, 150, &peak);
-	CHECK("servo_takes_up_a_frame", worst < 10 && peak <= VA_SERVO_MAX_PPM, "worst %.3f ms peak %.0f ppm", worst, peak);
-	worst = servo_run(7, -42, 0, 3600, 0, &peak);
-	CHECK("servo_frame_never_resyncs", worst < VA_RESYNC_MS, "worst %.3f ms", worst);
+	/* the picture's delay a frame longer or shorter at 24 Hz, mid-film: taken
+	 * up, and the clock never moved by more than it always is */
+	for (int dir = -1; dir <= 1; dir += 2) {
+		struct va_servo s = { 0 };
+		double delay = 1084, aim = 1084, wanted = 1084 + dir * 42, trim = 0, step = 0, off = 0, end = 0, u;
+		int t;
+
+		peak = 0;
+		for (t = 0; t < 3600; t += 2) {
+			aim = va_aim(aim, wanted, 2);
+			u = va_servo_step(&s, delay - aim, 2);
+			step = fmax(step, fabs(u - trim));
+			trim = u;
+			peak = fmax(peak, fabs(trim));
+			delay += (7 - trim) * 0.001 * 2;
+			off = fmax(off, fabs(delay - aim));
+			if (t > 1200)
+				end = fmax(end, fabs(delay - wanted));
+		}
+		CHECK(dir > 0 ? "frame_longer_no_jump" : "frame_shorter_no_jump", step < 5 && peak < 160,
+		      "step %.1f ppm peak %.0f ppm", step, peak);
+		CHECK(dir > 0 ? "frame_longer_taken_up" : "frame_shorter_taken_up", end < 2 && off < VA_RESYNC_MS,
+		      "end %.2f ms off %.1f ms", end, off);
+	}
 	CHECK("retarget_frame_playing", !va_retarget_restarts(42, 0, 2000) && !va_retarget_restarts(-42, 0, 30), "restarts");
 	CHECK("retarget_new_start", va_retarget_restarts(-50, 0, 2), "does not restart");
 	CHECK("retarget_offset", va_retarget_restarts(20, 1, 2000) && !va_retarget_restarts(5, 1, 2000), "offset");

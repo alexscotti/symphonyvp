@@ -388,7 +388,7 @@ static void session(const struct input *in, struct conf *conf)
 	struct trim trim = { 0 };
 	struct status st = { .state = "starting", .in = *in };
 	struct input now;
-	double sum_frames = 0, t_servo = now_s(), t_started = 0;
+	double sum_frames = 0, t_servo = now_s(), t_started = 0, aim_ms = -1;
 	long target = va_delay_frames(in->rate, conf->delay_ms), n_sum = 0;
 	int offset = conf->offset_ms;
 	int32_t *buf;
@@ -451,6 +451,7 @@ static void session(const struct input *in, struct conf *conf)
 			trim_init(&trim, rt.tdm);
 			started = 1;
 			servo.integ = 0;
+			aim_ms = -1;		/* from the first measurement */
 			sum_frames = 0;
 			n_sum = 0;
 			t_servo = t_started = now_s();
@@ -507,16 +508,21 @@ static void session(const struct input *in, struct conf *conf)
 		}
 		/* every VA_SERVO_STEP_S: hold the delay */
 		if (started && !restart && now_s() - t_servo >= VA_SERVO_STEP_S && n_sum) {
-			double dt = now_s() - t_servo, err_ms = (sum_frames / (double)n_sum - (double)target) * 1000.0 / in->rate;
+			double dt = now_s() - t_servo, wanted_ms = (double)target * 1000.0 / in->rate, err_ms;
 
 			st.measured_ms = sum_frames / (double)n_sum * 1000.0 / in->rate;
+			if (aim_ms < 0)
+				aim_ms = fabs(st.measured_ms - wanted_ms) > VA_RESYNC_MS ? wanted_ms : st.measured_ms;
+			else
+				aim_ms = va_aim(aim_ms, wanted_ms, dt);
+			err_ms = st.measured_ms - aim_ms;
 			if (err_ms > VA_RESYNC_MS || err_ms < -VA_RESYNC_MS) {
 				say("delay off by %.1f ms: starting the output again", err_ms);
 				restart = 1;
 			} else {
 				st.ppm = trim_set(&trim, va_servo_step(&servo, err_ms, dt));
 				if (verbose)
-					say("delay %.2f ms (wanted %.2f), trim %.1f ppm", st.measured_ms, (double)target * 1000.0 / in->rate, st.ppm);
+					say("delay %.2f ms (held %.2f, wanted %.2f), trim %.1f ppm", st.measured_ms, aim_ms, wanted_ms, st.ppm);
 			}
 			sum_frames = 0;
 			n_sum = 0;

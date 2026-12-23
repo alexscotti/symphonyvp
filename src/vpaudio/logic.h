@@ -212,13 +212,20 @@ static inline void va_ring_drop(struct va_ring *r, size_t n)
  * delay). The picture's delay moves by one frame in the middle of a film: the
  * input and the output are not locked, so their phase drifts until a frame is
  * shown twice or left out (seen 2026-12-22 at 23.976: 1084 -> 1126 ms after
- * 34 minutes, each such move a dropout). One frame at 24 Hz is 42 ms, taken
- * up in about two minutes, never further out of step than that. */
+ * 34 minutes, each such move a dropout). The clock must not jump either: with
+ * the 42 ms given to the servo at once the trim went to about -350 ppm in one
+ * step and a dropout was heard at that moment, with DTS-HD MA into a Marantz
+ * (2026-12-22; that the receiver lost its lock is the likely reason, not
+ * measured). So what the servo holds (va_aim) walks to the wanted delay at
+ * VA_AIM_MS_S and the trim follows a few ppm at a time: one frame at 24 Hz
+ * takes about seven minutes, never further out of step than that frame. An
+ * output that starts begins at the delay it has, for the same reason. */
 #define VA_SERVO_KP 10.0	/* ppm per ms */
 #define VA_SERVO_KI 0.05	/* ppm per ms second */
 #define VA_SERVO_STEP_S 2.0	/* the delay is averaged this long for a step */
 #define VA_SERVO_MAX_PPM 500.0
-#define VA_RESYNC_MS 80.0	/* more than VA_SLEW_MS and the error there was before it */
+#define VA_RESYNC_MS 40.0	/* off what is held (va_aim), not the wanted delay */
+#define VA_AIM_MS_S 0.1		/* what is held moves this fast: 100 ppm of trim */
 #define VA_RETARGET_MS 10	/* a wanted delay that moves by less never starts the output again */
 #define VA_SLEW_MS 60		/* nor does one that moves by less than this once the sound has settled */
 #define VA_SETTLE_S 10.0	/* playing this long: settled (a new start finds its phase before) */
@@ -226,6 +233,14 @@ static inline void va_ring_drop(struct va_ring *r, size_t n)
 struct va_servo {
 	double integ;	/* ms seconds */
 };
+
+/* What the servo holds, dt_s later, on its way to the wanted delay. */
+static inline double va_aim(double aim_ms, double wanted_ms, double dt_s)
+{
+	double d = wanted_ms - aim_ms, most = VA_AIM_MS_S * dt_s;
+
+	return d > most ? aim_ms + most : d < -most ? aim_ms - most : wanted_ms;
+}
 
 /* 1: a wanted delay that moved by diff_ms is worth starting the output again.
  * by_user: the Audio Offset changed (heard at once, for setting it by ear);

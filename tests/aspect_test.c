@@ -226,7 +226,7 @@ int main(void)
 					got |= asp_step(&s, seq++, &sub220, 4, 24, 144, false, &f);
 			}
 			CHECK("asp_subtitle_reads_220", !got, "got %u", got);
-			CHECK("asp_uneven_bars_no_ratio", asp_ratio1000(&sub220) == 0 && asp_snap(asp_ratio1000(&down), 0) == 240 &&
+			CHECK("asp_uneven_bars_no_ratio", asp_ratio1000(&sub220) == 0 && asp_ratio1000(&down) == 0 &&
 			      asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 136, 144, 0, 0 }), 0) == 240, "");
 		}
 		/* black frames and frames not read inside a candidate: counted neither way */
@@ -280,7 +280,26 @@ int main(void)
 				got = asp_step(&s, seq, &creep, 8, 24, 144, false, &f);
 				when = seq;
 			}
-			CHECK("asp_slow_without_jump", got == 178 && when - f == 143, "got %u from %u at %u", got, f, when);
+			/* bars that move are no candidate; once they stand, fewer bars need no cut */
+			CHECK("asp_opens_without_jump", got == 178 && when - f == 7, "got %u from %u at %u", got, f, when);
+		}
+		/* more bars without a jump: only after `slow` frames */
+		{
+			struct asp_reading closing = full;
+			u32 when = 0;
+
+			memset(&s, 0, sizeof(s));
+			seq = 0;
+			for (i = 0; i < 20; i++)
+				asp_step(&s, seq++, &full, 8, 24, 144, false, &f);
+			for (closing.t = closing.b = 0; closing.t < 140; closing.t += 2, closing.b += 2)
+				asp_step(&s, seq++, &closing, 8, 24, 144, false, &f);
+			got = 0;
+			for (i = 0; i < 200 && !got; i++, seq++) {
+				got = asp_step(&s, seq, &scope, 8, 24, 144, false, &f);
+				when = seq;
+			}
+			CHECK("asp_slow_without_jump", (got == 240 || got == 239) && when - f == 143, "got %u from %u at %u", got, f, when);
 		}
 		/* a picture that fills the frame never turns narrower by its dark
 		 * sides, unless asked; a picture's first ratio may be a pillarbox */

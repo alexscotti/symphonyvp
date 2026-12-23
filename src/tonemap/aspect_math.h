@@ -7,11 +7,12 @@
  * frame less the top and bottom bars, and less the left and right ones when
  * both are there (a pillarbox is centred; a dark edge on one side is no bar).
  * The top and bottom bars are a film's when they are the same (within
- * 1/ASP_EVEN of the height), or all on one side (a source that moves the
- * picture for an image shift sends all the black above or below it). Bars
- * split any other way are no ratio: a subtitle in the bottom bar of a 2.40
- * film, ending 57 to 78 rows above the foot of a 1080 frame, read 2.20
- * with the two added. A reading within ASP_SNAP of a standard film ratio is
+ * 1/ASP_EVEN of the height). Bars that differ are no ratio: a subtitle in the
+ * bottom bar of a 2.40 film, ending 57 to 78 rows above the foot of a 1080
+ * frame, read 2.20 with the two added, and a 16:9 picture dark along its
+ * foot for a shot read 1.85 or 1.90 (The Fountain, three times in 35
+ * minutes). So a picture its source has moved up or down is not followed
+ * here (vpapi's vote on the bars still finds it). A reading within ASP_SNAP of a standard film ratio is
  * that ratio, and within ASP_STICK of the ratio now it is the ratio now (2.39
  * and 2.40 are a row apart at 1080). Anything else (a subtitle in a bar, a
  * dark scene reaching into one) is no ratio: it changes nothing and ends a
@@ -23,7 +24,10 @@
  * them a row or two a frame (The Dark Knight, 0:20-0:32: top 70 to 81 and
  * back over 12 frames at 540 rows). So a new ratio becomes a candidate only on
  * a jump: the bars at least ASP_JUMP of the frame from the last frame read, or
- * a black frame before it. It is taken once it has read the same for `hold`
+ * a black frame before it. A ratio with FEWER bars than the one taken needs
+ * no jump: picture where the bars were is no bars, whenever it shows (a dark
+ * shot taken for a wider ratio that brightens without a cut was cropped for
+ * 6 s). It is taken once it has read the same for `hold`
  * frames (twice that when the new ratio has more bars: a dark scene is more
  * likely to look like bars appearing than like bars going), and from the
  * candidate's FIRST frame: inside the look-ahead that frame has not been shown
@@ -100,7 +104,7 @@ static inline u32 asp_ratio1000(const struct asp_reading *rd)
 
 	if (rd->t + rd->b >= rd->h || side >= rd->w)
 		return 0;
-	if (hi - lo > even && lo > even)	/* neither centred nor moved to an edge */
+	if (hi - lo > even)			/* not centred: one edge of the picture is dark */
 		return 0;
 	pw = rd->w - side;
 	ph = rd->h - rd->t - rd->b;
@@ -189,9 +193,11 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 	/* a film's bars stand still: the dark edges of a picture that add up
 	 * to a ratio move with it, a column or a row a frame (The Fountain
 	 * 4:02: left 79 78 77 75 74 73 72 71 over the 8 frames that took 1.66) */
+	frame = (u32)((u64)rd->w * 100 / rd->h);
+	more = s->cur && asp_more_bars(s->cur, r, frame);
 	if (s->cand == r && asp_same(rd, s->cb)) {
 		s->cand_n++;
-	} else if (jump) {
+	} else if (jump || !more) {
 		s->cand = r;
 		s->cand_from = seq;
 		s->cand_n = 1;
@@ -207,8 +213,6 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 		s->slow_n = 1;
 		asp_bars_of(rd, s->sb);
 	}
-	frame = (u32)((u64)rd->w * 100 / rd->h);
-	more = s->cur && asp_more_bars(s->cur, r, frame);
 	need = more ? 2 * hold : hold;
 	/* never more than the look-ahead holds; but more bars never on one
 	 * frame alone (The Dark Knight 0:20-0:32: one frame took a dark shot

@@ -449,8 +449,9 @@ class PanelTest(unittest.TestCase):
 
     def test_follow_wider_for_a_mixed_film(self):
         # a film mixing 1.78 and scope: the controller says 1.78 (Balanced), and
-        # the frames found wider than the 1.9 screen are placed as their own ratio,
-        # full width with the lower edge on the screen's (Shift bottom)
+        # the frames found wider are placed as their own ratio: the ones as wide
+        # as the 1.9 screen full width, with the lower edge on the screen's
+        # (Shift bottom)
         self.masked_panel(screen_narrower='balanced', screen_balanced=97)
         base = self.win(16 / 9)
         self.assertEqual(self.screen.placements(), [], 'a controller\'s ratio alone: one placement')
@@ -458,13 +459,14 @@ class PanelTest(unittest.TestCase):
         self.assertEqual((v['source'], v['follow_wider']), ('controller', True))
         self.assertEqual(self.screen.state()['placement'], base, 'every other frame: the controller\'s')
         pl = self.screen.placements()
-        self.assertEqual([r for r, _ in pl], [2.0, 2.2, 2.35, 2.39, 2.4, 2.55, 2.76], 'wider than 1.9 only')
+        self.assertEqual([r for r, _ in pl], [1.85, 1.9, 2.0, 2.2, 2.35, 2.39, 2.4, 2.55, 2.76], 'wider than 1.78')
         proc = self.store.data['processor']
         for r, q in pl:
             self.assertEqual(q, vpapi.screen_placement('ratio', r, proc), r)
             x, y, w, h = q['window']
-            self.assertAlmostEqual(w, 1.0, places=4, msg=r)               # the screen's width
-            self.assertAlmostEqual(y + h, 1.0, places=4, msg=r)           # shifted: the lower edge on the screen's
+            if r >= 1.9:
+                self.assertAlmostEqual(w, 1.0, places=4, msg=r)           # the screen's width
+                self.assertAlmostEqual(y + h, 1.0, places=4, msg=r)       # shifted: the lower edge on the screen's
         with open(os.path.join(self.run, 'placements')) as f:
             self.assertEqual([int(l.split()[0]) for l in f.read().splitlines()],
                              [round(r * 100) for r, _ in pl], 'handed on to vpin')
@@ -473,7 +475,7 @@ class PanelTest(unittest.TestCase):
         self.screen.set_client({'picture_ratio': 16 / 9, 'whole_frame': True})   # the controller's menus
         self.assertEqual(self.screen.placements(), [])
         self.screen.set_client({'whole_frame': False})
-        self.assertEqual(len(self.screen.placements()), 7)
+        self.assertEqual(len(self.screen.placements()), 9)
         self.set(aspect_switch='off')
         self.assertEqual(self.screen.placements(), [], 'switching off: none')
         self.set(aspect_switch='normal')
@@ -484,6 +486,16 @@ class PanelTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.screen.set_client({'follow_wider': 1})
 
+    def test_follow_wider_on_a_scope_screen(self):
+        # a 2.40 screen: the 2.35 scenes of a 1.78 film fill the width, their bars cropped
+        self.set(screen_mode='ratio', screen_ratio=2.4)
+        self.screen.set_client({'picture_ratio': 16 / 9, 'follow_wider': True})
+        pl = dict(self.screen.placements())
+        self.assertIn(2.35, pl)
+        self.assertGreater(pl[2.35]['window'][2], 0.97, 'nearly the screen\'s width')
+        self.assertGreater(pl[2.35]['crop'][0], 0.1, 'its bars cropped')
+        self.assertLess(self.screen.state()['placement']['window'][2], 0.76, 'the 1.78 frames: pillarboxed')
+
     def test_wider_shift_off_centres_the_wider_frames(self):
         self.masked_panel(screen_narrower='balanced', screen_balanced=97)
         base = self.win(16 / 9)
@@ -492,11 +504,12 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(self.screen.state()['placement'], base, 'the base placement: unchanged')
         proc = dict(self.store.data['processor'], screen_shift='off')
         pl = self.screen.placements()
-        self.assertEqual([r for r, _ in pl], [2.0, 2.2, 2.35, 2.39, 2.4, 2.55, 2.76], 'still wider')
+        self.assertEqual([r for r, _ in pl], [1.85, 1.9, 2.0, 2.2, 2.35, 2.39, 2.4, 2.55, 2.76], 'still wider')
         for r, q in pl:
             self.assertEqual(q, vpapi.screen_placement('ratio', r, proc), r)
             x, y, w, h = q['window']
-            self.assertAlmostEqual(w, 1.0, places=4, msg=r)               # still the screen's width
+            if r >= 1.9:
+                self.assertAlmostEqual(w, 1.0, places=4, msg=r)           # still the screen's width
             self.assertAlmostEqual(y + h / 2, 0.5, places=4, msg=r)       # centred, not shifted
         self.screen.set_client({'wider_shift': True})
         x, y, w, h = dict(self.screen.placements())[2.39]['window']
@@ -655,7 +668,7 @@ class PlacementTest(unittest.TestCase):
                 f.write(v + '\n')
 
     def test_placed_ratios_follow_the_screen(self):
-        self.assertEqual(sorted(self.screen.placed), [200, 220, 235, 239, 240, 255, 276])
+        self.assertEqual(sorted(self.screen.placed), [185, 190, 200, 220, 235, 239, 240, 255, 276])
         self.screen.set_client({'follow_wider': False})
         self.assertEqual(self.screen.placed, frozenset())
 
@@ -687,9 +700,9 @@ class PlacementTest(unittest.TestCase):
     def test_ratios_with_the_same_placement_tell_nothing(self):
         self.tmwrite(aspect_next='1 100 178 100 1', aspect_now='178 100 100')
         self.pl.poll()
-        self.tmwrite(aspect_next='2 300 185 280 1', aspect_now='178 100 280')
-        self.assertEqual(self.pl.poll(), [], '1.85: the Screen\'s own placement, as 1.78')
-        self.tmwrite(aspect_next='2 300 185 300 1', aspect_now='185 300 300')
+        self.tmwrite(aspect_next='2 300 166 280 1', aspect_now='178 100 280')
+        self.assertEqual(self.pl.poll(), [], '1.66: not wider, the Screen\'s own placement, as 1.78')
+        self.tmwrite(aspect_next='2 300 166 300 1', aspect_now='166 300 300')
         self.assertEqual(self.pl.poll(), [])
 
     def test_no_look_ahead_tells_shown_only(self):

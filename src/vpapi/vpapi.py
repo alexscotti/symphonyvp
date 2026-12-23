@@ -3269,10 +3269,12 @@ class Screen:
         """The placement of each standard ratio, for tonemap.ko's switching on
         the frame (vpin hands them on): while the mode is on, Aspect Ratio
         Switching is not off and no controller has set the ratio. With a
-        controller's ratio and `follow_wider`, only the ratios wider than both
-        it and the screen (a picture letterboxed on the screen): a frame
-        found that wide is placed as its own ratio, every other frame as the
-        controller's; `wider_shift` false centres those (no Screen Shift).
+        controller's ratio and `follow_wider`, only the ratios wider than it:
+        a frame found that wide is placed as its own ratio, every other frame
+        as the controller's; `wider_shift` false centres those (no Screen
+        Shift). (Until 2026-12-23 only the ratios wider than the screen too:
+        on a 2.40 screen the 2.35 scenes of a 1.78 film stayed in the 16:9
+        window, small, their bars not cropped.)
         Else none: every frame is laid out the one way (the
         geometry file). A frame of a ratio not listed keeps that one way."""
         st = st or self.state()
@@ -3283,10 +3285,9 @@ class Screen:
         if st['source'] == 'controller':
             if not st['follow_wider']:
                 return []
-            sr = screen_rect(st['mode'], proc)
-            if sr is None:
+            if screen_rect(st['mode'], proc) is None:
                 return []
-            floor = max(st['picture_ratio'], sr[1]) * 1.005
+            floor = st['picture_ratio'] * 1.005
             wp = proc if st['wider_shift'] else dict(proc, screen_shift='off')
             return [(r, screen_placement(st['mode'], r, wp)) for r in KNOWN_RATIOS if r > floor]
         return [(r, screen_placement(st['mode'], r, proc)) for r in KNOWN_RATIOS]
@@ -3326,7 +3327,7 @@ class Screen:
         and/or `whole_frame` (true: the whole 16:9 frame, never cropped,
         whatever the ratio and Narrower Pictures; for a controller's own
         menus) and/or `follow_wider` (true: with a picture_ratio, the frames
-        the box finds wider than it and the screen placed as their own ratio;
+        the box finds wider than it placed as their own ratio;
         a film mixing ratios) and/or `wider_shift` (false: those frames
         centred rather than moved by the Screen Shift). A key not given is
         kept."""

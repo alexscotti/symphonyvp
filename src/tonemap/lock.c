@@ -17,8 +17,9 @@
  *   /sys/module/tonemap/parameters/lock        1 (default): hold; 0: the fraction as the driver set it
  *   /sys/module/tonemap/parameters/lock_state  "<state> phase P want W period T trim N ppb frac F base B steps S ..."
  * state: idle (no frames, or lock 0), apart (the input and the output are of
- * different rates: nothing to hold), locked, limit (the trim is at its most:
- * the clocks are further apart than it reaches, or the fraction at its end).
+ * different rates: nothing to hold), locked, limit (the trim has been at its
+ * most for two minutes: the clocks are further apart than it reaches; or the
+ * fraction is at its end).
  * steps: frames taken half a period or more off the one before, since the
  * module was loaded, and the last one's size, the time since the frame
  * before it, and the frames held then.
@@ -43,6 +44,7 @@
 #define LOCK_PLL_M(ctrl0) ((ctrl0) & 0x1ff)
 #define LOCK_TICK_MS 500
 #define LOCK_MIN_FRAMES 4	/* in a tick, to judge the phase by */
+#define LOCK_LIMIT_TICKS 240	/* at the most trim this long (2 minutes): not a start's pull to its place */
 
 static bool lock = true;
 module_param(lock, bool, 0644);
@@ -69,6 +71,7 @@ static struct {
 static bool have_base, held;	/* held: a place to hold has been chosen */
 static u32 base, ctrl0, wrote, want;
 static s32 trim;
+static u32 at_most;		/* ticks in a row with the trim at its most */
 static ktime_t last_tick;
 
 void lock_sample(u32 taken_us, u32 duration, u32 queued)
@@ -194,8 +197,13 @@ static void lock_tick(struct work_struct *w)
 		}
 		err = lock_wrap((s32)phase - (s32)want, period);
 		trim = lock_trim(trim, err, dt);
-		state = trim >= LOCK_MAX_PPB || trim <= -LOCK_MAX_PPB ? "limit" : "locked";
+		/* a start found near an end is pulled to its place at the most
+		 * trim for a minute or so: that is the lock at work */
+		at_most = trim >= LOCK_MAX_PPB || trim <= -LOCK_MAX_PPB ? at_most + 1 : 0;
+		state = at_most > LOCK_LIMIT_TICKS ? "limit" : "locked";
 	}
+	if (!held)
+		at_most = 0;
 	fits = pll_trim();
 	if (!fits && held)
 		state = "limit";

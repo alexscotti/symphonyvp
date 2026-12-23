@@ -91,7 +91,9 @@ static inline s32 lock_trim(s32 trim_ppb, s32 err_us, u32 dt_ms)
 
 /* The PLL's fraction for a trim: m is its whole multiplier, base the
  * fraction the driver set. false when the fraction cannot hold the trim (it
- * stops at its end: the whole multiplier is never touched while it runs). */
+ * stops at its end: the whole multiplier is never touched while it runs).
+ * The driver's fraction is 0 for the 27 MHz modes at 59.94 only (480p,
+ * hdmitx21 hw_t7.c): there the output can be made faster and not slower. */
 static inline bool lock_frac(u32 m, u32 base, s32 trim_ppb, u32 *frac)
 {
 	s64 mult = ((s64)m << LOCK_FRAC_BITS) + base, d = mult * trim_ppb, v;

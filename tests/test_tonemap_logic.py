@@ -139,7 +139,7 @@ class TonemapLogicTest(unittest.TestCase):
 
     def test_tunnel_frame_bars(self):
         for n in ('fb_letterbox', 'fb_shifted', 'fb_subtitle_in_bar', 'fb_pillarbox', 'fb_all_black',
-                  'fb_edges_film', 'fb_edges_text'):
+                  'fb_edges_film', 'fb_edges_text', 'fb_edges_soft_border'):
             with self.subTest(n):
                 self.check(n)
 

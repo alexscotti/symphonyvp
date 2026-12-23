@@ -56,6 +56,8 @@ static inline u32 fb_col_lit(fb_luma_fn luma, void *ctx, u32 x, u32 y0, u32 y1, 
 	return n ? lit * 255 / n : 0;
 }
 
+#define FB_EDGE_DEEP	3
+
 /* The picture's edges: how much of its first row inside the top bar, its
  * last above the bottom one and its first and last columns is lit (0-255
  * each: edge[4], top bottom left right). A film's picture is lit along most
@@ -66,12 +68,24 @@ static inline void fb_edges(fb_luma_fn luma, void *ctx, u32 w, u32 h, u32 xstep,
 {
 	u32 t = bars[0], b = bars[1], l = bars[2], r = bars[3];
 
-	u32 k;
+	u32 k, i, v;
 
-	edge[0] = t < h ? fb_row_lit(luma, ctx, w, t, xstep, black) : 0;
-	edge[1] = b < h ? fb_row_lit(luma, ctx, w, h - 1 - b, xstep, black) : 0;
-	edge[2] = l < w ? fb_col_lit(luma, ctx, l, t, h - b, ystep, black) : 0;
-	edge[3] = r < w ? fb_col_lit(luma, ctx, w - 1 - r, t, h - b, ystep, black) : 0;
+	/* The most lit of the FB_EDGE_DEEP rows (columns) from the edge inward:
+	 * the first one may be the bar's soft border, half a row of picture
+	 * (The Dark Knight 29:12, the copy's rows 4 of the frame's: bottom bar
+	 * 276 instead of 280 and that row lit along 1 of 255, on every other
+	 * frame of a scope scene, which the look-ahead then took 24 s late). */
+	edge[0] = edge[1] = edge[2] = edge[3] = 0;
+	for (i = 0; i < FB_EDGE_DEEP; i++) {
+		if (t + i < h && (v = fb_row_lit(luma, ctx, w, t + i, xstep, black)) > edge[0])
+			edge[0] = v;
+		if (b + i < h && (v = fb_row_lit(luma, ctx, w, h - 1 - b - i, xstep, black)) > edge[1])
+			edge[1] = v;
+		if (l + i < w && (v = fb_col_lit(luma, ctx, l + i, t, h - b, ystep, black)) > edge[2])
+			edge[2] = v;
+		if (r + i < w && (v = fb_col_lit(luma, ctx, w - 1 - r - i, t, h - b, ystep, black)) > edge[3])
+			edge[3] = v;
+	}
 	for (k = 0; k < 4; k++)		/* 0 is "not measured" to aspect_math.h */
 		if (!edge[k])
 			edge[k] = 1;

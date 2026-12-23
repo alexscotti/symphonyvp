@@ -11,7 +11,7 @@ static int fails;
 	else { fails++; printf("FAIL %s: ", name); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 static u32 W = 1920, H = 1080, px0, px1, py0, py1, sub[4];
-static int sub_on, dark;
+static int sub_on, dark, soft;
 
 static unsigned int luma(void *c, u32 x, u32 y)
 {
@@ -19,6 +19,8 @@ static unsigned int luma(void *c, u32 x, u32 y)
 		return 235;
 	if (dark || x < px0 || x >= px1 || y < py0 || y >= py1)
 		return 16;
+	if (soft && (y == py0 || y == py1 - 1))		/* the border row: a few samples lit */
+		return x % 400 < 12 ? 60 : 16;
 	return 40 + (x * 7 + y * 3) % 150;
 }
 
@@ -53,6 +55,16 @@ int main(void)
 		fb_edges(luma, NULL, W, H, 4, 8, 28, v, e);
 		CHECK("fb_edges_text", v[0] == 300 && e[0] > 0 && e[0] < 80, "top %u edge %u", v[0], e[0]);
 		dark = 0; sub_on = 0;
+	}
+	{
+		/* a soft border: the picture's first row hardly lit, the next ones all */
+		u32 v[4], e[4];
+
+		px0 = 0; px1 = 1920; py0 = 140; py1 = 940; soft = 1;
+		fb_bars(luma, NULL, W, H, 4, 8, 28, v);
+		fb_edges(luma, NULL, W, H, 4, 8, 28, v, e);
+		CHECK("fb_edges_soft_border", v[0] == 140 && e[0] > 240 && e[1] > 240, "top %u edges %u %u", v[0], e[0], e[1]);
+		soft = 0;
 	}
 	dark = 1;
 	{

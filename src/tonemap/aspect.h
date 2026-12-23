@@ -3,7 +3,8 @@
  * once by tonemap_main.c after fbars.h).
  *
  * Every captured frame's bars (fbars.h reads each one while aspect_hold is
- * set) go through aspect_math.h's decision while the frame is still in the
+ * set; a standard Dolby Vision frame names its own in its metadata, asp_named)
+ * go through aspect_math.h's decision while the frame is still in the
  * look-ahead hold. A new ratio is taken from its first frame once it has held
  * for aspect_hold frames (twice that when it brings more bars), so with a
  * look-ahead longer than that the frame where the film changes ratio has not
@@ -34,7 +35,8 @@
  *                 switch whose first frame is after the frame shown is still
  *                 in the look-ahead: it shows <first frame> - <frame shown>
  *                 frames from now (a masking controller starts early on it)
- *   aspect_stats  counts: frames read, switches, frames placed, unplaced
+ *   aspect_stats  counts: frames read, switches, frames placed, unplaced,
+ *                 and of those read the ones a Dolby Vision frame named
  *   aspect_reads  the last ASP_READS readings, oldest first: "<seq> <t> <b>
  *                 <l> <r>" a line, "<seq> black" for a black frame
  *
@@ -121,6 +123,22 @@ static void asp_feed(u32 seq, const struct asp_reading *rd)
 		asp_switches++;
 	}
 	spin_unlock_irqrestore(&asp_lock, flags);
+}
+
+/* dvmeta.c's thread: the bars captured frame `seq` of a standard Dolby Vision
+ * input names itself (its metadata's level 5: left right top bottom, pixels
+ * of the w x h frame). The picture is not luma, so no frame is read
+ * (fbars.h); the film's own word for its bars is the reading instead, and the
+ * ratio is decided in the look-ahead the same way. A frame that names none
+ * is not a reading. */
+static unsigned long asp_named_n;
+void asp_named(u32 seq, const u32 *lrtb, u32 w, u32 h)
+{
+	struct asp_reading rd = { .known = true, .w = w, .h = h,
+				  .t = lrtb[2], .b = lrtb[3], .l = lrtb[0], .r = lrtb[1] };
+
+	asp_named_n++;
+	asp_feed(seq, &rd);
 }
 
 /* The ratio decided for captured frame `seq` (0: none). Called with asp_lock. */
@@ -263,8 +281,8 @@ MODULE_PARM_DESC(aspect_place, "placements by ratio, from vpin: <gen>;<r> <crop 
 
 static int aspect_stats_get(char *buf, const struct kernel_param *kp)
 {
-	return scnprintf(buf, PAGE_SIZE, "read %lu switches %lu placed %lu unplaced %lu\n",
-			 asp_reads, asp_switches, asp_placed, asp_unplaced);
+	return scnprintf(buf, PAGE_SIZE, "read %lu switches %lu placed %lu unplaced %lu named %lu\n",
+			 asp_reads, asp_switches, asp_placed, asp_unplaced, asp_named_n);
 }
 
 static const struct kernel_param_ops aspect_stats_ops = { .get = aspect_stats_get };

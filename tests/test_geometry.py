@@ -587,6 +587,21 @@ class AspectSwitchTest(unittest.TestCase):
         self.store.change(lambda d: d['processor'].update(aspect_switch='off'))
         self.assertEqual(self.placements(), [], 'switching off')
 
+    def test_dolby_vision_takes_the_lookahead_ratio(self):
+        # a standard Dolby Vision input whose frames name their bars: decided ahead, seen through the crop
+        aspect = vpapi.Aspect(tonemap_params=self.tm)
+        self.tmwrite(in_state='dv 3840x2160', bars_state='found 3840x2160', bars='280 280 0 0', frames='10',
+                     crop='280 0 280 0', aspect_hold='4', aspect_now='240 50 60')
+        st = aspect.update(now=100)
+        self.assertEqual((st['state'], st['ratio'], st['source']), ('detected', 2.4, 'lookahead'))
+        self.tmwrite(aspect_now='178 900 905', frames='11')
+        st = aspect.update(now=101)
+        self.assertEqual((st['state'], st['ratio'], st['source']), ('detected', 1.78, 'lookahead'),
+                         'the picture opens up behind the crop: found, not "cropped"')
+        self.tmwrite(aspect_now='0 0 0', frames='12')                # no bars named: the search again
+        st = aspect.update(now=102)
+        self.assertEqual(st['state'], 'cropped')
+
     def test_aspect_takes_the_lookahead_ratio(self):
         aspect = vpapi.Aspect(tonemap_params=self.tm)
         self.tmwrite(in_state='found 3840x2160', in_bars='280 280 0 0 3840x2160', in_cycles='1',

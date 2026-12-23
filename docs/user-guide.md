@@ -382,6 +382,11 @@ included, with less to go on the shorter it is (a change to more black bars
 is never taken on one frame alone). Off: a new ratio is taken once the bars have shown
 it for a few seconds.
 
+A standard (TV-led) Dolby Vision picture is not read for its bars: the box
+takes the bars each frame names in its own metadata, and switches on the
+frame the same way. A film whose metadata names none is followed a few
+seconds late, by the bars found on the picture shown.
+
 Switch to Narrower Ratios (Off by default): a picture that fills the 16:9
 frame is never taken for a narrower one (1.66, 1.37, 1.33), because the dark
 sides of a 16:9 picture look like that far more often than a film turns

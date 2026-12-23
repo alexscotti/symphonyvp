@@ -93,7 +93,8 @@ int main(void)
 	CHECK("asp_snap_sticks", asp_snap(2395, 240) == 240 && asp_snap(2395, 0) == 239, "%u %u", asp_snap(2395, 240), asp_snap(2395, 0));
 	CHECK("asp_snap_none", asp_snap(2050, 0) == 0 && asp_snap(3310, 0) == 0, "");
 	CHECK("asp_pillarbox", asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 0, 0, 240, 240 }), 0) == 133, "");
-	CHECK("asp_one_side_no_pillarbox", asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 0, 0, 240, 0 }), 0) == 178, "");
+	CHECK("asp_one_side_no_pillarbox", asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 0, 0, 240, 0 }) == 0 &&
+	      asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 0, 0, 1, 3 }), 0) == 178, "");
 
 	/* 0:50-0:56: 2.40 opening titles, dark shots reaching into the bottom bar,
 	 * black, then the IMAX picture (1.78) from its first frame */
@@ -343,7 +344,21 @@ int main(void)
 				got |= asp_step(&s, seq++, &drift, 4, 24, 144, true, &f);
 			}
 			CHECK("asp_moving_edges_no_bars", !got, "got %u", got);
-			CHECK("asp_uneven_sides_smaller_twice", asp_snap(asp_ratio1000(&uneven), 0) == 178, "%u", asp_ratio1000(&uneven));
+			CHECK("asp_uneven_sides_no_ratio", asp_ratio1000(&uneven) == 0, "%u", asp_ratio1000(&uneven));
+		}
+		/* a scope picture dark at both sides reads 2.20: more bars, not fewer
+		 * (Tron: Legacy 1:35), so never without a cut nor on 4 frames */
+		{
+			struct asp_reading dark = { true, false, 3840, 2160, 263, 263, 115, 115 };
+			struct asp_reading sc = { true, false, 3840, 2160, 263, 263, 0, 0 };
+
+			memset(&s, 0, sizeof(s));
+			seq = 0; got = 0;
+			for (i = 0; i < 20; i++)
+				asp_step(&s, seq++, &sc, 4, 24, 144, true, &f);
+			for (i = 0; i < 7; i++)
+				got |= asp_step(&s, seq++, &dark, 4, 24, 144, true, &f);
+			CHECK("asp_sides_in_scope_are_more_bars", !got && s.cur == 235, "got %u", got);
 		}
 		/* off */
 		memset(&s, 0, sizeof(s));

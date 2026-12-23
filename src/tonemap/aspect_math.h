@@ -4,8 +4,8 @@
  * real films (tests/data/tdk_bars_*.txt).
  *
  * Each captured frame's bars (fbars.h) are a reading: the picture is the
- * frame less the top and bottom bars, and less the left and right ones when
- * both are there (a pillarbox is centred; a dark edge on one side is no bar).
+ * frame less the top and bottom bars, and less the left and right ones (a
+ * pillarbox is centred too: sides that differ are no ratio).
  * The top and bottom bars are a film's when they are the same (within
  * 1/ASP_EVEN of the height). Bars that differ are no ratio: a subtitle in the
  * bottom bar of a 2.40 film, ending 57 to 78 rows above the foot of a 1080
@@ -66,6 +66,7 @@ struct asp_state {
 	bool have_prev, prev_black;
 	u32 pt, pb, pl, pr;	/* the last reading's bars */
 	u32 cb[4], sb[4];	/* the bars the candidate and the slow one started on */
+	u32 ub[4];		/* the bars of the ratio taken */
 };
 
 /* Are a reading's bars the ones in `at` (top bottom left right), each within
@@ -77,6 +78,18 @@ static inline bool asp_same(const struct asp_reading *rd, const u32 *at)
 	u32 dl = rd->l > at[2] ? rd->l - at[2] : at[2] - rd->l, dr = rd->r > at[3] ? rd->r - at[3] : at[3] - rd->r;
 
 	return dt <= tv && db <= tv && dl <= th && dr <= th;
+}
+
+/* Does a reading have more bars than `at`: any of them deeper (beyond
+ * ASP_SAME)? Not by the ratios: a scope picture dark at both sides reads
+ * 2.20, nearer the frame's ratio than 2.35, with more of the frame black
+ * (Tron: Legacy 1:35: bars 263 263 and sides 115 960, taken as fewer bars
+ * in 4 frames without a cut). */
+static inline bool asp_deeper(const struct asp_reading *rd, const u32 *at)
+{
+	u32 tv = rd->h / ASP_SAME > 2 ? rd->h / ASP_SAME : 2, th = rd->w / ASP_SAME > 2 ? rd->w / ASP_SAME : 2;
+
+	return rd->t > at[0] + tv || rd->b > at[1] + tv || rd->l > at[2] + th || rd->r > at[3] + th;
 }
 
 static inline void asp_bars_of(const struct asp_reading *rd, u32 *at)
@@ -95,16 +108,14 @@ static inline u32 asp_ratio1000(const struct asp_reading *rd)
 {
 	u32 near = rd->l < rd->r ? rd->l : rd->r, far = rd->l < rd->r ? rd->r : rd->l;
 	u32 wide = rd->w / ASP_EVEN > 2 ? rd->w / ASP_EVEN : 2;
-	/* a pillarbox is centred: bars that differ are the smaller one twice
-	 * (the picture is dark at the other edge) */
-	u32 side = far - near <= wide ? near + far : 2 * near;
+	u32 side = near + far;
 	u32 even = rd->h / ASP_EVEN > 2 ? rd->h / ASP_EVEN : 2;
 	u32 lo = rd->t < rd->b ? rd->t : rd->b, hi = rd->t < rd->b ? rd->b : rd->t;
 	u32 pw, ph;
 
 	if (rd->t + rd->b >= rd->h || side >= rd->w)
 		return 0;
-	if (hi - lo > even)			/* not centred: one edge of the picture is dark */
+	if (hi - lo > even || far - near > wide)	/* not centred: one edge of the picture is dark */
 		return 0;
 	pw = rd->w - side;
 	ph = rd->h - rd->t - rd->b;
@@ -132,15 +143,6 @@ static inline u32 asp_snap(u32 r1000, u32 cur)
 	return best_off <= ASP_SNAP ? best : 0;
 }
 
-/* Does a picture of ratio `to` leave more of a frame of ratio `frame` black
- * than one of `from` (all x100)? */
-static inline bool asp_more_bars(u32 from, u32 to, u32 frame)
-{
-	u32 df = from > frame ? from * 1000 / frame : frame * 1000 / from;
-	u32 dt = to > frame ? to * 1000 / frame : frame * 1000 / to;
-
-	return dt > df;
-}
 
 static inline u32 asp_absdiff(u32 a, u32 b)
 {
@@ -156,7 +158,7 @@ static inline u32 asp_absdiff(u32 a, u32 b)
 static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_reading *rd,
 			   u32 hold, u32 ahead, u32 slow, bool narrow, u32 *from)
 {
-	u32 r, r1000, need, move, frame;
+	u32 r, r1000, need, move;
 	bool jump, more;
 
 	if (!hold || !rd->known || !rd->w || !rd->h)
@@ -193,8 +195,7 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 	/* a film's bars stand still: the dark edges of a picture that add up
 	 * to a ratio move with it, a column or a row a frame (The Fountain
 	 * 4:02: left 79 78 77 75 74 73 72 71 over the 8 frames that took 1.66) */
-	frame = (u32)((u64)rd->w * 100 / rd->h);
-	more = s->cur && asp_more_bars(s->cur, r, frame);
+	more = s->cur && asp_deeper(rd, s->ub);
 	if (s->cand == r && asp_same(rd, s->cb)) {
 		s->cand_n++;
 	} else if (jump || !more) {
@@ -221,8 +222,10 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 		need = max_t(u32, ahead, more ? 2 : 1);
 	if (s->cand && s->cand_n >= need) {
 		*from = s->cand_from;
+		memcpy(s->ub, s->cb, sizeof(s->ub));
 	} else if (slow && s->slow_n >= slow) {
 		*from = s->slow_from;
+		memcpy(s->ub, s->sb, sizeof(s->ub));
 	} else {
 		return 0;
 	}

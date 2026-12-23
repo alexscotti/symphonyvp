@@ -146,14 +146,18 @@ static void in_bars_frame(const struct vframe_s *vf, u32 seq)
 	bool usable = !(vf->type & VIDTYPE_INTERLACE) && vf->height <= vf->width;
 
 	if (dvmeta_takes((struct vframe_s *)vf)) {
-		/* standard Dolby Vision: no luma to read; the tone mapper's bars
-		 * (the ones its picture names) stand instead (vpapi) */
+		/* standard Dolby Vision: nothing for the histogram to count as
+		 * luma; the tone mapper's bars (the ones its picture names) are
+		 * the ones reported (vpapi). For aspect ratio switching each
+		 * frame's intensity is read from memory (fbars.h). */
+		if (READ_ONCE(aspect_hold))
+			fbars_frame((struct vframe_s *)vf, seq, true);
 		inbars_frame(vf->width, vf->height, false, 0, h->gamma);
 		scnprintf(in_state, sizeof(in_state), "dv %ux%u", vf->width, vf->height);
 		in_bars[0] = 0;
 		return;
 	}
-	if (fbars_frame((struct vframe_s *)vf, seq))		/* a tunnel frame: read from memory */
+	if (fbars_frame((struct vframe_s *)vf, seq, false))		/* a tunnel frame: read from memory */
 		usable = false;
 	inbars_frame(vf->width, vf->height, usable, h->pixel_sum, h->gamma);
 	if (++in_n % 24 == 0)

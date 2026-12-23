@@ -2928,8 +2928,8 @@ class Aspect:
     ratio once it has been the same for STABLE_S.
 
     With Aspect Ratio Switching on (tonemap.ko's aspect_hold), the input's
-    ratio (a standard Dolby Vision input's too, when its frames name their
-    bars: the metadata's level 5) is tonemap.ko's instead (aspect_now: the ratio of the frame shown,
+    ratio (a standard Dolby Vision input's too: its frames' intensity is
+    read) is tonemap.ko's instead (aspect_now: the ratio of the frame shown,
     decided frame by frame in the look-ahead, from the frame it starts on;
     `source` lookahead), as soon as it has one; the bars are still reported.
 
@@ -3105,14 +3105,13 @@ class Aspect:
             return self._view('detected' if self.detected else 'searching', now)
         self._new_frame(w, h, 'tonemap')
         bars = _ints(self._param('bars'), 4)
-        # Aspect Ratio Switching: the frames name their own bars (the
-        # metadata's level 5) and tonemap.ko decides on them in the look-ahead,
-        # as for any other input; without them, the search below
+        # Aspect Ratio Switching: tonemap.ko reads each frame's intensity for
+        # its bars and decides in the look-ahead, as for any other input
         ahead = self._lookahead_ratio()
         if ahead is not None:
             self._take_ahead(now, ahead)
             return self._view('detected', now, bars=bars)
-        if self.ahead:                          # switching turned off, or the bars no longer named
+        if self.ahead:                          # switching turned off
             self._reset()
         held = 'detected' if self.detected else 'searching'
         if state[0] != 'found' or bars is None or w <= 0 or h <= 0:

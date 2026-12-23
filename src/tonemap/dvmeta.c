@@ -280,8 +280,6 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq, in
 			l1_of[seq % DV_L1_RING].h = h;
 			l1_of[seq % DV_L1_RING].d = d;
 			spin_unlock_irqrestore(&m_lock, flags);
-			if (d.has_bars)		/* aspect ratio switching, decided in the look-ahead */
-				asp_named(seq, d.bars, w, h);
 			/* the look-ahead's measurement of this frame, with its own figures */
 			if (dvm_matrices(payload, r, ma, mg) == 0)
 				capture_dv(phys, stride, w, h, seq, ma, mg, &d);

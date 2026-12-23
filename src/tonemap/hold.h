@@ -66,9 +66,6 @@ bool dvmeta_takes(struct vframe_s *vf);
  * pixels of the source's frame, w x h); false when it names none or is not
  * known. */
 bool dvmeta_bars_of(u32 seq, u32 *four, u32 *w, u32 *h);
-/* aspect.h: the bars a standard Dolby Vision frame names (left right top
- * bottom, pixels of the w x h frame), a reading for aspect ratio switching. */
-void asp_named(u32 seq, const u32 *lrtb, u32 w, u32 h);
 bool dvmeta_active(void);	/* such an input is being read */
 /* capture.c: such a frame measured from the stored picture (dvmeta.c's thread). */
 struct dvm_info;

@@ -40,6 +40,7 @@ static struct fb_job {
 	u32 seq;			/* the captured frame's count (aspect.h) */
 	u32 stride, w, h;		/* the stored picture read: bytes a line, pixels, lines */
 	u32 fw, fh;			/* the frame */
+	bool quiet;			/* a standard Dolby Vision frame: for aspect.h only */
 } fb_job;
 static bool fb_pending;
 static DEFINE_SPINLOCK(fb_lock);
@@ -95,14 +96,20 @@ static bool fb_p10(const struct vframe_s *vf)
 
 /* Interrupt context: a tunnel or compressed frame, if it is to be read (every
  * frame while aspect ratio switching is on: aspect.h decides on each).
- * true: it is one (the histogram's search is not for it). */
-static bool fbars_frame(struct vframe_s *vf, u32 seq)
+ * true: it is one (the histogram's search is not for it).
+ *
+ * `dv`: a standard (TV-led) Dolby Vision frame. It is stored the tunnel's
+ * way, whole, and the byte read as luma there is its intensity (I of I, P,
+ * T: capture.c's capture_dv reads the same byte for the tone mapper), black
+ * in a bar as luma is. Read only for aspect ratio switching: in_bars and
+ * in_state stay the tone mapper's ("dv", tonemap_main.c). */
+static bool fbars_frame(struct vframe_s *vf, u32 seq, bool dv)
 {
 	const struct canvas_config_s *c = &vf->canvas0_config[0];
 	struct fb_job j;
 	unsigned long flags;
 
-	bool tunnel = (vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) && (vf->type & VIDTYPE_VIU_444);
+	bool tunnel = dv || ((vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) && (vf->type & VIDTYPE_VIU_444));
 	bool p10 = !tunnel && fb_p10(vf);
 
 	if (!tunnel && !p10 && !(vf->type & VIDTYPE_COMPRESS))
@@ -119,6 +126,7 @@ static bool fbars_frame(struct vframe_s *vf, u32 seq)
 	j.w = vf->width;
 	j.h = vf->height;
 	j.seq = seq;
+	j.quiet = dv;
 	j.kind = tunnel ? FB_TUN : p10 ? FB_P10 : FB_DW;
 	if (j.kind == FB_P10) {				/* the whole frame */
 		j.fw = vf->width;
@@ -178,7 +186,8 @@ static void fb_measure(const struct fb_job *j)
 	if (!fb_bars(j->kind == FB_DW ? fb_luma_dw : j->kind == FB_P10 ? fb_luma_p10 : fb_luma, &f, j->w, j->h,
 		     max_t(u32, 2, j->w / 480), ys, READ_ONCE(in_black_code), bars)) {
 		fb_black++;
-		scnprintf(in_state, sizeof(in_state), "black %ux%u", j->fw, j->fh);
+		if (!j->quiet)
+			scnprintf(in_state, sizeof(in_state), "black %ux%u", j->fw, j->fh);
 		rd.black = true;
 		asp_feed(j->seq, &rd);
 		return;
@@ -194,9 +203,11 @@ static void fb_measure(const struct fb_job *j)
 	rd.l = bars[2];
 	rd.r = bars[3];
 	asp_feed(j->seq, &rd);
-	scnprintf(in_bars, sizeof(in_bars), "%u %u %u %u %ux%u", bars[0], bars[1], bars[2], bars[3], j->fw, j->fh);
-	scnprintf(in_state, sizeof(in_state), "found %ux%u", j->fw, j->fh);
-	WRITE_ONCE(in_cycles, in_cycles + 1);
+	if (!j->quiet) {
+		scnprintf(in_bars, sizeof(in_bars), "%u %u %u %u %ux%u", bars[0], bars[1], bars[2], bars[3], j->fw, j->fh);
+		scnprintf(in_state, sizeof(in_state), "found %ux%u", j->fw, j->fh);
+		WRITE_ONCE(in_cycles, in_cycles + 1);
+	}
 	fb_done++;
 	fb_ns += ktime_get_ns() - t0;
 }

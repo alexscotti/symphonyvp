@@ -967,6 +967,54 @@ class KernelSettingsTest(unittest.TestCase):
         self.store.follow_scaler()
         self.assertEqual(self.read(self.video, 'force_property_change'), '0')
 
+    def test_gpu_scaler_setting(self):
+        tm = os.path.join(self.tmp.name, 'tm')
+        os.makedirs(tm, exist_ok=True)
+        with open(os.path.join(tm, 'gs'), 'w') as f:
+            f.write('0\n')
+        self.store.change(lambda d: d['processor'].update(lookahead_unit='frames', lookahead=12))
+        self.assertEqual(self.read(self.run, 'scaler'), 'hardware')
+        self.assertEqual(self.read(tm, 'gs'), '0')
+        self.assertEqual(self.store.lookahead_frames(24), 12)
+        self.store.change(lambda d: d['processor'].update(scaler='gpu', gpu_sharpness=7))
+        self.assertEqual(self.read(self.run, 'scaler'), 'gpu', 'vpin stores frames whole')
+        self.assertEqual(self.read(self.run, 'scale.conf'), 'sharpness=7')
+        self.assertEqual(self.read(tm, 'gs'), '1')
+        self.assertEqual(self.store.lookahead_frames(24), 12)
+        # less look-ahead than the GPU scaler needs: its four frames are held
+        self.store.change(lambda d: d['processor'].update(lookahead=0))
+        self.assertEqual(self.store.lookahead_frames(24), vpapi.GPU_SCALER_FRAMES)
+        self.assertEqual(self.read(tm, 'gs'), '1')
+        self.store.change(lambda d: d['processor'].update(lookahead_unit='time', lookahead_ms=50))
+        self.assertEqual(self.store.lookahead_frames(24), vpapi.GPU_SCALER_FRAMES, '50 ms is one frame at 24')
+        self.assertEqual(self.store.lookahead_frames(60), vpapi.GPU_SCALER_FRAMES, '... three at 60')
+        # Bypass and Low Latency: no look-ahead, so no GPU scaler
+        self.store.change(lambda d: d['processor'].update(processing='bypass'))
+        self.assertEqual(self.store.lookahead_frames(24), 0)
+        self.assertEqual(self.read(tm, 'gs'), '0')
+        self.store.change(lambda d: d['processor'].update(processing='on'))
+        self.assertEqual(self.read(tm, 'gs'), '1')
+        self.store.low_latency({'seconds': 30})
+        self.assertEqual(self.store.lookahead_frames(24), 0)
+        self.store.write_kernel(self.store.active())
+        self.assertEqual(self.read(tm, 'gs'), '0')
+        self.store.low_latency({'seconds': 0})
+        self.store.change(lambda d: d['processor'].update(scaler='hardware'))
+        self.assertEqual((self.read(self.run, 'scaler'), self.read(tm, 'gs')), ('hardware', '0'))
+
+    def test_scaler_status(self):
+        tm = os.path.join(self.tmp.name, 'tm')
+        os.makedirs(tm, exist_ok=True)
+        os.makedirs(self.run, exist_ok=True)
+        self.assertEqual(vpapi.scaler_view('hardware', self.run, tm), {'setting': 'hardware'})
+        with open(os.path.join(tm, 'gs_state'), 'w') as f:
+            f.write('client 1 jobs 7745 done 7738 shown 7734 late 3 moved 2 full 0 mean_us 10205 last: given out\n')
+        with open(os.path.join(self.run, 'scale.json'), 'w') as f:
+            f.write('{"frames": 424, "mean_ms": 6.39, "max_ms": 19.75, "sharpness": 0.0, "last": "x"}')
+        self.assertEqual(vpapi.scaler_view('gpu', self.run, tm),
+                         {'setting': 'gpu', 'daemon': True, 'given': 7745, 'made': 7738, 'shown': 7734, 'late': 3,
+                          'moved': 2, 'mean_ms': 10.2, 'last': 'given out', 'sharpness': 0.0, 'max_ms': 19.75})
+
     def test_edge_smoothing_bit(self):
         reg = os.path.join(self.tmp.name, 'pq_reg_rw')
         with open(reg, 'w') as f:

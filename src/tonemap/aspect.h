@@ -70,10 +70,13 @@ static unsigned long asp_reads, asp_switches, asp_placed, asp_unplaced;
 static struct { u32 seq; u16 t, b, l, r; u8 edge[4]; bool black; } asp_rd[ASP_READS];
 
 /* the placements: ratio -> tag (0: none) and its crop, for the measuring window */
-#define ASP_PLACES 16
+/* 13: the standard ratios vpapi knows. Their tags take the kernel's slots
+ * 0-12 and 16-28; gs.c has the rest. */
+#define ASP_PLACES 13
 static struct asp_place {
 	u32 ratio, tag;
-	int crop[4];
+	int crop[4], win[4];
+	u32 mode;
 } asp_places[ASP_PLACES];
 static unsigned int asp_n_places;
 static u32 asp_gen;
@@ -215,7 +218,52 @@ void hold_frame_out(struct vframe_s *vf, u32 seq)
 /* window.h: the crop of the frame shown (the placement's, else vpin's `crop`). */
 static const char *crop_now(void)
 {
+	static char crop_gs[48];
+	int c[4];
+
+	if (gs_shown_frame(c)) {	/* the GPU scaler's frame: only its sides are cropped */
+		scnprintf(crop_gs, sizeof(crop_gs), "%d %d %d %d", c[0], c[1], c[2], c[3]);
+		return crop_gs;
+	}
 	return READ_ONCE(crop_is_placed) ? crop_placed : crop;
+}
+
+/* gs.c (hold.h): how captured frame `seq` is placed when it is shown: as
+ * hold_frame_out decides, a ratio's placement while those are in use, else
+ * the video layer's own (vpin's crop and window). */
+static char layer_window[64];
+bool tm_place_for(u32 seq, int *crop4, int *win4, u32 *mode)
+{
+	unsigned long flags;
+	unsigned int i;
+	bool found = false;
+	int x0, y0, x1, y1;
+	u32 r;
+
+	spin_lock_irqsave(&asp_lock, flags);
+	if (READ_ONCE(aspect_hold)) {
+		r = asp_ratio_for_locked(seq);
+		for (i = 0; r && i < asp_n_places; i++)
+			if (asp_places[i].ratio == r) {
+				memcpy(crop4, asp_places[i].crop, sizeof(asp_places[i].crop));
+				memcpy(win4, asp_places[i].win, sizeof(asp_places[i].win));
+				*mode = asp_places[i].mode;
+				found = true;
+				break;
+			}
+	}
+	spin_unlock_irqrestore(&asp_lock, flags);
+	if (found)
+		return true;
+	if (sscanf(crop, "%d %d %d %d", &crop4[0], &crop4[1], &crop4[2], &crop4[3]) != 4)
+		return false;
+	if (sscanf(layer_window, "%d %d %d %d %u", &x0, &y0, &x1, &y1, mode) != 5 || x1 < x0 || y1 < y0)
+		return false;
+	win4[0] = x0;
+	win4[1] = y0;
+	win4[2] = x1 - x0 + 1;
+	win4[3] = y1 - y0 + 1;
+	return true;
 }
 
 /* aspect_place written: the placements, each set in the kernel under a new tag. */
@@ -246,6 +294,8 @@ static int aspect_place_set(const char *val, const struct kernel_param *kp)
 		/* two banks of slots, so the frames still naming the last ones keep them */
 		p[n].tag = (gen << 8) | (n + (gen & 1 ? 16 : 0));
 		memcpy(p[n].crop, crop, sizeof(crop));
+		memcpy(p[n].win, win, sizeof(win));
+		p[n].mode = mode;
 		vp_place_set(p[n].tag, crop, win, mode);
 		n++;
 	}

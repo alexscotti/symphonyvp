@@ -315,6 +315,7 @@ static void route_dv_to_video(void)
 #define VIDEO_CROP "/sys/class/video/crop"                 /* top left bottom right */
 #define SCREEN_MODE "/sys/class/video/screen_mode"
 #define TONEMAP_CROP "/sys/module/tonemap/parameters/crop"
+#define TONEMAP_WINDOW "/sys/module/tonemap/parameters/layer_window"	/* x0 y0 x1 y1 mode: for its GPU scaler */
 #define TONEMAP_PLACE "/sys/module/tonemap/parameters/aspect_place"
 #define PLACEMENTS "/run/symphonyvp/placements"
 #define STEREO "/run/symphonyvp/stereo"
@@ -323,6 +324,12 @@ static void route_dv_to_video(void)
  * it; "16:9" (or no file), 3840 x 2160. Read at each mode set; a change sets
  * the mode again. */
 #define PANEL "/run/symphonyvp/panel"
+/* vpapi's Scaler setting: "gpu": frames are stored whole and not compressed
+ * (10-bit 4:2:2), as tonemap.ko's GPU scaler needs them; anything else, or no
+ * file: as the device tree has it (2160p compressed with a small copy beside
+ * it, and 4:2:2 through the 12-bit tunnel). Read at each capture start; a
+ * change starts the capture again. */
+#define SCALER "/run/symphonyvp/scaler"
 /* The output's colour depth (from vpapi): "8", "10" or "12", else the
  * driver's own choice. Read at each mode set; a change sets the mode again. */
 #define OUT_DEPTH "/run/symphonyvp/output_depth"
@@ -1261,6 +1268,29 @@ static void apply_placements(int force)
 	logf_("vpin: aspect placements: %d%s", n, n ? "" : " (none: the layer's own placement)");
 }
 
+/* The video layer's window and screen mode told to tonemap.ko (its GPU
+ * scaler places its own frames by them): the axis as set, or the whole output
+ * for "0 0 0 0". Written again whenever it differs, an output mode's new size
+ * included. */
+static void tell_window(const char *axis, int mode, int force)
+{
+	static char last[80];
+	char msg[80], res[64];
+	long a[4];
+	int w = 0, h = 0;
+
+	if (access(TONEMAP_WINDOW, W_OK) != 0 || sscanf(axis, "%ld %ld %ld %ld", &a[0], &a[1], &a[2], &a[3]) != 4)
+		return;
+	if (!a[0] && !a[1] && !a[2] && !a[3]) {
+		if (read_file(VIDEO_RES, res, sizeof(res)) < 0 || sscanf(res, "%dx%d", &w, &h) != 2 || w <= 0 || h <= 0)
+			return;
+		a[2] = w - 1;
+		a[3] = h - 1;
+	}
+	snprintf(msg, sizeof(msg), "%ld %ld %ld %ld %d", a[0], a[1], a[2], a[3], mode);
+	write_if_changed(TONEMAP_WINDOW, msg, last, sizeof(last), force);
+}
+
 /* The placement file applied for the input and output now: the crop, the
  * window (its part past the screen cropped instead), the stretch, and the
  * crop told to tonemap.ko. With force everything is written again (after a
@@ -1301,6 +1331,7 @@ static void apply_geometry(int force)
 		changed |= write_if_changed(VIDEO_AXIS, axis, last_axis, sizeof(last_axis), force) > 0;
 		if (access(TONEMAP_CROP, W_OK) == 0)
 			write_if_changed(TONEMAP_CROP, crop_s, last_tm, sizeof(last_tm), force);
+		tell_window(axis, 1, force);
 		if (changed)
 			logf_("vpin: placement (3D frame packing out): shift %ld eye lines, crop %s, window %s",
 			      sh, crop_s, axis);
@@ -1322,6 +1353,7 @@ static void apply_geometry(int force)
 		if (access(TONEMAP_CROP, W_OK) == 0)
 			write_if_changed(TONEMAP_CROP, tm, last_tm, sizeof(last_tm), force);
 	}
+	tell_window(axis, stretch, force);
 	if (changed && (read_file(VIDEO_RES, buf, sizeof(buf)) < 0 || sscanf(buf, "%dx%d", &w, &h) != 2))
 		w = h = 0;
 	if (changed)
@@ -1467,7 +1499,8 @@ int main(int argc, char **argv)
 		 * so the output mode is set the proven way, with capture stopped
 		 * (its buffers released). */
 		{
-			static struct fstamp depth_stamp, format_stamp, stereo_stamp, panel_stamp;
+			static struct fstamp depth_stamp, format_stamp, stereo_stamp, panel_stamp, scaler_stamp;
+			static int gpu_was = -1;
 			static int ask = -1;		/* what the two files asked for last (logic.h, tx_ask) */
 			static int wide_was = -1;	/* the Panel file last read (logic.h, panel_wide) */
 			int first = !stereo_stamp.seen;
@@ -1484,6 +1517,18 @@ int main(int argc, char **argv)
 						restart_capture |= started;
 					wide_was = now;
 				}
+			}
+
+			/* the other scaler: frames stored the other way */
+			if (file_changed(SCALER, &scaler_stamp)) {
+				char sc[16] = "";
+				int now;
+
+				read_file(SCALER, sc, sizeof(sc));
+				now = scaler_gpu(sc);
+				if (gpu_was != -1 && now != gpu_was)
+					restart_capture |= started;
+				gpu_was = now;
 			}
 
 			/* a new colour depth or colour format: the mode again */
@@ -1572,8 +1617,22 @@ int main(int argc, char **argv)
 			 * which is frame packing whatever the format): HDR10 and Dolby
 			 * Vision low latency were tone mapped from 8 bits. */
 			write_file("/sys/class/vdin/vdin0/attr", eye ? "color_depth 8" : "color_depth 0");
-			if (access(TUNNEL_422, W_OK) == 0)
-				write_file(TUNNEL_422, tunnel_422(cap_422, eye, interlaced, src_w, vact) ? "1" : "0");
+			{
+				/* The GPU scaler: whole frames, not compressed, and no 12-bit
+				 * tunnel (it reads plain 10-bit 4:2:2). vdin reads both at a
+				 * capture start. Otherwise the device tree's own (0x11:
+				 * compression for 2160p; a small copy beside it). */
+				char sc[16] = "";
+				int gpu;
+
+				read_file(SCALER, sc, sizeof(sc));
+				gpu = scaler_gpu(sc) && !eye;
+				write_file(VDIN_ATTR, gpu ? "afbce_flag 0" : "afbce_flag 11");
+				write_file(VDIN_ATTR, gpu ? "double_write 0" : "double_write 1");
+				if (access(TUNNEL_422, W_OK) == 0)
+					write_file(TUNNEL_422,
+						   !gpu && tunnel_422(cap_422, eye, interlaced, src_w, vact) ? "1" : "0");
+			}
 			cap_tvled = 0;
 			if (access(DV_META, W_OK) == 0) {
 				/* the kind of Dolby Vision, the most of three readings (logic.h) */

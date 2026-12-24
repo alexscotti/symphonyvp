@@ -155,6 +155,7 @@ cp /repo/src/wdt/meson_gxbb_wdt.ko "$S/.vp/modules/meson_gxbb_wdt.ko"
 cp /repo/src/vpd/out/bin/vpd "$S/.vp/bin/vpd"; chmod 755 "$S/.vp/bin/vpd"
 mkdir -p "$S/.vp/lib"; cp /repo/src/vpd/out/lib/libplacebo.so.* "$S/.vp/lib/"
 cp /repo/src/vpaudio/vpaudio "$S/.vp/bin/vpaudio"; chmod 755 "$S/.vp/bin/vpaudio"
+mkdir -p "$S/.vp/vpscale"; cp /repo/src/vpscale/vpscale.py "$S/.vp/vpscale/"   # the GPU scaler's daemon (it reads vpapi/scalefilter.py)
 mkdir -p "$S/.vp/vpapi"; cp /repo/src/vpapi/*.py "$S/.vp/vpapi/"   # every module (a new one must never be left out)
 mkdir -p "$S/.vp/vpapi/edidjson"; cp /repo/src/vpapi/edidjson/*.py /repo/src/vpapi/edidjson/VENDORED.txt "$S/.vp/vpapi/edidjson/"; cp -R /repo/src/vpapi/web "$S/.vp/vpapi/web"
 # The menu's Chinese and Japanese fonts (vposd draws a controller page in its

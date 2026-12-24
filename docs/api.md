@@ -250,7 +250,23 @@ for the ratios wider than it when it asks for `follow_wider`. A standard
 (TV-led) Dolby Vision input is read the same way. `off`: the ratio is the one `GET /api/aspect` takes from
 its readings.
 
-SCALING: `scaling`, the video scaler's filter: `auto` (the default: chosen
+SCALING: `scaler`, what resizes a picture that is made taller: `hardware`
+(the default: the chip's scaler, four lines to a line, the picture 12-bit
+throughout) or `gpu` (the graphics processor makes the height from eight
+lines, the chip's scaler the width; the input is then stored at 10 bits and
+whole, and four frames of look-ahead are held at least). With `gpu`, pictures
+it cannot take are resized by the chip as with `hardware`: standard Dolby
+Vision, 3D, interlaced, a 2160p picture above 25 frames a second, a picture
+not made taller, any picture in Bypass or with no look-ahead (a `POST
+/api/lowlatency`). A change starts the capture again. `gpu_sharpness` (0 to
+10, default 0): its filter, Lanczos over eight lines at 0. `GET /api/status`
+`scaler`: `setting`, and with `gpu`: `daemon` (it is running), `given` (frames
+given to it), `made`, `shown` (shown from it), `late` (not ready when wanted:
+shown resized by the chip), `moved` (placed anew meanwhile: the same),
+`mean_ms` and `max_ms` (the time of a frame), `last` (what happened to the
+newest frame considered), `sharpness`.
+
+`scaling`, the video scaler's filter: `auto` (the default: chosen
 for each resize), `custom`, `lanczos`, `bicubic`, `mitchell`, `soft`
 (B-spline) or `bilinear`. `custom`: while the picture is being enlarged the
 box loads filters of its own, at four times the precision of the chip's,

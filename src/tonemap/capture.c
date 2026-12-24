@@ -161,6 +161,7 @@ static struct pend {
 	u32 stride, w, h;		/* bytes a line, pixels, lines */
 	u32 seq;
 	bool tunnel;			/* three bytes a pixel, the 12-bit tunnel's */
+	bool p10;			/* the whole frame, 10-bit 4:2:2 (capture_math.h's p10_px) */
 } pending[PENDING];
 static unsigned int p_head, p_count;
 static DEFINE_SPINLOCK(p_lock);
@@ -176,17 +177,24 @@ void capture_frame(struct vframe_s *vf, u32 seq)
 	const struct canvas_config_s *c = &vf->canvas0_config[0];
 	bool tunnel = (vf->type_ext & VIDTYPE_EXT_VP_TUNNEL) && (vf->type & VIDTYPE_VIU_444);
 	unsigned long flags;
+	bool p10;
 
 	if (!READ_ONCE(capture_hist))
 		return;
 	if (dvmeta_takes(vf))		/* a standard Dolby Vision frame: capture_dv, from dvmeta.c */
 		return;
+	/* A frame stored whole and not compressed (10-bit 4:2:2: a 1080p input,
+	 * or any with the GPU scaler on, which has vpin turn compression off)
+	 * carries no small copy: the frame itself is measured, at the copy's
+	 * density. Until 2026-12-24 such a frame was not measured at all. */
+	p10 = !tunnel && !(vf->type & VIDTYPE_COMPRESS) && (vf->type & VIDTYPE_VIU_422) &&
+	      p10_frame_ok(vf->bitdepth, vf->width, c->width);
 	/* the copy: one plane, linear; 4:2:2, 2 bytes a pixel, or the tunnel's 3
 	 * (tun_copy_ok: only the copy at a third of the width) */
-	if (!(vf->type & VIDTYPE_COMPRESS) || vf->plane_num != 1 || !c->phy_addr ||
-	    c->block_mode || !vf->width || !vf->height ||
-	    (tunnel ? !tun_copy_ok(vf->compWidth, vf->width, c->width) :
-		      c->width < vf->width * 2 || !(vf->type & VIDTYPE_VIU_422))) {
+	if (vf->plane_num != 1 || !c->phy_addr || c->block_mode || !vf->width || !vf->height ||
+	    (!p10 && (!(vf->type & VIDTYPE_COMPRESS) ||
+		      (tunnel ? !tun_copy_ok(vf->compWidth, vf->width, c->width) :
+				c->width < vf->width * 2 || !(vf->type & VIDTYPE_VIU_422))))) {
 		n_skip++;
 		return;
 	}
@@ -200,6 +208,7 @@ void capture_frame(struct vframe_s *vf, u32 seq)
 		p->h = vf->height;
 		p->seq = seq;
 		p->tunnel = tunnel;
+		p->p10 = p10;
 		p_count++;
 	} else {
 		n_skip++;
@@ -220,6 +229,8 @@ static void measure(const struct pend *p)
 	const u8 *ln = lanes_of[min_t(uint, READ_ONCE(dw_order), 3)];
 	int yi = ln[0], ui = ln[1], y2 = ln[2], vi = ln[3];
 	bool cr_first = READ_ONCE(tun_cr_first);
+	/* a whole frame: every k-th pair of every k-th line, about a 960 wide copy's samples */
+	u32 k = p->p10 ? max_t(u32, 1, p->w / 960) : 1;
 
 	if (!pfn_valid(PHYS_PFN(p->phys))) {
 		n_skip++;
@@ -238,18 +249,25 @@ static void measure(const struct pend *p)
 		return;
 	}
 	/* what vdin wrote, not what an earlier read of this buffer left in the cache */
-	codec_mm_dma_flush(base, p->stride * p->h, DMA_FROM_DEVICE);
+	if (!p->p10)
+		codec_mm_dma_flush(base, p->stride * p->h, DMA_FROM_DEVICE);
 
 	/* the bars found on the shown frames, scaled to the copy */
 	tm_bars(&t, &l, &bot, &rt, &fw, &fh);
 	bar_rows(t, l, bot, rt, fw, fh, p->w, p->h, &y0, &y1, &x0, &x1);
 	zacc_init(z, x0, x1, y0, y1);
-	for (y = y0; y < y1; y += step) {
+	if (p->p10) {
+		x0 &= ~1u;
+		yi = 0; ui = 1; y2 = 2; vi = 3;
+	}
+	for (y = y0; y < y1; y += step * k) {
 		const u8 *row = base + (size_t)y * p->stride;
-		bool luma_row = luma && !((y - y0) & 1);
+		bool luma_row = luma && !(((y - y0) / k) & 1);
 		unsigned int zrow = zacc_row(z, y);
 
-		for (x = x0; x + 1 < x1; x += 2 * step) {	/* a pixel pair: Y0 Y1 with one Cb Cr */
+		if (p->p10)	/* only the lines read */
+			codec_mm_dma_flush((void *)row, p->stride, DMA_FROM_DEVICE);
+		for (x = x0; x + 1 < x1; x += 2 * step * k) {	/* a pixel pair: Y0 Y1 with one Cb Cr */
 			const u8 *m = row + x * 2;
 			u8 tun[4];
 			int cr, cg, cb;
@@ -271,6 +289,14 @@ static void measure(const struct pend *p)
 				m = tun; yi = 0; ui = 1; y2 = 2; vi = 3;
 				tun_rgb(tun[0], c0, c1, tun[2], cp, yp, cr_first, &cr, &cg, &cb);
 			} else {
+				if (p->p10) {	/* the pair's top 8 bits, as Y0 Cb Y1 Cr */
+					u32 ya, yb, pb, pr;
+
+					p10_px(row, x, &ya, &pb, &pr);
+					p10_px(row, x + 1, &yb, &pb, &pr);
+					tun[0] = ya >> 2; tun[1] = pb >> 2; tun[2] = yb >> 2; tun[3] = pr >> 2;
+					m = tun;
+				}
 				rgb_of(m[yi], m[ui], m[vi], &cr, &cg, &cb);
 			}
 			{
@@ -279,7 +305,7 @@ static void measure(const struct pend *p)
 				r->hist[b]++;
 				zacc_add(z, zrow, x, b);
 			}
-			if (luma_row && !((x - x0) & 2))
+			if (luma_row && !(((x - x0) / k) & 2))
 				r->lhist[lbin_of(cr, cg, cb)]++;
 			if (p->tunnel)
 				tun_rgb(tun[2], c1, c0, tun[0], cn, yn, !cr_first, &cr, &cg, &cb);
@@ -291,10 +317,10 @@ static void measure(const struct pend *p)
 				r->hist[b]++;
 				zacc_add(z, zrow, x + 1, b);
 			}
-			if (luma_row && !((x - x0) & 2))
+			if (luma_row && !(((x - x0) / k) & 2))
 				r->lhist[lbin_of(cr, cg, cb)]++;
 			pixels += 2;
-			if ((y & 31) == 0) {
+			if ((y & 31) == 0 && !p->p10) {
 				lane[0] += m[0]; lane[1] += m[1]; lane[2] += m[2]; lane[3] += m[3];
 				lanes_n++;
 			}

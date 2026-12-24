@@ -74,6 +74,7 @@
 #define SYMPHONYVP_TONEMAP_UAPI_H
 
 #include <linux/types.h>
+#include <linux/ioctl.h>
 
 #define VP_TM_DEVICE "/dev/symphonyvp_tm"
 #define VP_TM_VERSION 10
@@ -191,5 +192,60 @@ struct vp_tm_curve {
 	__u32 gain[VP_TM_POINTS];
 	__u32 sat;              /* the picture's saturation, VP_TM_SAT_ONE as it is (see above) */
 };
+
+/* ---- the GPU scaler (gs.c): a second device, for the scaling daemon ----
+ *
+ * read() gives one struct vp_gs_job at a time (it waits for one; poll works).
+ * VP_GS_JOB: make frame `seq`'s picture `out_h` lines tall from its source
+ * lines (the width as it is: the video layer's own scaler does that way) into
+ * out buffer `out_idx`, then say VP_GS_IOC_DONE. VP_GS_NEED: no registered
+ * out buffer is `out_bytes` long: register VP_GS_OUTS of at least that
+ * (VP_GS_IOC_OUT). VP_GS_RESET: the capture stopped; every source buffer's
+ * memory is no longer the capture's: close them all.
+ *
+ * A source buffer is the capture's own memory, given as a dma-buf
+ * (VP_GS_IOC_SRC, by the job's src_id; the same id is the same memory until a
+ * VP_GS_RESET). An out buffer is the daemon's: a dma-buf of one contiguous
+ * piece, filled the way the source frame is stored (10-bit 4:2:2, full pack,
+ * out_stride bytes a line). */
+#define VP_GS_DEVICE "/dev/symphonyvp_gs"
+#define VP_GS_VERSION 1
+#define VP_GS_OUTS 8
+#define VP_GS_JOB 1
+#define VP_GS_NEED 2
+#define VP_GS_RESET 3
+
+struct vp_gs_job {
+	__u32 version;          /* VP_GS_VERSION */
+	__u32 kind;             /* VP_GS_JOB, _NEED or _RESET */
+	__u32 gen;              /* counts the capture's starts and stops */
+	__u32 seq;              /* the captured frame */
+	__u32 src_id;           /* its buffer */
+	__u32 src_off;          /* the picture's first byte in the buffer */
+	__u32 src_w, src_h;     /* pixels, lines */
+	__u32 src_stride;       /* bytes a line */
+	__u32 src_type;         /* the frame's vframe type ... */
+	__u32 src_bits;         /* ... and bitdepth: how its pixels are stored */
+	__s32 y0;               /* the source line (16.16) under the centre of out line 0 */
+	__u32 step;             /* source lines an out line (16.16) */
+	__u32 out_idx;
+	__u32 out_w, out_h;     /* pixels, lines */
+	__u32 out_stride;       /* bytes a line */
+	__u32 out_bytes;        /* out_stride * out_h */
+};
+
+struct vp_gs_out {
+	__u32 idx;              /* 0 .. VP_GS_OUTS - 1 */
+	__s32 fd;               /* a dma-buf; -1: forget the buffer */
+};
+
+struct vp_gs_done {
+	__u32 gen, seq, out_idx;
+	__u32 us;               /* what the frame took, for the statistics */
+};
+
+#define VP_GS_IOC_SRC  _IOW('G', 1, __u32)              /* the dma-buf of source buffer src_id: returns its fd */
+#define VP_GS_IOC_OUT  _IOW('G', 2, struct vp_gs_out)
+#define VP_GS_IOC_DONE _IOW('G', 3, struct vp_gs_done)
 
 #endif

@@ -27,7 +27,7 @@ class TonemapLogicTest(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.results = {}
         for src in ('tonemap_logic_test.c', 'tonemap_window_test.c', 'inbars_test.c', 'fbars_test.c',
-                    'aspect_test.c'):
+                    'aspect_test.c', 'gs_test.c'):
             exe = os.path.join(cls.tmp.name, src[:-2])
             subprocess.run([cc(), '-O2', '-fwrapv', '-std=gnu11',  # the kernel's -fno-strict-overflow
                             '-Wall', '-Werror', '-Wno-unused-function', '-Wno-unused-variable',
@@ -48,6 +48,13 @@ class TonemapLogicTest(unittest.TestCase):
         self.assertIn(name, self.results, 'the check did not run')
         word, why = self.results[name]
         self.assertEqual(word, 'ok', why)
+
+    def test_gpu_scaler_plan(self):
+        for n in ('gs_crop_taller', 'gs_first_line', 'gs_last_line', 'gs_same_size', 'gs_smaller', 'gs_nonlinear',
+                  'gs_no_picture', 'gs_window_past_the_screen', 'gs_2160p24_fits', 'gs_2160p30_does_not',
+                  'gs_rate_unknown_taken', 'gs_1080p60_fits', 'gs_1080p60_doubled_fits', 'gs_even_lines', 'gs_pause'):
+            with self.subTest(n):
+                self.check(n)
 
     def test_colour_conversion_does_not_overflow(self):
         for n in ('rgb_every_legal_code', 'rgb_saturated_blue', 'rgb_yellow', 'rgb_red'):

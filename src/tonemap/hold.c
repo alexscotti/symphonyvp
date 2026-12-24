@@ -97,6 +97,20 @@ bool hold_none(void)
 	return depth() == 0 && READ_ONCE(early);
 }
 
+/* The GPU scaler's turn at the frames shown within GS_AHEAD frames: the frame
+ * at place i of the queue is shown once depth + 1 frames are queued from it
+ * on, q_count - i are now. Called with hold_lock held. */
+static void ahead_locked(void)
+{
+	unsigned int d = depth(), n, i;
+
+	if (stopping || q_count + GS_AHEAD <= d + 1)
+		return;
+	n = min(q_count, q_count + GS_AHEAD - (d + 1));
+	for (i = 0; i < n; i++)
+		gs_frame_ahead(q[(q_head + i) % HOLD_MAX], qseq[(q_head + i) % HOLD_MAX]);
+}
+
 /* Everything vdin has ready into the queue. Called with hold_lock held. */
 static void pull_locked(void)
 {
@@ -132,6 +146,7 @@ static void pull_locked(void)
 			hold_frame_in(vf, next_seq);
 		}
 	}
+	ahead_locked();
 }
 
 static void state_locked(void)
@@ -197,7 +212,7 @@ static struct vframe_s *hold_peek(void *arg)
 	pull_locked();
 	n = trim_locked(back);		/* so that get hands out the frame peeked */
 	if (!stopping && q_count > depth())
-		vf = q[q_head];
+		vf = gs_pick(q[q_head], qseq[q_head], false);
 	spin_unlock_irqrestore(&hold_lock, flags);
 	trim_put(back, n);
 	return vf;
@@ -219,11 +234,13 @@ static struct vframe_s *hold_get(void *arg)
 			lock_sample(taken_us, vf->duration, q_count);
 		}
 		WRITE_ONCE(shown_seq, qseq[q_head]);
-		WRITE_ONCE(shown_vf, q[q_head]);
 		hold_frame_out(vf, qseq[q_head]);
+		vf = gs_pick(vf, qseq[q_head], true);	/* its picture from the GPU scaler, if that is ready */
+		WRITE_ONCE(shown_vf, vf);
 		q_head = (q_head + 1) % HOLD_MAX;
 		q_count--;
 		n_out++;
+		ahead_locked();
 	}
 	state_locked();
 	spin_unlock_irqrestore(&hold_lock, flags);
@@ -268,7 +285,7 @@ bool hold_shown_stat(u32 *seq, u32 *sum, u32 *pixels)
 
 static void hold_put(struct vframe_s *vf, void *arg)
 {
-	vf_put(vf, HOLD_NAME);			/* back to vdin */
+	vf_put(gs_put(vf), HOLD_NAME);		/* back to vdin (the captured frame an out frame stood for) */
 }
 
 static int hold_states(struct vframe_states *states, void *arg)
@@ -314,6 +331,7 @@ static void give_back(void)
 	n_reset++;
 	state_locked();
 	spin_unlock_irqrestore(&hold_lock, flags);
+	gs_reset(false);
 	for (i = 0; i < n; i++)
 		vf_put(back[i], HOLD_NAME);
 }
@@ -331,6 +349,7 @@ static void drop_all(void)
 	n_reset++;
 	state_locked();
 	spin_unlock_irqrestore(&hold_lock, flags);
+	gs_reset(false);
 	hold_reset();
 }
 

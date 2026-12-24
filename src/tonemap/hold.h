@@ -97,4 +97,19 @@ void lut3d_shown(u32 seq);
 int lut3d_init(void);
 void lut3d_exit(void);
 
+/* gs.c: the GPU scaler. A frame is given to the daemon GS_AHEAD frames before
+ * it is shown. */
+#define GS_AHEAD 3
+void gs_frame_ahead(struct vframe_s *vf, u32 seq);
+struct vframe_s *gs_pick(struct vframe_s *vf, u32 seq, bool final);
+struct vframe_s *gs_put(struct vframe_s *vf);
+bool gs_shown_frame(int *crop);
+void gs_reset(bool gone);
+int gs_init(void);
+void gs_exit(void);
+/* tonemap_main.c: how captured frame `seq` is placed when it is shown: the
+ * crop (source pixels: top left bottom right), the window (output pixels: x y
+ * width height) and the video layer's screen mode; false when not known. */
+bool tm_place_for(u32 seq, int *crop, int *win, u32 *mode);
+
 #endif

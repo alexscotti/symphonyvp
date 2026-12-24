@@ -280,6 +280,17 @@ function kv(dl, rows) {
 }
 
 // The part of the frame the brightness is measured in, and the bars found.
+// GET /api/status `scaler`: the setting, and what the GPU scaler is doing
+function scalerText(sc) {
+  if (!sc) return null;
+  if (sc.setting !== 'gpu') return 'Hardware';
+  if (sc.daemon === false) return 'GPU: its service is not running (resized by the chip)';
+  if (sc.given === undefined) return 'GPU';
+  const ms = sc.shown ? `, ${sc.mean_ms} ms a frame` : '';
+  const late = sc.late ? `, ${sc.late} late` : '';
+  return `GPU: ${sc.shown} frames shown from it${ms}${late}; the newest: ${sc.last}`;
+}
+
 function measuredText(m) {
   if (!m) return null;
   const b = m.bars || {};
@@ -307,6 +318,7 @@ function renderLive() {
     ['Audio', audioText(s.audio)],
     ['Look-ahead', la.frames ? `${la.ms} ms (${la.frames} frames at this rate)` +
       (s.engine?.lookahead_active ? '' : '; not yet in use (frames are not measured at capture)') : 'off'],
+    ['Scaler', scalerText(s.scaler)],
     ['Signal', o.signal], ['For a display set to', g ? `${g}, ${activeProfile().display_peak} nits` : null]]);
   $('#no-signal').hidden = i.present;
   $('#engine-off').hidden = s.engine_running || !i.present;

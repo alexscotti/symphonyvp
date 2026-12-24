@@ -228,6 +228,7 @@ void hold_frames_gone(void)
 	dvmeta_flush();
 	fbars_flush();
 	rec_flush();
+	gs_reset(true);
 }
 
 struct aml_tmo_reg_sw *tmo_fw_param_get(void);
@@ -502,6 +503,8 @@ MODULE_PARM_DESC(window, "mode 3: hs he vs ve");
 module_param_string(picture, picture, sizeof(picture), 0444);
 module_param_string(bars, bars, sizeof(bars), 0444);
 module_param_string(bars_state, bars_state, sizeof(bars_state), 0444);
+module_param_string(layer_window, layer_window, sizeof(layer_window), 0644);
+MODULE_PARM_DESC(layer_window, "the video layer's own window and screen mode, from vpin: x0 y0 x1 y1 mode (output pixels)");
 module_param_string(crop, crop, sizeof(crop), 0644);
 MODULE_PARM_DESC(crop, "top left bottom right: frame pixels not shown (from vpin)");
 module_param_string(window_state, window_state, sizeof(window_state), 0444);
@@ -933,8 +936,17 @@ static int __init tonemap_init(void)
 		misc_deregister(&tm_dev);
 		return ret;
 	}
+	ret = gs_init();
+	if (ret) {
+		fbars_exit();
+		dvmeta_exit();
+		capture_exit();
+		misc_deregister(&tm_dev);
+		return ret;
+	}
 	ret = hold_init();
 	if (ret) {
+		gs_exit();
 		fbars_exit();
 		dvmeta_exit();
 		capture_exit();
@@ -962,6 +974,7 @@ static void __exit tonemap_exit(void)
 	lock_exit();
 	lut3d_exit();
 	hold_exit();
+	gs_exit();
 	rec_exit();
 	fbars_exit();
 	dvmeta_exit();

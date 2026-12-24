@@ -1,0 +1,20 @@
+[Unit]
+Description=SymphonyVP GPU scaler (vpscale: a picture made taller gets its height from the Mali)
+# tonemap.ko (gs.c) hands it frames only while the Scaler setting is GPU (its
+# parameter `gs`, from vpapi); otherwise it waits. Without it, or while it is
+# late, the video layer's own scaler resizes the picture as it always did.
+# It holds tonemap.ko's /dev/symphonyvp_gs open: stopped with the module.
+After=symphonyvp-tonemap.service
+Requires=symphonyvp-tonemap.service
+PartOf=symphonyvp-tonemap.service
+[Service]
+Type=simple
+ExecStartPre=/bin/mkdir -p /run/symphonyvp
+# its three passes checked against plain arithmetic on this GPU; exit 3: not started again
+ExecStartPre=/bin/sh -c '/usr/bin/python3 /storage/.vp/vpscale/vpscale.py --selftest || exit 3'
+ExecStart=/usr/bin/python3 /storage/.vp/vpscale/vpscale.py --conf /run/symphonyvp/scale.conf --status /run/symphonyvp/scale.json
+Restart=always
+RestartSec=5
+RestartPreventExitStatus=3
+[Install]
+WantedBy=multi-user.target

@@ -291,6 +291,13 @@ static inline int out_height(int vactive, int interlaced)
 	return interlaced ? vactive * 2 : vactive;
 }
 
+/* vpapi's Scaler file: 1 for "gpu" (the GPU scaler: frames stored whole), 0
+ * for anything else or nothing. */
+static inline int scaler_gpu(const char *text)
+{
+	return text && !strncmp(text, "gpu", 3);
+}
+
 /* Is this input captured through the 12-bit tunnel (vpin.c TUNNEL_422)? A
  * progressive 2D YCbCr 4:2:2 one: HDMI carries it at 12 bits and the
  * capture stores 10 otherwise. Not frame packing (`eye`: its eye height) or

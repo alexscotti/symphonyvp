@@ -385,6 +385,14 @@ it for a few seconds.
 A standard (TV-led) Dolby Vision picture is switched on the frame the same
 way.
 
+What the box takes for black bars: bars that are the same at the top and
+the bottom (and at both sides), that stand still from frame to frame, and
+that have picture lit along the edge beside them. So subtitles in a bar, a
+shot that is dark along one edge, and text or a logo on black (titles, end
+credits) do not change the ratio. A film that slides its bars in over a
+second or two is followed as one that cuts. A new ratio that first shows in a
+very dark shot is taken when the picture lights up, from the cut it came with.
+
 Switch to Narrower Ratios (Off by default): a picture that fills the 16:9
 frame is never taken for a narrower one (1.66, 1.37, 1.33), because the dark
 sides of a 16:9 picture look like that far more often than a film turns

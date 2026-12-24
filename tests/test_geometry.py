@@ -963,7 +963,10 @@ class KernelSettingsTest(unittest.TestCase):
         self.assertEqual(self.read(self.params, 'horz_scaler_filter_8tap'), '255')
 
     def test_follow_scaler_leaves_the_other_choices_alone(self):
+        self.store.change(lambda d: d['processor'].update(scaling='auto'))
         self.scaler_files(0xe66640, 0xe66640)
+        with open(os.path.join(self.video, 'force_property_change'), 'w') as f:
+            f.write('0\n')
         self.store.follow_scaler()
         self.assertEqual(self.read(self.video, 'force_property_change'), '0')
 

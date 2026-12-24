@@ -266,13 +266,17 @@ shown resized by the chip), `moved` (placed anew meanwhile: the same),
 `mean_ms` and `max_ms` (the time of a frame), `last` (what happened to the
 newest frame considered), `sharpness`.
 
-`scaling`, the video scaler's filter: `auto` (the default: chosen
-for each resize), `custom`, `lanczos`, `bicubic`, `mitchell`, `soft`
+`scaling`, the video scaler's filter: `custom` (the default), `auto` (the
+chip's choice for each resize), `lanczos`, `bicubic`, `mitchell`, `soft`
 (B-spline) or `bilinear`. `custom`: while the picture is being enlarged the
 box loads filters of its own, at four times the precision of the chip's,
-as sharp as `scaling_sharpness_v` and `scaling_sharpness_h` ask (0 to 10;
-defaults 8 and 0; 0 is the chip's own kind of filter, Catmull-Rom down and
-Lanczos a=4 across); a picture being shrunk gets `auto`. `super_resolution`
+as sharp as `scaling_sharpness_v` and `scaling_sharpness_h` ask (0 to 10,
+both 10 by default; 0 is the chip's own kind of filter, Catmull-Rom down and
+Lanczos a=4 across); a picture being shrunk gets `auto`. These three were
+`auto`, 8 and 0 until the release that made `custom` the default: a box set
+up before it takes the new values once, at its first start on that release
+(the settings' `defaults_applied` then lists `scaling_custom`), and keeps
+whatever is chosen after that. `super_resolution`
 (`off`/`on`): the hardware upscaler that sharpens as it enlarges, used for a
 picture enlarged twice (a 1080p input on a 4K output). `edge_smoothing`
 (`off`, the default, or `on`): its smoothing of stair-stepped diagonal edges,

@@ -402,8 +402,9 @@ changes are followed as well.
 ## Scaling
 
 **Setup > Scaling**. Scaling Filter: how the picture is resized to the
-output. Automatic (the default) picks a filter for each resize; Lanczos is
-the sharpest of the chip's own, Soft the smoothest.
+output. Custom (the default) uses the box's own filters, described below.
+Automatic is the chip's own choice for each resize; Lanczos is the sharpest
+of the chip's own, Soft the smoothest.
 
 Custom is for a picture that is enlarged (a 17:9 panel, a zoom, an
 anamorphic lens' stretch). The scaler has eight pixels to work with from
@@ -411,13 +412,13 @@ side to side but only four lines from top to bottom, and the chip's own
 filter for those four lines is a soft one: fine detail keeps about 84 % of
 its contrast, against nearly all of it from side to side. With Custom the
 box loads its own filters, at four times the precision. Vertical Sharpness
-(0 to 10, default 8) sets how much of that detail is kept from line to line:
+(0 to 10, default 10) sets how much of that detail is kept from line to line:
 0 is the chip's own filter, 10 keeps about 96 %. Horizontal Sharpness (0 to
-10, default 0) does the same from side to side, where there is little left
+10, default 10) does the same from side to side, where there is little left
 to gain. A sharper filter also overshoots more at a hard edge (a thin
 bright or dark line beside it: 7 % of the edge's step at Vertical Sharpness
-0, 14 % at 10), so pick the highest setting at which edges still look clean
-on your display. A picture that is shrunk gets the Automatic filter, and a
+0, 14 % at 10), so if edges do not look clean on your display, lower the
+setting until they do. A picture that is shrunk gets the Automatic filter, and a
 picture shown at its own size is not filtered at all.
 
 Scaler chooses what makes a picture taller. Hardware (the default) is the

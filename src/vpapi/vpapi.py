@@ -76,6 +76,13 @@ PICTURE_BOX_LEAD_MS = 4
 # the measured delay is taken up when it moves this much (it wavers by 1 ms)
 PICTURE_LIVE_STEP_MS = 2
 LOOKAHEAD_RATE = 24                    # the rate assumed before any input is seen
+# Defaults changed for boxes already set up, each applied once to a settings
+# store that has not had it (Store._valid; the store's `defaults_applied`
+# lists those it has). scaling_custom (2026-12, user: "Default to custom with
+# the highest quality enabled on the next release. Releases after that will
+# honor the existing preferences"): the box's own filters at their sharpest in
+# place of the chip's choice.
+NEW_DEFAULTS = {'scaling_custom': {'scaling': 'custom', 'scaling_sharpness_v': 10, 'scaling_sharpness_h': 10}}
 GPU_SCALER_FRAMES = 4                  # the frames the hold keeps at least with Scaler set to GPU (tonemap.ko's GS_AHEAD + 1)
 # vpaudio never holds the sound for less (src/vpaudio/logic.h, VA_DELAY_MIN_MS)
 AUDIO_DELAY_MIN_MS = 20
@@ -441,19 +448,19 @@ PROCESSOR_SCHEMA = [
     {'key': 'scaling', 'group': 'SCALING', 'label': 'Scaling Filter', 'type': 'choice',
      'choices': [['auto', 'Automatic'], ['custom', 'Custom'], ['lanczos', 'Lanczos (sharp)'], ['bicubic', 'Bicubic'],
                  ['mitchell', 'Mitchell'], ['soft', 'Soft (B-spline)'], ['bilinear', 'Bilinear']],
-     'default': 'auto',
+     'default': 'custom',
      'help': 'The filter the video scaler resizes the picture with. Automatic: chosen for each '
              'resize (sharper for shrinking a 4K picture, softer for enlarging). Custom: for a '
              "picture being enlarged, the box's own filters at four times the precision, as sharp "
              'as Vertical and Horizontal Sharpness ask; a picture being shrunk gets Automatic.'},
     {'key': 'scaling_sharpness_v', 'group': 'SCALING', 'label': 'Vertical Sharpness', 'type': 'number',
-     'min': 0, 'max': 10, 'step': 1, 'default': 8, 'when': {'scaling': 'custom'},
+     'min': 0, 'max': 10, 'step': 1, 'default': 10, 'when': {'scaling': 'custom'},
      'help': "How much fine detail an enlarged picture keeps from line to line. The scaler has "
              'four lines to work with: its own filter (0) keeps about 84 % of the contrast of '
              'fine detail, 10 about 96 %, and overshoots more at a hard edge (7 % of the step '
              'at 0, 14 % at 10). 8 to 10 is about as sharp as the scaler is from side to side.'},
     {'key': 'scaling_sharpness_h', 'group': 'SCALING', 'label': 'Horizontal Sharpness', 'type': 'number',
-     'min': 0, 'max': 10, 'step': 1, 'default': 0, 'when': {'scaling': 'custom'},
+     'min': 0, 'max': 10, 'step': 1, 'default': 10, 'when': {'scaling': 'custom'},
      'help': "The same from side to side, where the scaler has eight pixels to work with and "
              "its own filter (0, what Automatic uses for enlarging) is already sharp: 10 keeps a "
              'little more of the finest detail (97 % against 90 %) for a little more overshoot.'},
@@ -789,6 +796,7 @@ class Store:
         # backup restores only onto a store it has not seen,
         # so a box whose owner simply chose the default settings keeps them.
         return {'schema_version': SCHEMA_VERSION, 'store_id': uuid.uuid4().hex,
+                'defaults_applied': sorted(NEW_DEFAULTS),
                 'processor': {e['key']: e['default'] for e in PROCESSOR_SCHEMA},
                 'profiles': [dict(id=pid, name='Film', **profile_defaults())],
                 'active_profile': pid}
@@ -810,6 +818,15 @@ class Store:
                     out['processor'][k] = check_value(e, proc[k])
                 except ValueError:
                     pass
+        # A default changed for every box, once: a store that has not had it yet
+        # gets the new values whatever it held, and is marked; from then on
+        # what it holds is the owner's choice and stays.
+        had = d.get('defaults_applied')
+        had = {x for x in had if isinstance(x, str)} if isinstance(had, list) else set()
+        for name, values in NEW_DEFAULTS.items():
+            if name not in had:
+                out['processor'].update(values)
+        out['defaults_applied'] = sorted(had | set(NEW_DEFAULTS))
         profiles, ids = [], set()
         for p in d.get('profiles', []):
             pid = p.get('id')
@@ -837,8 +854,10 @@ class Store:
                 with open(path) as f:
                     raw = json.load(f)
                 data = self._valid(raw)
-                if raw.get('store_id') != data['store_id']:
+                if raw.get('store_id') != data['store_id'] or \
+                        raw.get('defaults_applied') != data['defaults_applied']:
                     # A file from before store_id: give it one and keep it.
+                    # One that just took a new default: keep that it did.
                     self.data = data
                     self.save()
                 return data
@@ -949,7 +968,7 @@ class Store:
         custom = choice == 'custom' and self.scaler_enlarges()
         changed = False
         if custom:
-            key = (proc.get('scaling_sharpness_v', 8), proc.get('scaling_sharpness_h', 0))
+            key = (proc.get('scaling_sharpness_v', 10), proc.get('scaling_sharpness_h', 10))
             if self._scale_tables[0] != key:
                 self._scale_tables = (key, scalefilter.tables(*key))
             vt, ht = self._scale_tables[1]

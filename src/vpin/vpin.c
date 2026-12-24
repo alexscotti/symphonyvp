@@ -161,7 +161,19 @@ static int file_changed(const char *path, struct fstamp *last)
 #define HOLD_LOOKAHEAD "/sys/module/tonemap/parameters/lookahead"
 #define HOLD_EARLY "/sys/module/tonemap/parameters/early"
 #define VDIN_ATTR "/sys/class/vdin/vdin0/attr"
+/* vdin leaves its game mode 1 (a frame handed over as its capture starts)
+ * for 2 (before it starts) once the kernel's own clock lock has held this
+ * many frames. That lock is not the one in use here; never. */
+#define GAME_SWITCH_FRAMES "/sys/module/aml_media/parameters/game_mode_phlock_switch_frames"
 #define HDMI_IN_ONVIDEO "/sys/module/aml_media/parameters/hdmi_in_onvideo"
+/* vdin's game mode: 1, where the rates suit (its own rule); 0, off. It
+ * keeps the choice over capture starts. */
+static void game_mode(int fd, unsigned int on)
+{
+	if (ioctl(fd, TVIN_IOC_GAME_MODE, &on) < 0)
+		logf_("vpin: TVIN_IOC_GAME_MODE %u: %s", on, strerror(errno));
+}
+
 static void route_to_video(void)
 {
 	static char map[8192];
@@ -1764,11 +1776,14 @@ int main(int argc, char **argv)
 			switch (early_step(&early, started, depth)) {
 			case 1:
 				write_file(VDIN_ATTR, "skip_vf_num 0");
+				write_file(GAME_SWITCH_FRAMES, "2147483647");
+				game_mode(fd, 1);
 				write_file(HOLD_EARLY, "1");
 				logf_("vpin: no look-ahead: every frame shown as it arrives");
 				break;
 			case -1:
 				write_file(HOLD_EARLY, "0");
+				game_mode(fd, 0);
 				if (started)
 					write_file(VDIN_ATTR, "skip_vf_num 1");
 				logf_("vpin: frames held again: vdin's check of each frame back");

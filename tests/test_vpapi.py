@@ -277,13 +277,13 @@ class StoreTest(unittest.TestCase):
         s.follow_rate(60)
         self.assertEqual(audio(), (1, 208), '9 frames of look-ahead and 3.5 of the box at 60 Hz')
         s.change(lambda d: d['processor'].update(lookahead_ms=0))
-        self.assertEqual((audio(), s.picture_delay_ms(60)), ((1, 50), 37),
-                         'nothing held: the picture 2 frames and the 4 ms lead at 60 Hz, the sound no less than vpaudio holds it')
+        self.assertEqual((audio(), s.picture_delay_ms(60)), ((1, 50), 21),
+                         'nothing held: the picture a frame and the 4 ms lead at 60 Hz, the sound no less than vpaudio holds it')
         s.change(lambda d: d['processor'].update(lookahead_ms=150))
         self.assertEqual(audio(), (1, 208), '9 frames of look-ahead and 3.5 of the box at 60 Hz')
         self.assertEqual(s.picture_delay_ms(60), 208)
         s.low_latency({'seconds': 60})
-        self.assertEqual(audio(), (1, 50), "no look-ahead: the sound is not held for it either (vpaudio's least; the picture is 37 ms)")
+        self.assertEqual(audio(), (1, 50), "no look-ahead: the sound is not held for it either (vpaudio's least; the picture is 21 ms)")
         s.low_latency({'seconds': 0})
         self.assertEqual(audio(), (1, 208))
         s.change(lambda d: d['processor'].update(audio_offset=20))
@@ -310,11 +310,11 @@ class StoreTest(unittest.TestCase):
         def audio():
             with open(os.path.join(self.run, 'audio.conf')) as f:
                 return int(dict(l.strip().split('=', 1) for l in f)['delay_ms'])
-        self.assertEqual(audio(), 87, 'not measured yet, nothing held: 2 frames and the 4 ms lead at 23.976')
+        self.assertEqual(audio(), 87, 'not measured yet, nothing held: 2 frames (no game mode below 25 Hz) and the 4 ms lead at 23.976')
         s.follow_picture(159412)
         self.assertEqual((audio(), s.picture_delay_ms(), s.picture_delay_ms(23.976)), (159, 159, 159),
                          'the delay measured for the input playing')
-        self.assertEqual(s.picture_delay_ms(60), 37, 'another rate: worked out')
+        self.assertEqual(s.picture_delay_ms(60), 21, 'another rate: worked out')
         s.follow_picture(160300)
         self.assertEqual(audio(), 159, 'a 1 ms waver is not followed')
         s.follow_picture(138900)

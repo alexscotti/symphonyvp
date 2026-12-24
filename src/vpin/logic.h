@@ -350,8 +350,13 @@ static inline int fp422_step(struct fp422 *f, int started, int frame_packed, int
  * that, a frame's time; with skip_vf_num 0 it does not, and tonemap.ko's
  * `early` then hands out the newest frame. vdin sets skip_vf_num again at
  * every capture start, so it is off (early_stop) before a start or a stop.
- * +1: skip_vf_num 0, then early 1; -1: early 0, then skip_vf_num 1; 0:
- * leave it. */
+ * vdin's game mode goes with it: where the input's rate suits (the output's
+ * no faster, 25 Hz at least) a frame is handed over as its capture starts
+ * and shown one refresh later, when it is whole, a period sooner again
+ * (measured at 60 Hz, 2026-12-24: 56.4 ms as it was, 37.3 ms with
+ * skip_vf_num 0, 20.5 ms with the game mode).
+ * +1: skip_vf_num 0 and the game mode, then early 1; -1: early 0, then the
+ * game mode off and skip_vf_num 1; 0: leave it. */
 struct early {
 	int on;
 };

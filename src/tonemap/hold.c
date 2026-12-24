@@ -62,6 +62,13 @@ static unsigned long n_in, n_out, n_reset, n_drop;
 static uint taken_us;
 module_param(taken_us, uint, 0444);
 MODULE_PARM_DESC(taken_us, "the last frame shown: microseconds from its arrival starting to the video layer taking it");
+/* vdin's game mode (vpin asks for it with no look-ahead): a frame is handed
+ * over as its capture starts and shown a refresh later, when it is whole. Its
+ * picture cannot be read here yet, so what is read as a frame comes in is
+ * the frame before it, whole by then (the video layer has it, or vdin has
+ * it back and writes it a period from now at the soonest), under the new
+ * frame's count: the engine sees every picture a frame late. */
+static struct vframe_s *late_vf;
 static bool prov_up;
 static bool stopping;			/* hold_exit: nothing more is taken or handed out */
 
@@ -112,7 +119,13 @@ static void pull_locked(void)
 		qseq[at] = next_seq;
 		q_count++;
 		n_in++;
-		hold_frame_in(vf, next_seq);
+		if (vf->flag & VFRAME_FLAG_GAME_MODE) {
+			hold_frame_in(late_vf ? late_vf : vf, next_seq);
+			late_vf = vf;
+		} else {
+			late_vf = NULL;
+			hold_frame_in(vf, next_seq);
+		}
 	}
 }
 
@@ -140,7 +153,8 @@ static void state_locked(void)
  * after, every frame shown a period later than it could be (measured at
  * 60 Hz, 2026-12-24: 56.4 ms, 3.38 periods; 34.9 ms without). So with no
  * look-ahead vpin sets vdin's skip_vf_num to 0 and then `early` here, and
- * the newest frame is the one handed out. Never `early` with skip_vf_num 1:
+ * the newest frame is the one handed out. (It asks for vdin's game mode
+ * too, which hands a frame over a period sooner still: late_vf.) Never `early` with skip_vf_num 1:
  * the video layer then takes a frame only every 11th refresh (it gives up
  * waiting after 10), and the rest are given back here. */
 #define HOLD_SLACK 2
@@ -291,6 +305,7 @@ static void give_back(void)
 	q_head = q_count = 0;
 	shown_seq = 0;
 	shown_vf = NULL;
+	late_vf = NULL;
 	n_reset++;
 	state_locked();
 	spin_unlock_irqrestore(&hold_lock, flags);
@@ -307,6 +322,7 @@ static void drop_all(void)
 	q_head = q_count = 0;
 	shown_seq = 0;
 	shown_vf = NULL;
+	late_vf = NULL;
 	n_reset++;
 	state_locked();
 	spin_unlock_irqrestore(&hold_lock, flags);

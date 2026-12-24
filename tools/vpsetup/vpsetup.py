@@ -38,6 +38,7 @@ XDA_THREAD = (
 )
 ADB_PORT = 5555
 MAX_FIRMWARE_BUILD = 7718
+DNSBLOCK_URL = "https://github.com/alexscotti/dnsblock"
 DL_CHUNK = 65536
 
 
@@ -454,17 +455,26 @@ class SetupApp:
                   font=("Helvetica", 14, "bold")).pack(anchor="w", pady=(6, 6))
 
         steps = [
-            ("1.  Set up Fire OS",
-             "Connect the Cube's Ethernet and power, and go through Fire OS "
-             "setup as normal, signing in with your Amazon account. Let it "
-             "install any update it offers."),
+            ("1.  Keep Fire OS from updating",
+             f"The unlock works only on firmware PS{MAX_FIRMWARE_BUILD} or "
+             "earlier, and a Cube that is online can update past it. We "
+             "recommend a Raspberry Pi 3B running dnsblock, a Wi-Fi hotspot "
+             "that blocks Amazon's update servers:\n"
+             f"{DNSBLOCK_URL}\n"
+             "Leave the Cube's Ethernet unplugged and join it to that "
+             "hotspot only. Join this computer to the same hotspot."),
 
-            ("2.  Turn on ADB",
+            ("2.  Set up Fire OS",
+             "Go through Fire OS setup and sign in with your Amazon account. "
+             "If it stops at \"Checking for updates\", hold Back and Menu "
+             "together for 5 seconds (VoiceView starts), then press Back."),
+
+            ("3.  Turn on ADB",
              "Settings > My Fire TV > About: select \"Fire TV Cube\" 7 "
              "times.\n"
              "Settings > My Fire TV > Developer Options > ADB Debugging: On."),
 
-            ("3.  Leave the Cube on",
+            ("4.  Leave the Cube on",
              "Keep it connected to the same network as this computer and "
              "click Next. The next page finds it."),
         ]

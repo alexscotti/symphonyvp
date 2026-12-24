@@ -5,7 +5,10 @@ A small guided (Tkinter) tool that prepares a **Fire TV Cube, 3rd generation
 Pro-me3us bootloader unlock from the XDA thread so you do not have to run the
 ADB steps by hand:
 
-1. Setting up the Cube in Fire OS as normal and turning on ADB.
+1. Setting up the Cube in Fire OS, without letting it update past the last
+   firmware the unlock works on
+   ([dnsblock](https://github.com/alexscotti/dnsblock) is recommended), and
+   turning on ADB.
 2. Finding or downloading ADB (Android platform-tools).
 3. Connecting to the Cube over the network and checking its model and
    firmware version.

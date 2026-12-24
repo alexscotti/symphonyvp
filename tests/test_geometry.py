@@ -896,6 +896,92 @@ class KernelSettingsTest(unittest.TestCase):
         self.store.change(lambda d: d['processor'].update(scaling='auto'))
         self.assertEqual(self.read(self.params, 'horz_scaler_filter_8tap'), '255')
 
+    def scaler_files(self, hstep, vstep):
+        """A kernel with the forced-table parameters, its scaler at these phase steps."""
+        for name, v in (('test_pps_v_coef', '2,33' + ',0' * 66), ('test_pps_h_coef_8tap', '8,33' + ',0' * 132),
+                        ('force_pps_vcoef_update', '0'), ('force_pps_hcoef_update', '0')):
+            with open(os.path.join(self.params, name), 'w') as f:
+                f.write(v + '\n')
+        with open(os.path.join(self.video, 'load_pps_coefs'), 'w') as f:
+            f.write('0\n')
+        self.steps(hstep, vstep)
+
+    def steps(self, hstep, vstep):
+        with open(os.path.join(self.video, 'video_state'), 'w') as f:
+            f.write(f'video_input_w 1920.\nhscale phase step 0x{hstep:x}.\nvscale phase step 0x{vstep:x}.\n')
+
+    def forced(self):
+        return (self.read(self.params, 'force_pps_vcoef_update'), self.read(self.params, 'force_pps_hcoef_update'))
+
+    def test_custom_scaling_loads_its_tables_for_an_enlargement(self):
+        self.scaler_files(0xe66640, 0xe66640)                # 1.11x both ways
+        self.store.change(lambda d: d['processor'].update(scaling='custom', scaling_sharpness_v=10,
+                                                          scaling_sharpness_h=2))
+        v, h = vpapi.scalefilter.tables(10, 2)
+        self.assertEqual(self.read(self.params, 'test_pps_v_coef'), v)
+        self.assertEqual(self.read(self.params, 'test_pps_h_coef_8tap'), h)
+        self.assertEqual(self.forced(), ('1', '1'))
+        self.assertEqual(self.read(self.video, 'load_pps_coefs'), '1')
+        self.assertEqual(self.read(self.video, 'force_property_change'), '1')
+        self.assertEqual((self.read(self.params, 'horz_scaler_filter_8tap'), self.read(self.params, 'vert_scaler_filter')),
+                         ('255', '255'), "the kernel's choice stays its own under the forced tables")
+        # a new sharpness: new tables, loaded
+        for name in ('load_pps_coefs', 'force_property_change'):
+            with open(os.path.join(self.video, name), 'w') as f:
+                f.write('0\n')
+        self.store.change(lambda d: d['processor'].update(scaling_sharpness_v=3))
+        self.assertEqual(self.read(self.params, 'test_pps_v_coef'), vpapi.scalefilter.tables(3, 2)[0])
+        self.assertEqual(self.read(self.video, 'load_pps_coefs'), '1')
+        self.assertEqual(self.read(self.video, 'force_property_change'), '1')
+        # back to Automatic: nothing forced
+        self.store.change(lambda d: d['processor'].update(scaling='auto'))
+        self.assertEqual(self.forced(), ('0', '0'))
+
+    def test_custom_scaling_follows_the_resize(self):
+        self.scaler_files(1 << 24, 1 << 24)                  # shown at its own size
+        self.store.change(lambda d: d['processor'].update(scaling='custom'))
+        self.assertEqual(self.forced(), ('0', '0'), 'no resize: nothing forced')
+        self.steps(1 << 24, 0xc00000)                        # stretched down only (a lens)
+        self.store.follow_scaler()
+        self.assertEqual(self.forced(), ('1', '1'), 'both tables: the axes share the precision switch')
+        self.assertEqual(self.read(self.video, 'force_property_change'), '1')
+        self.steps(2 << 24, 2 << 24)                         # a 2160p picture on a 1080p output
+        self.store.follow_scaler()
+        self.assertEqual(self.forced(), ('0', '0'), "a shrink gets the kernel's filters")
+        self.steps(0xc00000, 0x1400000)                      # wider and shorter at once
+        self.store.follow_scaler()
+        self.assertEqual(self.forced(), ('0', '0'))
+        with open(os.path.join(self.video, 'video_state'), 'w') as f:
+            f.write('no video\n')
+        self.store.follow_scaler()
+        self.assertEqual(self.forced(), ('0', '0'))
+
+    def test_custom_scaling_on_a_kernel_without_the_tables(self):
+        self.steps(0xe66640, 0xe66640)
+        self.store.change(lambda d: d['processor'].update(scaling='custom'))
+        self.assertFalse(os.path.exists(os.path.join(self.params, 'force_pps_vcoef_update')))
+        self.assertEqual(self.read(self.params, 'horz_scaler_filter_8tap'), '255')
+
+    def test_follow_scaler_leaves_the_other_choices_alone(self):
+        self.scaler_files(0xe66640, 0xe66640)
+        self.store.follow_scaler()
+        self.assertEqual(self.read(self.video, 'force_property_change'), '0')
+
+    def test_edge_smoothing_bit(self):
+        reg = os.path.join(self.tmp.name, 'pq_reg_rw')
+        with open(reg, 'w') as f:
+            f.write('')
+        s = vpapi.Store(os.path.join(self.tmp.name, 'settings.json'), self.run, kernel_params=self.params,
+                        tonemap_params=os.path.join(self.tmp.name, 'tm'), video_class=self.video, pq_reg=reg)
+        s.write_kernel(s.active())
+        self.assertEqual(open(reg).read(), 'bw 3e64 0 0 1\n', 'off: the bit the chip starts with is cleared')
+        with open(reg, 'w') as f:
+            f.write('')
+        s.write_kernel(s.active())
+        self.assertEqual(open(reg).read(), '', 'written once')
+        s.change(lambda d: d['processor'].update(super_resolution='on', edge_smoothing='on'))
+        self.assertEqual(open(reg).read(), 'bw 3e64 1 0 1\n')
+
     def test_bypass_and_compare(self):
         self.assertEqual((self.read(self.params, 'force_sdr_out'), self.read(self.params, 'hdr10_tm_sel')), ('1', '2'))
         self.store.change(lambda d: d['processor'].update(processing='bypass'))

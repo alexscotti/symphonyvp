@@ -39,6 +39,7 @@ import edid as edidlib
 import edidedit
 import fonts
 import remote
+import scalefilter
 import vpupdate
 from http.server import BaseHTTPRequestHandler
 
@@ -420,15 +421,33 @@ PROCESSOR_SCHEMA = [
              "that far more often than a film turns narrower. A film that starts narrower is "
              'still found. On: those changes are followed too.'},
     {'key': 'scaling', 'group': 'SCALING', 'label': 'Scaling Filter', 'type': 'choice',
-     'choices': [['auto', 'Automatic'], ['lanczos', 'Lanczos (sharp)'], ['bicubic', 'Bicubic'],
+     'choices': [['auto', 'Automatic'], ['custom', 'Custom'], ['lanczos', 'Lanczos (sharp)'], ['bicubic', 'Bicubic'],
                  ['mitchell', 'Mitchell'], ['soft', 'Soft (B-spline)'], ['bilinear', 'Bilinear']],
      'default': 'auto',
      'help': 'The filter the video scaler resizes the picture with. Automatic: chosen for each '
-             'resize (sharper for shrinking a 4K picture, softer for enlarging).'},
+             'resize (sharper for shrinking a 4K picture, softer for enlarging). Custom: for a '
+             "picture being enlarged, the box's own filters at four times the precision, as sharp "
+             'as Vertical and Horizontal Sharpness ask; a picture being shrunk gets Automatic.'},
+    {'key': 'scaling_sharpness_v', 'group': 'SCALING', 'label': 'Vertical Sharpness', 'type': 'number',
+     'min': 0, 'max': 10, 'step': 1, 'default': 8, 'when': {'scaling': 'custom'},
+     'help': "How much fine detail an enlarged picture keeps from line to line. The scaler has "
+             'four lines to work with: its own filter (0) keeps about 84 % of the contrast of '
+             'fine detail, 10 about 96 %, and overshoots more at a hard edge (7 % of the step '
+             'at 0, 14 % at 10). 8 to 10 is about as sharp as the scaler is from side to side.'},
+    {'key': 'scaling_sharpness_h', 'group': 'SCALING', 'label': 'Horizontal Sharpness', 'type': 'number',
+     'min': 0, 'max': 10, 'step': 1, 'default': 0, 'when': {'scaling': 'custom'},
+     'help': "The same from side to side, where the scaler has eight pixels to work with and "
+             "its own filter (0, what Automatic uses for enlarging) is already sharp: 10 keeps a "
+             'little more of the finest detail (97 % against 90 %) for a little more overshoot.'},
     {'key': 'super_resolution', 'group': 'SCALING', 'label': 'Super Resolution', 'type': 'choice',
      'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off',
      'help': 'The hardware upscaler that sharpens as it enlarges, for a picture enlarged to '
              'twice its size (a 1080p input on a 4K output).'},
+    {'key': 'edge_smoothing', 'group': 'SCALING', 'label': 'Edge Smoothing', 'type': 'choice',
+     'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off', 'when': {'super_resolution': 'on'},
+     'help': "Super Resolution's smoothing of stair-stepped diagonal edges. It changes the "
+             'picture wherever Super Resolution is at work, a picture shown at its own size '
+             'included. Off: Super Resolution leaves such a picture as it is.'},
     {'key': 'light_mode', 'group': 'LIGHT', 'label': 'Light Modulation', 'type': 'choice',
      'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off',
      'help': "The box sets the projector's light (laser level or iris) for each scene and raises "
@@ -561,6 +580,8 @@ def lookahead_frames_of(proc, rate, buffers=None):
 SCALERS = {'auto': (255, 255), 'lanczos': (2, 0), 'bicubic': (0, 0), 'mitchell': (4, 0),
            'soft': (5, 8), 'bilinear': (6, 3)}
 VIDEO_CLASS = '/sys/class/video'
+PQ_REG = '/sys/class/amvecm/pq_reg_rw'       # 'bw <register> <value> <first bit> <bits>', hex
+SR0_DEJ_CTRL = 0x3e64                    # SRSHARP0_DEJ_CTRL (amvecm adds the chip's offset)
 # Settings the kernel applies: aml_media parameters (our kernel's patch
 # image/patches/kernel/0001-force-sdr-out-bt2020-container.patch).
 KERNEL_PARAMS = '/sys/module/aml_media/parameters'
@@ -696,9 +717,12 @@ def old_screen(proc):
 
 class Store:
     def __init__(self, path, run_dir, kernel_params=KERNEL_PARAMS, tonemap_params=TONEMAP_PARAMS,
-                 video_class=VIDEO_CLASS):
+                 video_class=VIDEO_CLASS, pq_reg=PQ_REG):
         self.path, self.run_dir, self.kernel_params = path, run_dir, kernel_params
         self.tonemap_params, self.video_class = tonemap_params, video_class
+        self.pq_reg = pq_reg
+        self._dejaggy = None             # the edge smoothing bit as last written
+        self._scale_tables = (None, None)    # ((v, h) sharpness, the two tables made for it)
         self.compare_until = 0.0         # monotonic time Compare ends (0: off)
         self.compare_timer = None
         self.low_latency_until = 0.0     # monotonic time Low Latency ends (0: off)
@@ -859,6 +883,50 @@ class Store:
             print(f'vpapi: {what}: {e}', flush=True)
             return False
 
+    def scaler_enlarges(self):
+        """Is the video scaler enlarging the picture (in one direction at least,
+        shrinking it in neither)? From the video layer's own state: its
+        phase steps, source pixels an output pixel in 24-bit fractions."""
+        text = read_text(os.path.join(self.video_class, 'video_state')) or ''
+        h = re.search(r'hscale phase step (0x[0-9a-fA-F]+)', text)
+        v = re.search(r'vscale phase step (0x[0-9a-fA-F]+)', text)
+        if not h or not v:
+            return False
+        h, v = int(h.group(1), 16), int(v.group(1), 16)
+        return 0 < h <= 1 << 24 and 0 < v <= 1 << 24 and (h < 1 << 24 or v < 1 << 24)
+
+    def write_scaler(self):
+        """The scaler's filters. Custom: our tables (scalefilter), forced on
+        both axes (they share one precision switch) while the picture is being
+        enlarged; a forced table would serve a shrink too, so then, and for
+        every other choice, the kernel's tables. True when the scaler must
+        load its filters again."""
+        proc = self.data['processor']
+        choice = proc.get('scaling', 'auto')
+        kp = lambda name: os.path.join(self.kernel_params, name)
+        custom = choice == 'custom' and self.scaler_enlarges()
+        changed = False
+        if custom:
+            key = (proc.get('scaling_sharpness_v', 8), proc.get('scaling_sharpness_h', 0))
+            if self._scale_tables[0] != key:
+                self._scale_tables = (key, scalefilter.tables(*key))
+            vt, ht = self._scale_tables[1]
+            changed |= self._write_param(kp('test_pps_v_coef'), vt, 'scaling')
+            changed |= self._write_param(kp('test_pps_h_coef_8tap'), ht, 'scaling')
+        for name in ('force_pps_vcoef_update', 'force_pps_hcoef_update'):
+            changed |= self._write_param(kp(name), '1' if custom else '0', 'scaling')
+        if custom and changed:          # a forced table is loaded when this is set
+            self._write_param(os.path.join(self.video_class, 'load_pps_coefs'), '1', 'scaling')
+        h, v = SCALERS.get(choice, SCALERS['auto'])
+        changed |= self._write_param(kp('horz_scaler_filter_8tap'), str(h), 'scaling')
+        changed |= self._write_param(kp('vert_scaler_filter'), str(v), 'scaling')
+        return changed
+
+    def follow_scaler(self):
+        """Custom follows the resize in effect (called every second)."""
+        if self.data['processor'].get('scaling') == 'custom' and self.write_scaler():
+            self._write_param(os.path.join(self.video_class, 'force_property_change'), '1', 'scaling')
+
     def write_kernel(self, p):
         """The kernel's part of the settings. A force_sdr_out change counts as a
         signal change: the next frame is processed and labelled the new way."""
@@ -887,17 +955,26 @@ class Store:
         for name in ('capture_luma', 'index_mode'):
             self._write_param(os.path.join(self.tonemap_params, name),
                               str(HIGHLIGHT[p['highlight_colour']][0]), 'highlight_colour')
-        h, v = SCALERS[proc.get('scaling', 'auto')]
-        changed = self._write_param(os.path.join(self.kernel_params, 'horz_scaler_filter_8tap'),
-                                    str(h), 'scaling')
-        changed |= self._write_param(os.path.join(self.kernel_params, 'vert_scaler_filter'),
-                                     str(v), 'scaling')
+        changed = self.write_scaler()
         sr = 'Y' if proc.get('super_resolution') == 'on' else 'N'
         path = os.path.join(self.kernel_params, 'super_scaler')
         if (read_text(path) or '').strip() not in ('', sr):
             changed |= self._write_param(path, '1' if sr == 'Y' else '0', 'super_resolution')
         if changed:                     # the scaler reloads its filters on a property change
             self._write_param(os.path.join(self.video_class, 'force_property_change'), '1', 'scaling')
+        # Super Resolution's edge smoothing (SR0's dejaggy, enable bit 0 of
+        # SRSHARP0_DEJ_CTRL): no kernel code writes it, and the chip starts
+        # with it set, so Super Resolution changed a picture shown 1:1 (seen
+        # 2026-12-24: bit for bit the same with it cleared). Written when the
+        # setting is first applied and when it changes.
+        dej = '1' if proc.get('edge_smoothing', 'off') == 'on' else '0'
+        if dej != self._dejaggy and os.path.exists(self.pq_reg):
+            try:
+                with open(self.pq_reg, 'w') as f:
+                    f.write(f'bw {SR0_DEJ_CTRL:x} {dej} 0 1\n')
+                self._dejaggy = dej
+            except OSError as e:
+                print(f'vpapi: edge_smoothing: {e}', flush=True)
         try:
             os.makedirs(self.run_dir, exist_ok=True)
             path = os.path.join(self.run_dir, 'stereo')
@@ -4045,6 +4122,8 @@ def main():
                 srv.store.follow_picture(int(taken) if flowing else None)
                 srv.store.follow_buffers(read_text(os.path.join(a.run_dir, 'vdin_buffers')))
                 srv.store.follow_lldv(sig.get('lldv'))
+                with srv.store.lock:
+                    srv.store.follow_scaler()
                 if getattr(srv, 'menus', None) and sig.get('present') and sig.get('rate'):
                     rate = sig['rate']
                     la = srv.store.lookahead_frames(rate)

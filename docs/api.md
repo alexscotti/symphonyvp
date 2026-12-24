@@ -251,10 +251,17 @@ for the ratios wider than it when it asks for `follow_wider`. A standard
 its readings.
 
 SCALING: `scaling`, the video scaler's filter: `auto` (the default: chosen
-for each resize), `lanczos`, `bicubic`, `mitchell`, `soft` (B-spline) or
-`bilinear`; `super_resolution` (`off`/`on`): the hardware upscaler that
-sharpens as it enlarges, used for a picture enlarged twice (a 1080p input on
-a 4K output).
+for each resize), `custom`, `lanczos`, `bicubic`, `mitchell`, `soft`
+(B-spline) or `bilinear`. `custom`: while the picture is being enlarged the
+box loads filters of its own, at four times the precision of the chip's,
+as sharp as `scaling_sharpness_v` and `scaling_sharpness_h` ask (0 to 10;
+defaults 8 and 0; 0 is the chip's own kind of filter, Catmull-Rom down and
+Lanczos a=4 across); a picture being shrunk gets `auto`. `super_resolution`
+(`off`/`on`): the hardware upscaler that sharpens as it enlarges, used for a
+picture enlarged twice (a 1080p input on a 4K output). `edge_smoothing`
+(`off`, the default, or `on`): its smoothing of stair-stepped diagonal edges,
+which works on every picture Super Resolution handles, one shown at its own
+size included.
 
 3D: `stereo`, for a frame packed 3D input (Blu-ray 3D): `auto` (the
 default) passes it on as frame packing when the display lists that mode in

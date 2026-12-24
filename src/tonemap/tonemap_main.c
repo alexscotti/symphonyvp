@@ -83,6 +83,7 @@
 
 #include "tonemap_uapi.h"
 #include "hold.h"
+#include "gs_math.h"
 #include "sat_math.h"
 #include <linux/amlogic/media/vfm/vframe.h>
 

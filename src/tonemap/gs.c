@@ -108,6 +108,8 @@ static unsigned long n_jobs, n_done, n_shown, n_late, n_moved, n_full, n_us;
 static char why[40] = "off";
 static bool gs_shown;			/* the frame the video layer took last was an out frame */
 static int gs_shown_crop[4];
+static s32 gs_shown_y0;			/* ... and how its lines lie on the captured frame's (the plan's) */
+static u32 gs_shown_step, gs_shown_out_h, gs_shown_src_h;
 
 static int gs_state_get(char *buf, const struct kernel_param *kp)
 {
@@ -550,6 +552,10 @@ decided:
 		o->state = OUT_SHOWN;
 		n_shown++;
 		memcpy(gs_shown_crop, o->plan.crop, sizeof(gs_shown_crop));
+		gs_shown_y0 = o->plan.y0;
+		gs_shown_step = o->plan.step;
+		gs_shown_out_h = o->plan.out_h;
+		gs_shown_src_h = vf->height;
 	}
 	if (final) {
 		WRITE_ONCE(gs_shown, o != NULL);
@@ -633,6 +639,27 @@ bool gs_shown_frame(int *crop)
 	shown = gs_shown;
 	if (shown && crop)
 		memcpy(crop, gs_shown_crop, sizeof(gs_shown_crop));
+	spin_unlock_irqrestore(&gs_lock, flags);
+	return shown;
+}
+
+/* window.h: the frame shown is an out frame, `out_h` lines made from the
+ * captured frame's `src_h`: out line j's centre lies on captured line
+ * (y0 + j * step) / 65536. What is found on the shown frame (the picture's
+ * bars) is in out lines; the captured frames are measured in their own. */
+bool gs_shown_map(s32 *y0, u32 *step, u32 *out_h, u32 *src_h)
+{
+	unsigned long flags;
+	bool shown;
+
+	spin_lock_irqsave(&gs_lock, flags);
+	shown = gs_shown;
+	if (shown) {
+		*y0 = gs_shown_y0;
+		*step = gs_shown_step;
+		*out_h = gs_shown_out_h;
+		*src_h = gs_shown_src_h;
+	}
 	spin_unlock_irqrestore(&gs_lock, flags);
 	return shown;
 }

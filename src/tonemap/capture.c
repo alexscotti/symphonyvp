@@ -162,6 +162,7 @@ static struct pend {
 	u32 seq;
 	bool tunnel;			/* three bytes a pixel, the 12-bit tunnel's */
 	bool p10;			/* the whole frame, 10-bit 4:2:2 (capture_math.h's p10_px) */
+	bool quick;			/* ... above 30 frames a second: every other block */
 } pending[PENDING];
 static unsigned int p_head, p_count;
 static DEFINE_SPINLOCK(p_lock);
@@ -209,6 +210,9 @@ void capture_frame(struct vframe_s *vf, u32 seq)
 		p->seq = seq;
 		p->tunnel = tunnel;
 		p->p10 = p10;
+		/* a 2160p frame read whole takes 24 ms (seen on the Cube): at 50 or
+		 * 60 a second every other block of every other row is read */
+		p->quick = p10 && vf->width >= 3840 && vf->duration && vf->duration < 96000 / 31;
 		p_count++;
 	} else {
 		n_skip++;
@@ -224,13 +228,16 @@ static void measure(const struct pend *p)
 	u8 *base;
 	u32 t, l, bot, rt, fw, fh, y0, y1, x0, x1, x, y, pixels = 0;
 	u64 lane[4] = { 0 }, lanes_n = 0, t0 = ktime_get_ns();
-	u32 step = READ_ONCE(capture_step) == 2 ? 2 : 1;
+	u32 step = READ_ONCE(capture_step) == 2 || p->quick ? 2 : 1;
 	bool luma = READ_ONCE(capture_luma);
 	const u8 *ln = lanes_of[min_t(uint, READ_ONCE(dw_order), 3)];
 	int yi = ln[0], ui = ln[1], y2 = ln[2], vi = ln[3];
 	bool cr_first = READ_ONCE(tun_cr_first);
-	/* a whole frame: every k-th pair of every k-th line, about a 960 wide copy's samples */
-	u32 k = p->p10 ? max_t(u32, 1, p->w / 960) : 1;
+	/* a whole frame is read in blocks, a pair of the small copy's pixels each
+	 * (capture_math.h, p10_block): 3 pixel pairs by 4 lines for 2160p, 2 by 2
+	 * for 1080p, the pair itself below */
+	u32 bp = !p->p10 ? 1 : p->w >= 3840 ? 3 : p->w >= 1920 ? 2 : 1;	/* pairs a block */
+	u32 k = !p->p10 ? 1 : p->w >= 3840 ? 4 : p->w >= 1920 ? 2 : 1;	/* lines a block */
 
 	if (!pfn_valid(PHYS_PFN(p->phys))) {
 		n_skip++;
@@ -265,9 +272,9 @@ static void measure(const struct pend *p)
 		bool luma_row = luma && !(((y - y0) / k) & 1);
 		unsigned int zrow = zacc_row(z, y);
 
-		if (p->p10)	/* only the lines read */
-			codec_mm_dma_flush((void *)row, p->stride, DMA_FROM_DEVICE);
-		for (x = x0; x + 1 < x1; x += 2 * step * k) {	/* a pixel pair: Y0 Y1 with one Cb Cr */
+		if (p->p10)	/* the lines read: this one and the block's others */
+			codec_mm_dma_flush((void *)row, (size_t)p->stride * min_t(u32, k, y1 - y), DMA_FROM_DEVICE);
+		for (x = x0; x + 1 < x1; x += 2 * step * bp) {	/* a pixel pair: Y0 Y1 with one Cb Cr */
 			const u8 *m = row + x * 2;
 			u8 tun[4];
 			int cr, cg, cb;
@@ -289,12 +296,8 @@ static void measure(const struct pend *p)
 				m = tun; yi = 0; ui = 1; y2 = 2; vi = 3;
 				tun_rgb(tun[0], c0, c1, tun[2], cp, yp, cr_first, &cr, &cg, &cb);
 			} else {
-				if (p->p10) {	/* the pair's top 8 bits, as Y0 Cb Y1 Cr */
-					u32 ya, yb, pb, pr;
-
-					p10_px(row, x, &ya, &pb, &pr);
-					p10_px(row, x + 1, &yb, &pb, &pr);
-					tun[0] = ya >> 2; tun[1] = pb >> 2; tun[2] = yb >> 2; tun[3] = pr >> 2;
+				if (p->p10) {	/* a pair of the copy's pixels, as Y0 Cb Y1 Cr */
+					p10_block(row, p->stride, x, bp, min_t(u32, k, y1 - y), tun);
 					m = tun;
 				}
 				rgb_of(m[yi], m[ui], m[vi], &cr, &cg, &cb);
@@ -305,7 +308,7 @@ static void measure(const struct pend *p)
 				r->hist[b]++;
 				zacc_add(z, zrow, x, b);
 			}
-			if (luma_row && !(((x - x0) / k) & 2))
+			if (luma_row && !(((x - x0) / bp) & 2))
 				r->lhist[lbin_of(cr, cg, cb)]++;
 			if (p->tunnel)
 				tun_rgb(tun[2], c1, c0, tun[0], cn, yn, !cr_first, &cr, &cg, &cb);
@@ -317,7 +320,7 @@ static void measure(const struct pend *p)
 				r->hist[b]++;
 				zacc_add(z, zrow, x + 1, b);
 			}
-			if (luma_row && !(((x - x0) / k) & 2))
+			if (luma_row && !(((x - x0) / bp) & 2))
 				r->lhist[lbin_of(cr, cg, cb)]++;
 			pixels += 2;
 			if ((y & 31) == 0 && !p->p10) {

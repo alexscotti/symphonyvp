@@ -78,6 +78,22 @@ int main(void)
 		ok = gs_plan(1920, 1080, 4800, top, odd, GS_MODE_LINEAR, 1920, 1080, &p);
 		CHECK("gs_even_lines", ok && p.out_h == 1078 && p.win[3] == 1078, "ok %d out_h %u", ok, p.out_h);
 	}
+	/* bars found on an out frame, in the captured frame's lines: the crop test's
+	 * plan (54 lines cropped top and bottom of 1080, shown 1080 tall) with no
+	 * bars is the crop itself; 100 out lines of bar at the top are 90 more */
+	{
+		u32 t = 0, b = 0;
+
+		gs_plan(1920, 1080, 4800, crop, win, GS_MODE_LINEAR, 1920, 1080, &p);
+		gs_bars_to_source(p.y0, p.step, p.out_h, 1080, &t, &b);
+		CHECK("gs_bars_crop", t == 54 && b == 54, "%u %u", t, b);
+		t = 100; b = 0;
+		gs_bars_to_source(p.y0, p.step, p.out_h, 1080, &t, &b);
+		CHECK("gs_bars_top", t == 144 && b == 54, "%u %u", t, b);
+		t = 0; b = 5000;
+		gs_bars_to_source(p.y0, p.step, p.out_h, 1080, &t, &b);
+		CHECK("gs_bars_absurd", t <= 1080 && b <= 1080 && t + b <= 1080, "%u %u", t, b);
+	}
 	/* the pause after a late frame: it doubles while they keep coming, and starts over after a calm */
 	CHECK("gs_pause", gs_next_pause(0, 0) == 1000 && gs_next_pause(1000, 500) == 2000 &&
 	      gs_next_pause(16000, 0) == 32000 && gs_next_pause(32000, 9000) == 32000 &&

@@ -52,7 +52,8 @@ class TonemapLogicTest(unittest.TestCase):
     def test_gpu_scaler_plan(self):
         for n in ('gs_crop_taller', 'gs_first_line', 'gs_last_line', 'gs_same_size', 'gs_smaller', 'gs_nonlinear',
                   'gs_no_picture', 'gs_window_past_the_screen', 'gs_2160p24_fits', 'gs_2160p30_does_not',
-                  'gs_rate_unknown_taken', 'gs_1080p60_fits', 'gs_1080p60_doubled_fits', 'gs_even_lines', 'gs_pause'):
+                  'gs_rate_unknown_taken', 'gs_1080p60_fits', 'gs_1080p60_doubled_fits', 'gs_even_lines', 'gs_pause',
+                  'gs_bars_crop', 'gs_bars_top', 'gs_bars_absurd'):
             with self.subTest(n):
                 self.check(n)
 
@@ -91,7 +92,7 @@ class TonemapLogicTest(unittest.TestCase):
     def test_whole_10_bit_frame(self):
         for n in ('p10_patch', 'p10_pair', 'p10_line_end', 'p10_frame_round_trip', 'p10_letterbox_bars',
                   'p10_ok_1080', 'p10_ok_720_padded', 'p10_not_8_bit', 'p10_not_packed', 'p10_line_too_short',
-                  'p10_odd_shapes'):
+                  'p10_odd_shapes', 'p10_pair_is_p10_px', 'p10_block_of_one', 'p10_block_means'):
             with self.subTest(n):
                 self.check(n)
 

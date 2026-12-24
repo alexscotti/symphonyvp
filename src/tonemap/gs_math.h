@@ -96,4 +96,25 @@ static inline u32 gs_next_pause(u32 last_pause_ms, u32 since_last_end_ms)
 	return last_pause_ms * 2 > GS_PAUSE_MAX_MS ? GS_PAUSE_MAX_MS : last_pause_ms * 2;
 }
 
+/* Bars found on an out frame, as bars of the captured frame it was made
+ * from: `t` lines from its top and `b` from its bottom (of out_h), by the
+ * plan's y0 and step, become lines from the top and the bottom of the
+ * captured frame's src_h. The lines the plan cropped away count as bars: the
+ * measurement leaves out what is not shown, as it does with the chip's
+ * scaler. */
+static inline void gs_bars_to_source(s32 y0, u32 step, u32 out_h, u32 src_h, u32 *t, u32 *b)
+{
+	s64 top = ((s64)y0 + (s64)*t * step + 0x8000) >> 16;
+	s64 end = ((s64)y0 + (s64)(out_h > *b ? out_h - *b : 0) * step + 0x8000) >> 16;
+
+	if (top < 0)
+		top = 0;
+	if (end > src_h)
+		end = src_h;
+	if (top > end)
+		top = end;
+	*t = (u32)top;
+	*b = (u32)(src_h - end);
+}
+
 #endif

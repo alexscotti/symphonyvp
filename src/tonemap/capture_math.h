@@ -83,6 +83,72 @@ static inline void p10_px(const u8 *row, u32 x, u32 *y, u32 *cb, u32 *cr)
 	*cr = (u32)(v & 1023);
 }
 
+/* The same frame read a pixel pair at a time, eight bytes a load: pair `p` of
+ * a line is the 40 bits from bit 40p of its stream, and the stream's bits
+ * 64k .. 64k + 63 are the line's k-th 8-byte word read least significant byte
+ * first. Y0 Cb Y1 Cr, 10-bit codes. */
+static inline u64 p10_word(const u8 *row, u32 k)
+{
+	const u8 *b = row + (size_t)k * 8;
+
+	return (u64)b[0] | (u64)b[1] << 8 | (u64)b[2] << 16 | (u64)b[3] << 24 |
+	       (u64)b[4] << 32 | (u64)b[5] << 40 | (u64)b[6] << 48 | (u64)b[7] << 56;
+}
+
+static inline void p10_pair(const u8 *row, u32 p, u32 *four)
+{
+	u32 bit = p * 40, k = bit >> 6, off = bit & 63;
+	u64 v = p10_word(row, k) << off;
+
+	if (off > 24)			/* the pair runs into the next word */
+		v |= p10_word(row, k + 1) >> (64 - off);
+	v >>= 24;
+	four[0] = (u32)(v >> 30) & 1023;
+	four[1] = (u32)(v >> 20) & 1023;
+	four[2] = (u32)(v >> 10) & 1023;
+	four[3] = (u32)v & 1023;
+}
+
+/* A whole frame measured as vdin's small copy of it would be: the copy is
+ * the frame averaged in blocks (seen 2026-12-24: a 2160p frame averaged 3
+ * pixels by 4 lines has the copy's figures, 99.98 % of its pixels under 183
+ * nits against the copy's 181, where single pixels of the frame gave 201 to
+ * 255: thin bright detail, there a player's white text, read at its full
+ * level changed the curve and the picture's level by several per cent). One
+ * sample is a pair of the copy's pixels: `pairs` pixel pairs by `lines`
+ * lines of the frame (3 by 4 for 2160p: the 1280 x 540 copy the 12-bit
+ * tunnel has; 2 by 2 for 1080p), `x` its first pixel (even), `row` its
+ * first line, `stride` bytes a line. Y0 is the mean luma of the block's left
+ * half, Y1 of its right, Cb and Cr the means of all its pairs, as 8-bit
+ * codes (the top 8 of 10). */
+static inline void p10_block(const u8 *row, u32 stride, u32 x, u32 pairs, u32 lines, u8 *four)
+{
+	u32 s[4] = { 0, 0, 0, 0 }, v[4], i, j, half = pairs * lines, n = pairs * lines;
+
+	if (pairs <= 1 && lines <= 1) {		/* the pair itself */
+		p10_pair(row, x / 2, v);
+		four[0] = v[0] >> 2; four[1] = v[1] >> 2; four[2] = v[2] >> 2; four[3] = v[3] >> 2;
+		return;
+	}
+	for (j = 0; j < lines; j++) {
+		const u8 *r = row + (size_t)j * stride;
+
+		for (i = 0; i < pairs; i++) {
+			p10_pair(r, x / 2 + i, v);
+			/* pixel 2i and 2i + 1 of the block's 2 * pairs: which half each is in */
+			s[2 * i < pairs ? 0 : 2] += v[0];
+			s[2 * i + 1 < pairs ? 0 : 2] += v[2];
+			s[1] += v[1];
+			s[3] += v[3];
+		}
+	}
+	/* each half holds `pairs` pixels a line */
+	four[0] = (u8)((s[0] + half / 2) / half >> 2);
+	four[2] = (u8)((s[2] + half / 2) / half >> 2);
+	four[1] = (u8)((s[1] + n / 2) / n >> 2);
+	four[3] = (u8)((s[3] + n / 2) / n >> 2);
+}
+
 /* Is a stored 4:2:2 frame that one? By what vdin says of it (the frame's
  * bitdepth: 10-bit luma, bit 1 "full pack": vframe.h's BITDEPTH_Y10 and
  * FULL_PACK_422_MODE), not by its line being exactly 5 bytes a pair: vdin

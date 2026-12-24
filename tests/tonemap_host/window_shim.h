@@ -61,4 +61,8 @@ static void emu_get_hist(void)
 	emu.cur[0] = vh >> 16; emu.cur[1] = vh & 0xffff; emu.cur[2] = vv >> 16; emu.cur[3] = vv & 0xffff;
 	emu.fresh = true;
 }
+/* gs.c: no frame of the GPU scaler's is shown in these tests */
+#include "gs_math.h"
+static inline bool gs_shown_map(s32 *y0, u32 *step, u32 *out_h, u32 *src_h) { return false; }
+
 #endif

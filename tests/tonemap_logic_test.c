@@ -512,6 +512,49 @@ int main(void)
 		CHECK("p10_not_8_bit", !p10_frame_ok(0x0000, 1920, 3840) && !p10_frame_ok(0x0002, 1920, 4800), "");
 		CHECK("p10_not_packed", !p10_frame_ok(0x2a00, 1920, 5760), "");
 		CHECK("p10_line_too_short", !p10_frame_ok(0x2a02, 1920, 4792), "");
+		{
+			/* a pair at a time gives what a pixel at a time gives, wherever the pair sits in its words */
+			static u8 line[4 * 160];
+			u32 v[4], y, cb, cr, i, bad = 0;
+			u8 f[4];
+
+			for (i = 0; i < sizeof(line); i++)
+				line[i] = (u8)(i * 151 + 3);
+			for (i = 0; i < 31; i++) {
+				p10_pair(line, i, v);
+				p10_px(line, 2 * i, &y, &cb, &cr);
+				bad += y != v[0] || cb != v[1] || cr != v[3];
+				p10_px(line, 2 * i + 1, &y, &cb, &cr);
+				bad += y != v[2];
+			}
+			CHECK("p10_pair_is_p10_px", !bad, "%u differ", bad);
+			/* a block of one pair is the pair's top 8 bits */
+			p10_pair(line, 5, v);
+			p10_block(line, 160, 10, 1, 1, f);
+			CHECK("p10_block_of_one", f[0] == v[0] >> 2 && f[1] == v[1] >> 2 && f[2] == v[2] >> 2 && f[3] == v[3] >> 2, "");
+			/* 6 pixels by 4 lines (2160p): the left three pixels' mean luma, the right three's, every pair's chroma */
+			{
+				u32 sl = 0, sr = 0, sb = 0, sc = 0, j;
+
+				for (j = 0; j < 4; j++)
+					for (i = 0; i < 3; i++) {
+						p10_pair(line + j * 160, 4 + i, v);
+						if (i == 0)
+							sl += v[0] + v[2];
+						else if (i == 2)
+							sr += v[0] + v[2];
+						else {
+							sl += v[0];
+							sr += v[2];
+						}
+						sb += v[1];
+						sc += v[3];
+					}
+				p10_block(line, 160, 8, 3, 4, f);
+				CHECK("p10_block_means", f[0] == (sl + 6) / 12 >> 2 && f[2] == (sr + 6) / 12 >> 2 &&
+				      f[1] == (sb + 6) / 12 >> 2 && f[3] == (sc + 6) / 12 >> 2, "%u %u %u %u", f[0], f[1], f[2], f[3]);
+			}
+		}
 		CHECK("p10_odd_shapes", !p10_frame_ok(0x2a02, 0, 4800) && !p10_frame_ok(0x2a02, 1919, 4800) &&
 		      !p10_frame_ok(0x2a02, 1920, 4804), "");
 	}

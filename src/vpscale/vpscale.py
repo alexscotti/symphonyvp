@@ -42,7 +42,11 @@ import scalefilter  # noqa: E402
 
 DEVICE = '/dev/symphonyvp_gs'
 VERSION = 1
-OUTS = 8
+OUTS = 8                             # the most the kernel takes (VP_GS_OUTS)
+# The out buffers registered: three frames are at the GPU or made and waiting,
+# and the video layer has up to two. They come out of the memory the capture's
+# own buffers do (a 2160p frame is 20.7 MB), so no more than are needed.
+USE_OUTS = max(4, min(OUTS, int(os.environ.get('VPSCALE_OUTS', '6'))))
 JOB, NEED, RESET = 1, 2, 3
 JOB_FMT = '18I'                      # struct vp_gs_job (y0 is signed: see job())
 JOB_SIZE = struct.calcsize(JOB_FMT)
@@ -380,7 +384,7 @@ class Scaler:
     def need(self, nbytes):
         """Out buffers of at least nbytes each: those the kernel lets go of are replaced."""
         made = 0
-        for idx in range(OUTS):
+        for idx in range(USE_OUTS):
             o = self.outs.get(idx)
             if o and o[1] >= nbytes:
                 made += 1

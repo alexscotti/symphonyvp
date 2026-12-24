@@ -48,7 +48,7 @@ class StoreTest(unittest.TestCase):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         p = s.data['processor']
         self.assertEqual((p['scaler'], p['scaling'], p['scaling_sharpness_v'], p['scaling_sharpness_h']),
-                         ('gpu', 'custom', 10, 10))
+                         ('gpu', 'custom', 6, 5))
         self.assertEqual(s.data['defaults_applied'], ['scaling_custom'])
 
     def test_a_box_already_set_up_takes_the_new_scaling_default_once(self):
@@ -67,7 +67,7 @@ class StoreTest(unittest.TestCase):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         p = s.data['processor']
         self.assertEqual((p['scaler'], p['scaling'], p['scaling_sharpness_v'], p['scaling_sharpness_h']),
-                         ('gpu', 'custom', 10, 10))
+                         ('gpu', 'custom', 6, 5))
         self.assertEqual((p['osd_timeout'], s.data['store_id']), (20, sid), 'nothing else changes')
         with open(self.settings) as f:
             self.assertEqual(json.load(f)['defaults_applied'], ['scaling_custom'], 'kept at once')
@@ -76,7 +76,7 @@ class StoreTest(unittest.TestCase):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         p = s.data['processor']
         self.assertEqual((p['scaler'], p['scaling'], p['scaling_sharpness_v'], p['scaling_sharpness_h']),
-                         ('hardware', 'auto', 3, 10))
+                         ('hardware', 'auto', 3, 5))
 
     def test_engine_file_is_rewritten_only_when_it_changes(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)

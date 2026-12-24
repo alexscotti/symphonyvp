@@ -448,6 +448,16 @@ void tm_bars(u32 *t, u32 *l, u32 *b, u32 *r, u32 *fw, u32 *fh)
 	bars_frame(t, b, l, r);
 	*fw = READ_ONCE(lb.fw);
 	*fh = READ_ONCE(lb.fh);
+	{
+		/* found on a frame the GPU scaler made: in the captured frame's lines */
+		s32 y0;
+		u32 step, out_h, src_h;
+
+		if (gs_shown_map(&y0, &step, &out_h, &src_h) && *fh == out_h) {
+			gs_bars_to_source(y0, step, out_h, src_h, t, b);
+			*fh = src_h;
+		}
+	}
 }
 
 #endif

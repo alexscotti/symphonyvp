@@ -81,10 +81,11 @@ LOOKAHEAD_RATE = 24                    # the rate assumed before any input is se
 # lists those it has). scaling_custom (2026-12, user: "Default to custom with
 # the highest quality enabled on the next release. Releases after that will
 # honor the existing preferences"; then "Custom with highest quality should be
-# enabled but also so should gpu"): the GPU scaler, and the box's own filters at
-# their sharpest in place of the chip's choice.
-NEW_DEFAULTS = {'scaling_custom': {'scaler': 'gpu', 'scaling': 'custom', 'scaling_sharpness_v': 10,
-                                   'scaling_sharpness_h': 10}}
+# enabled but also so should gpu"): the GPU scaler, and the box's own filters in
+# place of the chip's choice, at the sharpness that measured most accurate
+# (user, later: "You need to measure"; 6 down and 5 across, 2026-12-24).
+NEW_DEFAULTS = {'scaling_custom': {'scaler': 'gpu', 'scaling': 'custom', 'scaling_sharpness_v': 6,
+                                   'scaling_sharpness_h': 5}}
 GPU_SCALER_FRAMES = 4                  # the frames the hold keeps at least with Scaler set to GPU (tonemap.ko's GS_AHEAD + 1)
 # vpaudio never holds the sound for less (src/vpaudio/logic.h, VA_DELAY_MIN_MS)
 AUDIO_DELAY_MIN_MS = 20
@@ -442,9 +443,10 @@ PROCESSOR_SCHEMA = [
              'less is set. Changing it starts the capture again: the picture blinks.'},
     {'key': 'gpu_sharpness', 'group': 'SCALING', 'label': 'GPU Sharpness', 'type': 'number',
      'min': 0, 'max': 10, 'step': 1, 'default': 0, 'when': {'scaler': 'gpu'},
-     'help': "The GPU scaler's filter from line to line: 0 keeps nearly all of a picture's fine "
-             'detail (Lanczos, eight lines); 10 keeps a little more of the very finest for a little '
-             'more overshoot at a hard edge (13 % of the step at 0, 14 % at 10).'},
+     'help': "The GPU scaler's filter from line to line. 0 is the most accurate (Lanczos over eight "
+             'lines): measured against an ideal resize of a film frame it keeps detail as it is '
+             '(within 1 %) up to the finer detail and 98 % of that. 10 keeps a little more of the '
+             'very finest and raises the rest slightly (by 1 to 2 %).'},
     {'key': 'scaling', 'group': 'SCALING', 'label': 'Scaling Filter', 'type': 'choice',
      'choices': [['auto', 'Automatic'], ['custom', 'Custom'], ['lanczos', 'Lanczos (sharp)'], ['bicubic', 'Bicubic'],
                  ['mitchell', 'Mitchell'], ['soft', 'Soft (B-spline)'], ['bilinear', 'Bilinear']],
@@ -454,16 +456,18 @@ PROCESSOR_SCHEMA = [
              "picture being enlarged, the box's own filters at four times the precision, as sharp "
              'as Vertical and Horizontal Sharpness ask; a picture being shrunk gets Automatic.'},
     {'key': 'scaling_sharpness_v', 'group': 'SCALING', 'label': 'Vertical Sharpness', 'type': 'number',
-     'min': 0, 'max': 10, 'step': 1, 'default': 10, 'when': {'scaling': 'custom'},
-     'help': "How much fine detail an enlarged picture keeps from line to line. The scaler has "
-             'four lines to work with: its own filter (0) keeps about 84 % of the contrast of '
-             'fine detail, 10 about 96 %, and overshoots more at a hard edge (7 % of the step '
-             'at 0, 14 % at 10). 8 to 10 is about as sharp as the scaler is from side to side.'},
+     'min': 0, 'max': 10, 'step': 1, 'default': 6, 'when': {'scaling': 'custom'},
+     'help': "How much fine detail an enlarged picture keeps from line to line, where the chip's "
+             'scaler has four lines to work with. 6 is the most accurate: measured against an ideal '
+             'resize of a film frame, detail is kept as it is (within 3 %) up to the finer detail, '
+             "and 92 % of that, where the chip's own filter (0) keeps 88 %. Above 6 the middle of "
+             'the range is raised above what the source holds (by 5 % at 10): a sharper look, not a '
+             'truer one, with more overshoot at a hard edge.'},
     {'key': 'scaling_sharpness_h', 'group': 'SCALING', 'label': 'Horizontal Sharpness', 'type': 'number',
-     'min': 0, 'max': 10, 'step': 1, 'default': 10, 'when': {'scaling': 'custom'},
-     'help': "The same from side to side, where the scaler has eight pixels to work with and "
-             "its own filter (0, what Automatic uses for enlarging) is already sharp: 10 keeps a "
-             'little more of the finest detail (97 % against 90 %) for a little more overshoot.'},
+     'min': 0, 'max': 10, 'step': 1, 'default': 5, 'when': {'scaling': 'custom'},
+     'help': "The same from side to side, where the scaler has eight pixels to work with and its "
+             'own filter (0) is already close. 5 is the most accurate: detail kept as it is (within '
+             '1 %) through the finer detail. Above it the range is raised (by 3 % at 10).'},
     {'key': 'super_resolution', 'group': 'SCALING', 'label': 'Super Resolution', 'type': 'choice',
      'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off',
      'help': 'The hardware upscaler that sharpens as it enlarges, for a picture enlarged to '
@@ -968,7 +972,7 @@ class Store:
         custom = choice == 'custom' and self.scaler_enlarges()
         changed = False
         if custom:
-            key = (proc.get('scaling_sharpness_v', 10), proc.get('scaling_sharpness_h', 10))
+            key = (proc.get('scaling_sharpness_v', 6), proc.get('scaling_sharpness_h', 5))
             if self._scale_tables[0] != key:
                 self._scale_tables = (key, scalefilter.tables(*key))
             vt, ht = self._scale_tables[1]

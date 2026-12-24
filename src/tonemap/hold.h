@@ -104,6 +104,7 @@ void gs_frame_ahead(struct vframe_s *vf, u32 seq);
 struct vframe_s *gs_pick(struct vframe_s *vf, u32 seq, bool final);
 struct vframe_s *gs_put(struct vframe_s *vf);
 bool gs_shown_frame(int *crop);
+bool gs_shown_map(s32 *y0, u32 *step, u32 *out_h, u32 *src_h);
 void gs_reset(bool gone);
 int gs_init(void);
 void gs_exit(void);

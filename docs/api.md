@@ -273,9 +273,10 @@ chip's choice for each resize), `lanczos`, `bicubic`, `mitchell`, `soft`
 (B-spline) or `bilinear`. `custom`: while the picture is being enlarged the
 box loads filters of its own, at four times the precision of the chip's,
 as sharp as `scaling_sharpness_v` and `scaling_sharpness_h` ask (0 to 10,
-both 10 by default; 0 is the chip's own kind of filter, Catmull-Rom down and
-Lanczos a=4 across); a picture being shrunk gets `auto`. These three were
-`auto`, 8 and 0 until the release that made `custom` the default: a box set
+6 and 5 by default: the values that measured most accurate against an ideal
+resize; 0 is the chip's own kind of filter, Catmull-Rom down and Lanczos a=4
+across; above the defaults detail is raised above the source's); a picture
+being shrunk gets `auto`. These three were `auto`, 8 and 0 until the release that made `custom` the default: a box set
 up before it takes the new values once, at its first start on that release
 (the settings' `defaults_applied` then lists `scaling_custom`), and keeps
 whatever is chosen after that. `super_resolution`

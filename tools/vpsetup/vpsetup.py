@@ -39,6 +39,14 @@ XDA_THREAD = (
 ADB_PORT = 5555
 MAX_FIRMWARE_BUILD = 7718
 DNSBLOCK_URL = "https://github.com/alexscotti/dnsblock"
+# Fire OS updates come from these. The same list is in docs/install.md.
+UPDATE_SERVERS = (
+    "softwareupdates.amazon.com",
+    "updates.amazon.com",
+    "amzdigitaldownloads.edgesuite.net",
+    "amzdigital-a.akamaihd.net",
+    "d1s31zyz7dcc2d.cloudfront.net",
+)
 DL_CHUNK = 65536
 
 
@@ -457,12 +465,14 @@ class SetupApp:
         steps = [
             ("1.  Keep Fire OS from updating",
              f"The unlock works only on firmware PS{MAX_FIRMWARE_BUILD} or "
-             "earlier, and a Cube that is online can update past it. We "
-             "recommend a Raspberry Pi 3B running dnsblock, a Wi-Fi hotspot "
-             "that blocks Amazon's update servers:\n"
-             f"{DNSBLOCK_URL}\n"
-             "Leave the Cube's Ethernet unplugged and join it to that "
-             "hotspot only. Join this computer to the same hotspot."),
+             "earlier, and a Cube that is online can update past it. Before "
+             "you connect the Cube to a network, block these names in your "
+             "router or DNS server:\n"
+             + ", ".join(UPDATE_SERVERS) + "\n"
+             "Or use dnsblock, an optional Raspberry Pi 3B Wi-Fi hotspot that "
+             f"already blocks them: {DNSBLOCK_URL}\n"
+             "With dnsblock, leave the Cube's Ethernet unplugged, and join "
+             "the Cube and this computer to its hotspot."),
 
             ("2.  Set up Fire OS",
              "Go through Fire OS setup and sign in with your Amazon account. "

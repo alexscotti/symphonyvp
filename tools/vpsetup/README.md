@@ -6,9 +6,10 @@ Pro-me3us bootloader unlock from the XDA thread so you do not have to run the
 ADB steps by hand:
 
 1. Setting up the Cube in Fire OS, without letting it update past the last
-   firmware the unlock works on
-   ([dnsblock](https://github.com/alexscotti/dnsblock) is recommended), and
-   turning on ADB.
+   firmware the unlock works on, and turning on ADB. The
+   [install guide](../../docs/install.md#keep-fire-os-from-updating-first)
+   lists the names to block on your own network, or you can use the optional
+   [dnsblock](https://github.com/alexscotti/dnsblock).
 2. Finding or downloading ADB (Android platform-tools).
 3. Connecting to the Cube over the network and checking its model and
    firmware version.

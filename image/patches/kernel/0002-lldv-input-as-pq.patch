@@ -13,9 +13,8 @@ put in its Dolby tunnel mode (vdin_dv_is_need_tunnel: TOP_VID_CNTL bits 17/19
 and a remapped channel bus, the cause of the scrambled picture), its frames
 are not dv_input and are marked VIDTYPE_EXT_BYPASS_DETUNNEL, and with no DRM
 infoframe they are labelled PQ (transfer 16), BT.2020 primaries and matrix,
-limited range: the HDR10 path (hdr10_tm_sel) processes them. Measured with
-the Dune (John Wick 3, LLDV, target 203 nits) by setting vdin's bypass_tunnel
-debug flag, which this does for LLDV: correct picture, engine peak 92-299 nits.
+limited range: the HDR10 path (hdr10_tm_sel) processes them. It does for LLDV
+what vdin's bypass_tunnel debug flag does.
 0: the stock behaviour.
 
 --- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.h

@@ -1,45 +1,41 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* aspect_math.h - the picture's aspect ratio, frame by frame, decided inside
- * the look-ahead (aspect.h): pure, so the host test runs it on the bars of
- * real films (tests/data/tdk_bars_*.txt).
+ * the look-ahead (aspect.h): pure, so the host test runs it on lists of bars
+ * (tests/data/bars_*.txt).
  *
- * Each captured frame's bars (fbars.h) are a reading: the picture is the
- * frame less the top and bottom bars, and less the left and right ones (a
- * pillarbox is centred too: sides that differ are the smaller one twice).
- * The top and bottom bars are a film's when they are the same (within
- * 1/ASP_EVEN of the height). Bars that differ are no ratio: a subtitle in the
- * bottom bar of a 2.40 film, ending 57 to 78 rows above the foot of a 1080
- * frame, read 2.20 with the two added, and a 16:9 picture dark along its
- * foot for a shot read 1.85 or 1.90 (The Fountain, three times in 35
- * minutes). So a picture its source has moved up or down is not followed
- * here (vpapi's vote on the bars still finds it). A reading within ASP_SNAP of a standard film ratio is
- * that ratio, and within ASP_STICK of the ratio now it is the ratio now (2.39
- * and 2.40 are a row apart at 1080). Anything else (a subtitle in a bar, a
- * dark scene reaching into one) is no ratio: it changes nothing and ends a
- * candidate. A black frame (a fade, the black between two shots) and a frame
- * not read change nothing either.
+ * Each captured frame's bars (fbars.h) are a reading: the picture is the frame
+ * less the top and bottom bars, and less the left and right ones (a pillarbox
+ * is centred too: sides that differ are the smaller one twice). The top and
+ * bottom bars are a film's when they are the same (within 1/ASP_EVEN of the
+ * height). Bars that differ are no ratio: a subtitle in the bottom bar of a
+ * 2.40 film can read 2.20 with the two added, and a 16:9 picture dark along
+ * its foot for a shot can read 1.85 or 1.90. So a picture its source has moved
+ * up or down is not followed here (vpapi's vote on the bars still finds it). A
+ * reading within ASP_SNAP of a standard film ratio is that ratio, and within
+ * ASP_STICK of the ratio now it is the ratio now (2.39 and 2.40 are a row
+ * apart at 1080). Anything else (a subtitle in a bar, a dark scene reaching
+ * into one) is no ratio: it changes nothing and ends a candidate. A black
+ * frame (a fade, the black between two shots) and a frame not read change
+ * nothing either.
  *
- * A film changes ratio at a cut: from one frame to the next the bars jump
- * (or black frames come between). A dark scene reaching into the bars moves
- * them a row or two a frame (The Dark Knight, 0:20-0:32: top 70 to 81 and
- * back over 12 frames at 540 rows). So a new ratio becomes a candidate only on
- * a jump: the bars at least ASP_JUMP of the frame from the last frame read, or
- * a black frame before it. A ratio with FEWER bars than the one taken needs
- * no jump: picture where the bars were is no bars, whenever it shows (a dark
- * shot taken for a wider ratio that brightens without a cut was cropped for
- * 6 s). It is taken once it has read the same for `hold`
- * frames (twice that when the new ratio has more bars: a dark scene is more
- * likely to look like bars appearing than like bars going), and from the
- * candidate's FIRST frame: inside the look-ahead that frame has not been shown
- * yet. A ratio that comes on without a jump is taken after `slow` frames in a
- * row, from the first of them. The first ratio of a picture is taken after
- * `hold` frames, from its first frame.
+ * A film changes ratio at a cut: from one frame to the next the bars jump (or
+ * black frames come between). A dark scene reaching into the bars moves them a
+ * row or two a frame. So a new ratio becomes a candidate only on a jump: the
+ * bars at least ASP_JUMP of the frame from the last frame read, or a black
+ * frame before it. A ratio with FEWER bars than the one taken needs no jump:
+ * picture where the bars were is no bars, whenever it shows (a dark shot taken
+ * for a wider ratio may brighten without a cut). It is taken once it has read
+ * the same for `hold` frames (twice that when the new ratio has more bars: a
+ * dark scene is more likely to look like bars appearing than like bars going),
+ * and from the candidate's FIRST frame: inside the look-ahead that frame has
+ * not been shown yet. A ratio that comes on without a jump is taken after
+ * `slow` frames in a row, from the first of them. The first ratio of a picture
+ * is taken after `hold` frames, from its first frame.
  *
  * From a picture that fills the frame (16:9) to a narrower one (a pillarbox:
  * 1.66, 1.37, 1.33) no ratio is taken unless `narrow` says so: the dark sides
- * of a 16:9 picture read as one far more often than a film turns narrower
- * (The Fountain: 9 times in its first 5 minutes). The first ratio of a
- * picture is taken whatever it is. */
+ * of a 16:9 picture read as one far more often than a film turns narrower. The
+ * first ratio of a picture is taken whatever it is. */
 #ifndef VP_ASPECT_MATH_H
 #define VP_ASPECT_MATH_H
 
@@ -96,9 +92,7 @@ static inline bool asp_same_b(const u32 *b, u32 w, u32 h, const u32 *at)
 
 /* Does a reading have more bars than `at`: any of them deeper (beyond
  * ASP_SAME)? Not by the ratios: a scope picture dark at both sides reads
- * 2.20, nearer the frame's ratio than 2.35, with more of the frame black
- * (Tron: Legacy 1:35: bars 263 263 and sides 115 960, taken as fewer bars
- * in 4 frames without a cut). */
+ * 2.20, nearer the frame's ratio than 2.35, with more of the frame black. */
 static inline bool asp_deeper_b(const u32 *b, u32 w, u32 h, const u32 *at)
 {
 	struct asp_reading q = { .w = w, .h = h, .t = b[0], .b = b[1], .l = b[2], .r = b[3] }, *rd = &q;
@@ -121,13 +115,11 @@ static inline bool asp_within(const u32 *bars, u32 w, u32 h, const u32 *at)
 /* Are the bars that are new against `at` (deeper, beyond ASP_SAME) beside
  * edges lit along too little of them? A film's picture is lit along most of
  * its edge in most frames. Text or a logo on black, and the dark sides of a
- * shot, are lit along little: the titles Stop Making Sense opens with read
- * bars 73 and 76 at the sides, their edges lit along 4 to 9 % (9 to 24 of
- * 255), and were taken for 1.66 as the picture's first ratio. The top and
- * bottom bars are judged together, and the two sides: one edge of the pair
- * lit is a film's (a dark film's picture is often black along one edge: Tron:
- * Legacy's scope scenes, the top lit along 44 %, the foot along 14, were
- * taken 15 s late when each edge had to be). An edge not measured (0) passes. */
+ * shot, are lit along little: opening titles on black can read as a pillarbox,
+ * and would be taken as the picture's first ratio. The top and bottom bars are
+ * judged together, and the two sides: one edge of the pair lit is a film's (a
+ * dark film's picture is often black along one edge). An edge not measured (0)
+ * passes. */
 static inline bool asp_weak(const struct asp_reading *rd, const u32 *bar, const u32 *at)
 {
 	u32 tv = rd->h / ASP_SAME > 2 ? rd->h / ASP_SAME : 2, th = rd->w / ASP_SAME > 2 ? rd->w / ASP_SAME : 2;
@@ -161,9 +153,7 @@ static inline u32 asp_ratio1000(const struct asp_reading *rd)
 	u32 near = rd->l < rd->r ? rd->l : rd->r, far = rd->l < rd->r ? rd->r : rd->l;
 	u32 wide = rd->w / ASP_EVEN > 2 ? rd->w / ASP_EVEN : 2;
 	/* a pillarbox is centred: sides that differ are the smaller one twice
-	 * (a picture dark at one side: The Fountain; Tron: Legacy 43:40, a 16:9
-	 * scene with 30 to 70 dark columns at the right that was no ratio at
-	 * all, and stayed cropped as scope for 88 frames) */
+	 * (a 16:9 picture dark at one side is still 16:9, not no ratio at all) */
 	u32 side = far - near <= wide ? near + far : 2 * near;
 	u32 even = rd->h / ASP_EVEN > 2 ? rd->h / ASP_EVEN : 2;
 	u32 lo = rd->t < rd->b ? rd->t : rd->b, hi = rd->t < rd->b ? rd->b : rd->t;
@@ -240,12 +230,8 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 			now[2] = now[3] = near;
 	}
 	/* A film may wipe from one ratio to the next, the bars moving a few
-	 * rows a frame (Tron: Legacy, every change into its scope scenes that
-	 * is not a cut: the bottom bar from 0 to 261 over some 55 frames, 5
-	 * rows a frame, and taken 15 s late): the bars against those of
-	 * ASP_WIPE frames ago. A dark scene reaching into the bars moves them
-	 * less (The Dark Knight 0:20: 44 rows of 2160 over 12 frames, and
-	 * back). */
+	 * rows a frame and never a jump: the bars against those of ASP_WIPE
+	 * frames ago. A dark scene reaching into the bars moves them less. */
 	{
 		u32 *old = s->wb[s->wn % ASP_WIPE];
 
@@ -285,10 +271,10 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 
 	/* The readings since the last cut. A new ratio's first shot may be dark
 	 * (deeper bars, uneven ones: no ratio), so the ratio may start on any of
-	 * the first ASP_BACK readings after the cut, not only on its frame
-	 * (Tron: Legacy 1:22: a scope scene from a cut into a dark shot, its
-	 * first clean frame 3 frames in and no cut after it, was taken 118
-	 * frames late). A reading of the ratio taken ends that. */
+	 * the first ASP_BACK readings after the cut, not only on its frame (a
+	 * scope scene from a cut into a dark shot, its first clean frame a few
+	 * frames in and no cut after it). A reading of the ratio
+	 * taken ends that. */
 	if (r && r == s->cur)
 		s->jn = ASP_BACK + 1;
 	else if (jump && s->jn > ASP_BACK)	/* a cut soon after one: the same run */
@@ -302,9 +288,8 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 	}
 
 	/* The candidate. A film's bars stand still: the dark edges of a picture
-	 * that add up to a ratio move with it, a column or a row a frame (The
-	 * Fountain 4:02: left 79 78 77 75 74 73 72 71 over the 8 frames that
-	 * took 1.66). A reading that is not its bars but shows no picture where
+	 * that add up to a ratio move with it, a column or a row a
+	 * frame. A reading that is not its bars but shows no picture where
 	 * they are (a darker frame: deeper bars) neither counts nor ends it, for
 	 * as many frames in a row as it needs; picture inside its bars, or the
 	 * ratio taken again, ends it. */
@@ -355,8 +340,7 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 	}
 	need = s->cand && s->cand_more ? 2 * hold : hold;
 	/* never more than the look-ahead holds; but more bars never on one
-	 * frame alone (The Dark Knight 0:20-0:32: one frame took a dark shot
-	 * for 2.55, two did not) */
+	 * frame alone: one frame of a dark shot can read as a wider ratio */
 	if (need > ahead)
 		need = max_t(u32, ahead, s->cand && s->cand_more ? 2 : 1);
 	if (s->cand == r && s->cand_n >= need) {

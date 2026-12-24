@@ -321,7 +321,7 @@ int main(void)
 		      "%d %d %d", dv_word(0, 1, 5, 0, 0), dv_word(1, 0, 5, 0, 0), dv_word(1, 1, 0, 30, 0));
 		CHECK("dv_word_ok", dv_word(1, 1, 5, 0, 0) == 1 && dv_word(1, 1, 5, DV_LOST_RUN - 1, 0) == 1, "ok");
 		CHECK("dv_word_damaged", dv_word(1, 1, 0, 500, 1) == 2, "%d", dv_word(1, 1, 0, 500, 1));
-		/* The Shining from a Dune: its opening clip whole, then none in the menu and the film */
+		/* a disc's opening clip whole, then none in the menu and the film */
 		CHECK("dv_word_stopped", dv_word(1, 1, 285, 1304, 0) == 3 && dv_word(1, 1, 285, DV_LOST_RUN, 0) == 3,
 		      "%d", dv_word(1, 1, 285, 1304, 0));
 		CHECK("dv_word_again", dv_word(1, 1, 286, 0, 0) == 1, "%d", dv_word(1, 1, 286, 0, 0));

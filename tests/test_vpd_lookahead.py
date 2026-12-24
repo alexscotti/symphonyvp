@@ -114,8 +114,8 @@ class LookaheadTest(unittest.TestCase):
         self.assertEqual(sum(off[i]['cut'] for i in range(120)), 0)
 
     def test_fade_is_not_a_cut_every_frame(self):
-        # a fade to black and back, the picture (12 bins wide) gathering speed as a real fade does (on
-        # Mad Max: Fury Road 0.08, 0.12, 0.18, 0.19, 0.22 ... a frame), to 4 bins a frame (0.33, as far
+        # a fade to black and back, the picture (12 bins wide) gathering speed as a real fade does,
+        # to 4 bins a frame (0.33, as far
         # as a picture cut each time): not a cut on every such frame. The average's own test still makes
         # two cuts of the 4-bin steps on the way out (as before the picture cut), and the first frame
         # back from black is one.
@@ -152,7 +152,7 @@ class LookaheadTest(unittest.TestCase):
     def test_flare_is_risen_to_ahead(self):
         # a dim shot (bin 60 highlight) into which a flare (bin 110, a small area) bursts at frame 60: no
         # cut, and the curve rises to it across the window, never stepping in one frame. Stepping on
-        # the flare's own frame instead made the sky jump 2.2x on Mad Max: Fury Road at 10:40.
+        # the flare's own frame instead makes the whole picture jump.
         def shot(hi):
             return [{'f': i, 't': i / 24, 'h': self.hist(b30=1000000, **{f'b{hi if i >= 60 else 60}': 3000})}
                     for i in range(100)]
@@ -187,7 +187,7 @@ class LookaheadTest(unittest.TestCase):
 
     def test_average_alone_is_no_cut(self):
         # a shot whose sky (bin 60) leaves the frame over two seconds, then one frame where a fifth of the
-        # picture turns dark at once (a truck entering, Mad Max: Fury Road 10:45.7): the average walks away
+        # picture turns dark at once (something dark entering the shot): the average walks away
         # from the smoothed one and that frame crossed Scene Cut's line. No cut: the picture never moved
         # as far as a cut's (PICTURE_CUT), and the curve sent moves no more than the governor's rate.
         frames = []
@@ -203,20 +203,19 @@ class LookaheadTest(unittest.TestCase):
             self.assertEqual([i for i in range(1, 120) if got[i]['cut']], [], f'lookahead {la}')
             self.assertLessEqual(max(got[i]['gstep'] for i in range(1, 120)), math.log1p(0.03) + 0.002, f'lookahead {la}')
 
-    # Mad Max: Fury Road (HDR10) as the Cube captured it, 14 stretches of 21 frames, each after a gap
-    # (judged alone): the cuts found on the disc's own frames and checked by eye. Cuts between shots
+    # 14 stretches of 21 frames, each after a gap (judged alone), and the cuts in them. Cuts between shots
     # of like histograms, cuts beside fast motion, through a dark frame and into motion; no cut at a
     # subtitle, light changing in a shot or through a fade, nor where PICTURE_CUT alone made one.
-    FURY_CUTS = [10, 31, 52, 73, 94, 115, 121, 175, 184, 195, 203, 237, 262, 283]
+    FAST_CUTS = [10, 31, 52, 73, 94, 115, 121, 175, 184, 195, 203, 237, 262, 283]
 
     def test_cuts_from_the_frames_after(self):
-        with gzip.open(os.path.join(HERE, 'data', 'cuts_furyroad.jsonl.gz'), 'rt') as f:
+        with gzip.open(os.path.join(HERE, 'data', 'cuts_fast.jsonl.gz'), 'rt') as f:
             frames = [json.loads(x) for x in f]
         def cuts(got):		# each stretch's first frame is a cut (the gap)
             return [i for i in sorted(got) if got[i]['cut'] and i % 21]
-        self.assertEqual(cuts(self.replay(21, frames)), self.FURY_CUTS)
+        self.assertEqual(cuts(self.replay(21, frames)), self.FAST_CUTS)
         # PICTURE_CUT, one frame against the one before, cannot
-        self.assertNotEqual(cuts(self.replay(0, frames)), self.FURY_CUTS)
+        self.assertNotEqual(cuts(self.replay(0, frames)), self.FAST_CUTS)
 
     def test_metadata_scenes(self):
         # standard Dolby Vision: one shot figure (L1 max) over a picture cut at frame 40, a new one at 80.

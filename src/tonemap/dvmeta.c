@@ -238,11 +238,9 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq, in
 	}
 	/* Not in the picture's bits: the receiver's own reading of the frame.
 	 * vdin reads every packet as it arrives (CRC checked) and then stores a
-	 * picture whose low bits no longer carry them: 2026-12-19 an AM9's
-	 * TV-led John Wick 3 and 1917 read whole by vdin on every frame (meta
-	 * crc right, 150 bytes, equal to the player's core3 metadata) while not
-	 * one packet was in the stored frame's top 64 lines, in any bit or
-	 * position (only a black frame at a seek kept them). Before this the
+	 * picture whose low bits no longer carry them:
+	 * vdin can read the metadata whole on every frame while not one packet
+	 * is in the stored frame's lines, in any bit or position. Before this the
 	 * picture counted as damaged, the input was re-announced and the
 	 * readings stood still until the source went away.
 	 * vdin checks the first and the last packet's CRC only: a payload of

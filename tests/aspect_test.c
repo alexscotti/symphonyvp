@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Host checks of src/tonemap/aspect_math.h (the aspect ratio decided frame by
- * frame inside the look-ahead) on the bars of The Dark Knight (UHD, read from
- * its frames at 960x540 the way the box reads its copy: tests/data/tdk_bars_*)
- * and on synthetic ones. Built and run by tests/test_tonemap_logic.py. */
+ * frame inside the look-ahead) on lists of bars at 960x540, the size the box
+ * reads (tests/data/bars_*), and on synthetic ones. Built and run by tests/test_tonemap_logic.py. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,49 +95,49 @@ int main(void)
 	CHECK("asp_one_side_no_pillarbox", asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 0, 0, 240, 0 }), 0) == 178 &&
 	      asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 0, 0, 1, 3 }), 0) == 178, "");
 
-	/* 0:50-0:56: 2.40 opening titles, dark shots reaching into the bottom bar,
+	/* 2.40 opening titles, dark shots reaching into the bottom bar,
 	 * black, then the IMAX picture (1.78) from its first frame */
-	if (!load("tdk_bars_imax_open.txt")) {
-		CHECK("tdk_open_data", 0, "tests/data/tdk_bars_imax_open.txt missing");
+	if (!load("bars_imax_open.txt")) {
+		CHECK("film_open_data", 0, "tests/data/bars_imax_open.txt missing");
 	} else {
 		i0 = first_of("0 0");
 		for (k = 0; k < 4; k++) {
 			char name[64];
 
 			n = run(holds[k], 24, 144, ratio, from, at);
-			snprintf(name, sizeof(name), "tdk_open_hold%u", holds[k]);
+			snprintf(name, sizeof(name), "film_open_hold%u", holds[k]);
 			CHECK(name, n == 2 && ratio[0] == 240 && from[0] == 0 && ratio[1] == 178 && (int)from[1] == i0 &&
 			      (int)at[1] == i0 + (int)holds[k] - 1,
 			      "%d switches; first %u from %u; second %u from %u at %u (IMAX from %d)", n, n ? ratio[0] : 0,
 			      n ? from[0] : 0, n > 1 ? ratio[1] : 0, n > 1 ? from[1] : 0, n > 1 ? at[1] : 0, i0);
 		}
 	}
-	/* 6:25-6:31: the IMAX picture, then 2.40 from one frame to the next (more
+	/* the IMAX picture, then 2.40 from one frame to the next (more
 	 * bars: twice the hold) */
-	if (!load("tdk_bars_imax_close.txt")) {
-		CHECK("tdk_close_data", 0, "missing");
+	if (!load("bars_imax_close.txt")) {
+		CHECK("film_close_data", 0, "missing");
 	} else {
 		i0 = first_of("70 70");
 		for (k = 0; k < 4; k++) {
 			char name[64];
 
 			n = run(holds[k], 24, 144, ratio, from, at);
-			snprintf(name, sizeof(name), "tdk_close_hold%u", holds[k]);
+			snprintf(name, sizeof(name), "film_close_hold%u", holds[k]);
 			CHECK(name, n == 2 && ratio[0] == 178 && ratio[1] == 240 && (int)from[1] == i0 &&
 			      (int)at[1] == i0 + 2 * (int)holds[k] - 1,
 			      "%d switches; second %u from %u at %u (2.40 from %d)", n, n > 1 ? ratio[1] : 0,
 			      n > 1 ? from[1] : 0, n > 1 ? at[1] : 0, i0);
 		}
 	}
-	/* 0:20-0:32: a dark scene reaching into the 2.40 bars: no switch */
-	if (!load("tdk_bars_dark.txt")) {
-		CHECK("tdk_dark_data", 0, "missing");
+	/* a dark scene reaching into the 2.40 bars: no switch */
+	if (!load("bars_dark.txt")) {
+		CHECK("film_dark_data", 0, "missing");
 	} else {
 		for (k = 0; k < 4; k++) {
 			char name[64];
 
 			n = run(holds[k], 24, 144, ratio, from, at);
-			snprintf(name, sizeof(name), "tdk_dark_hold%u", holds[k]);
+			snprintf(name, sizeof(name), "film_dark_hold%u", holds[k]);
 			CHECK(name, n == 1 && ratio[0] == 240, "%d switches; last %u from %u", n, n ? ratio[n - 1] : 0,
 			      n ? from[n - 1] : 0);
 		}
@@ -147,7 +146,7 @@ int main(void)
 	/* a look-ahead shorter than the hold: the hold is cut to it (1 at least,
 	 * 2 for more bars), so the ratio is still taken on its first frame's way
 	 * out */
-	if (load("tdk_bars_imax_close.txt")) {
+	if (load("bars_imax_close.txt")) {
 		static const u32 aheads[] = { 0, 1, 2, 4, 8, 16 };
 
 		i0 = first_of("70 70");
@@ -156,13 +155,13 @@ int main(void)
 			int need = aheads[k] < 2 ? 2 : aheads[k] < 16 ? (int)aheads[k] : 16;	/* more bars: 2 at least */
 
 			n = run(8, aheads[k], 144, ratio, from, at);
-			snprintf(name, sizeof(name), "tdk_close_careful_ahead%u", aheads[k]);
+			snprintf(name, sizeof(name), "film_close_careful_ahead%u", aheads[k]);
 			CHECK(name, n == 2 && ratio[1] == 240 && (int)from[1] == i0 && (int)at[1] == i0 + need - 1,
 			      "%d switches; second %u from %u at %u (2.40 from %d)", n, n > 1 ? ratio[1] : 0,
 			      n > 1 ? from[1] : 0, n > 1 ? at[1] : 0, i0);
 		}
 	}
-	if (load("tdk_bars_imax_open.txt")) {		/* fewer bars: 1 frame is enough */
+	if (load("bars_imax_open.txt")) {		/* fewer bars: 1 frame is enough */
 		static const u32 aheads[] = { 0, 1, 2, 4 };
 
 		i0 = first_of("0 0");
@@ -171,20 +170,20 @@ int main(void)
 			int need = aheads[k] ? (int)aheads[k] : 1;
 
 			n = run(4, aheads[k], 144, ratio, from, at);
-			snprintf(name, sizeof(name), "tdk_open_normal_ahead%u", aheads[k]);
+			snprintf(name, sizeof(name), "film_open_normal_ahead%u", aheads[k]);
 			CHECK(name, n == 2 && ratio[1] == 178 && (int)from[1] == i0 && (int)at[1] == i0 + need - 1,
 			      "%d switches; second %u from %u at %u (IMAX from %d)", n, n > 1 ? ratio[1] : 0,
 			      n > 1 ? from[1] : 0, n > 1 ? at[1] : 0, i0);
 		}
 	}
-	if (load("tdk_bars_dark.txt")) {
+	if (load("bars_dark.txt")) {
 		static const u32 aheads[] = { 0, 1, 2, 3, 4 };
 
 		for (k = 0; k < 5; k++) {
 			char name[64];
 
 			n = run(4, aheads[k], 144, ratio, from, at);
-			snprintf(name, sizeof(name), "tdk_dark_normal_ahead%u", aheads[k]);
+			snprintf(name, sizeof(name), "film_dark_normal_ahead%u", aheads[k]);
 			CHECK(name, n == 1 && ratio[0] == 240, "%d switches; last %u from %u", n, n ? ratio[n - 1] : 0,
 			      n ? from[n - 1] : 0);
 		}
@@ -245,8 +244,8 @@ int main(void)
 		CHECK("asp_black_not_counted", !got && s.cur == 240, "got %u", got);
 		got = asp_step(&s, seq++, &full, 8, 24, 144, false, &f);
 		CHECK("asp_black_inside_candidate", got == 178 && f == 20, "got %u from %u", got, f);
-		/* a new ratio whose bar reads a row apart frame by frame (The Dark
-		 * Knight 6:29 at 4K: bottom 280 / 276, 2.40 / 2.39): one candidate */
+		/* a new ratio whose bar reads a row apart frame by frame
+		 * (2.40 / 2.39): one candidate */
 		{
 			struct asp_reading row = scope;
 			u32 when = 0;
@@ -328,8 +327,7 @@ int main(void)
 				got = asp_step(&s, seq++, &full, 4, 24, 144, false, &f);
 			CHECK("asp_wider_from_narrow", got == 178, "got %u", got);
 		}
-		/* dark edges that move with the picture are no bars (The Fountain
-		 * 4:02: 8 frames within 1.66, the left one a column less each) */
+		/* dark edges that move with the picture are no bars */
 		{
 			struct asp_reading drift = { true, false, 1920, 1080, 0, 0, 79, 65 };
 			struct asp_reading uneven = { true, false, 1920, 1080, 0, 0, 140, 2 };
@@ -345,8 +343,8 @@ int main(void)
 			CHECK("asp_moving_edges_no_bars", !got, "got %u", got);
 			CHECK("asp_uneven_sides_smaller_twice", asp_snap(asp_ratio1000(&uneven), 0) == 178, "%u", asp_ratio1000(&uneven));
 		}
-		/* a scope picture dark at both sides reads 2.20: more bars, not fewer
-		 * (Tron: Legacy 1:35), so never without a cut nor on 4 frames */
+		/* a scope picture dark at both sides reads 2.20: more bars, not fewer,
+		 * so never without a cut nor on 4 frames */
 		{
 			struct asp_reading dark = { true, false, 3840, 2160, 263, 263, 115, 115 };
 			struct asp_reading sc = { true, false, 3840, 2160, 263, 263, 0, 0 };
@@ -359,7 +357,7 @@ int main(void)
 				got |= asp_step(&s, seq++, &dark, 4, 24, 144, true, &f);
 			CHECK("asp_sides_in_scope_are_more_bars", !got && s.cur == 235, "got %u", got);
 		}
-		/* a scope scene from a cut into a dark shot (Tron: Legacy 1:22): deeper
+		/* a scope scene from a cut into a dark shot: deeper
 		 * and uneven bars first, clean frames with darker ones between, no
 		 * cut after the first; taken from the cut's frame, inside the look-ahead */
 		{
@@ -388,7 +386,7 @@ int main(void)
 				got |= asp_step(&s, seq++, &deep, 4, 24, 144, false, &f);
 			CHECK("asp_dark_shot_alone", !got, "got %u", got);
 		}
-		/* titles on black as a picture's first frames (Stop Making Sense): bars
+		/* titles on black as a picture's first frames: bars
 		 * at the sides beside edges hardly lit are no ratio; the same bars
 		 * beside a lit edge are (a pillarboxed film) */
 		{
@@ -404,7 +402,7 @@ int main(void)
 				got = asp_step(&s, seq++, &pillar, 4, 24, 144, false, &f);
 			CHECK("asp_lit_edges_are_bars", got == 133, "got %u", got);
 		}
-		/* Tron: Legacy. A scope scene from a cut, the picture black along its
+		/* A scope scene from a cut, the picture black along its
 		 * foot (one edge of the pair lit): bars. A 16:9 scene dark at one side:
 		 * fewer bars, at once. A wipe into scope, the bars a few rows a frame:
 		 * taken as from a cut */

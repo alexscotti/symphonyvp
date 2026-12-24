@@ -925,12 +925,10 @@ static double hist_far(const uint32_t *a, const uint32_t *b)
 	return d / 2;
 }
 
-/* A picture cut: a frame this far from the one before (hist_far). Measured
- * on Mad Max: Fury Road (HDR10, 2026-12-19), a minute of fast cutting: every
- * cut 0.29-0.88, every frame inside a shot (flames, sparks, a flare that
- * multiplies the peak by 20) 0.11 or less: 0.2 is between, with room both
- * ways (HDR10+'s own cut search, HPR_CUT, uses less). A fade moves every
- * frame that far (0.2-0.43 a frame fading to and from black, there): a cut
+/* A picture cut: a frame this far from the one before (hist_far): cuts
+ * lie above 0.2 and the frames inside a shot (flames, sparks, a flare) below
+ * it, with room both ways (HDR10+'s own cut search, HPR_CUT, uses less). A
+ * fade can move every frame that far, to and from black: a cut
  * is one such frame after one that moved less than half of it, so a fade is
  * not a cut on every frame (the curve would follow the fading peak and undo
  * the fade). A cut the average alone misses
@@ -1495,9 +1493,8 @@ static int engine_frame(struct engine *e, const struct opts *o,
 		 * than a cut's (hist_far) moves the curve at most that share of
 		 * the way. A gradual change (a pan, the sky leaving the frame)
 		 * walks the frame's average away from the smoothed one until one
-		 * ordinary frame crosses Scene Cut's line: Mad Max: Fury Road
-		 * 10:45.7, a truck entering a road shot, 0.11 from the frame
-		 * before, made a cut and the sky jumped 2.2x. */
+		 * ordinary frame crosses Scene Cut's line (something dark
+		 * entering the shot), and the picture's brightness jumped. */
 		if (pic_cut)
 			mix = 1;
 		else if (far < PICTURE_CUT)
@@ -2118,26 +2115,21 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
  */
 #define LA_RAMP_PQ 0.17
 /* Every rise inside a shot is risen to across the window, a flare bursting
- * in too. Changing the curve on the flare's own frame instead (0.2 PQ in a
- * frame, tried 2026-12-19) stepped the whole picture 2.2x in one frame
- * where the flare covered only part of it: Mad Max: Fury Road 10:40, the
- * sky jumped (2026-12-20). */
+ * in too. Changing the curve on the flare's own frame instead (tried)
+ * stepped the whole picture in one frame where the flare covered only part
+ * of it. */
 /* A frame's peak as the look-ahead takes it: the most that it and its
  * neighbours all reach over LA_OPEN frames in a row (a morphological opening
  * in time). A spark, a muzzle flash, a glint lasting one or two frames is no
- * longer risen to across the window and fallen from after it: on Mad Max:
- * Fury Road 80 of 98 peaks standing out from their shot lasted two frames or
- * less, and each dimmed the picture for over a second. Those frames show
+ * longer risen to across the window and fallen from after it, which
+ * dimmed the picture for over a second each time. Those frames show
  * their spark clipped instead. */
 #define LA_OPEN 3
 /* A fall inside a scene is this much slower than the Smoothing setting's (the
  * reacting engine's). The look-ahead knows where the cuts are, so a shot can
  * keep its look: after a highlight leaves, the picture brightens back over
- * several seconds, not one, where a faster fall was pumping. Measured on Mad
- * Max: Fury Road, three stretches (11 minutes): with the opening, swings of
- * the mid-tones over 25 % in a second of steady picture 1.6-10 a minute ->
- * 0.2-4, mid-tones within 2 % of the old engine's on average. Not "never
- * fall": a film in one long take (1917) would keep a flare's dimming for
+ * several seconds, not one, where a faster fall was pumping. Not "never
+ * fall": a film in one long take would keep a flare's dimming for
  * minutes. */
 #define LA_FALL 8
 
@@ -2196,11 +2188,7 @@ static void la_reset(struct la *la)
  *   C, a cut into motion: k-1 to k LA_C_RATIO times as far as the steady
  *     frames before (k-3 to k-1), the histogram at least PICTURE_CUT, and
  *     the frames after never nearer than LA_C_BACK of the step.
- * Measured on Mad Max: Fury Road (HDR10, 2026-12-20), 10 minutes of fast
- * cutting captured, against the cuts found on the disc's own frames and
- * checked by eye: 156 of 156 cuts, none false; PICTURE_CUT alone 146 and one
- * false. Then, not tuned on, 5 minutes of Blade Runner 2049 played live: 43
- * of 43, none false (PICTURE_CUT 42). PICTURE_CUT's misses were cuts between shots of like histograms (the curve
+ * PICTURE_CUT alone misses cuts between shots of like histograms (the curve
  * eased from one to the other: pumping) and cuts beside fast motion.
  *
  * A frame is decided once LA_CUT_AHEAD frames after it are captured, when

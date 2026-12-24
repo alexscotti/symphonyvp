@@ -186,13 +186,12 @@ static inline void osd_clear(uint8_t *map, size_t pitch, int w, int h, int x, in
  *
  * Except from a whole rate to its /1.001: RATE_LOW_ROW in a row. The
  * receiver's rate reads low now and then, never high (its clock count dips:
- * measured 2026-12-23 on a 60.00 Hz input, 148.5 MHz, 4 readings a second
- * for 90 s: 32 of 360 between 59.87 and 59.96, singly and twice in a row,
- * all others 59.98 or 59.99). Three such in a row are a matter of time: the
- * capture restarted, the picture black for a second, 59 minutes into a
- * 60 Hz film (and at about 1 in 12 readings, once in some 25 to 50 minutes
- * of any whole-rate input). A source that really goes to the /1.001 rate
- * reads it every time. */
+ * measured 2026-12-23 on a 60.00 Hz input, 148.5 MHz, 4 readings a second for
+ * 90 s: 32 of 360 between 59.87 and 59.96, singly and twice in a row, all
+ * others 59.98 or 59.99). Three such in a row are a matter of time: the
+ * capture restarted, the picture black for a second (at about 1 in 12
+ * readings, once in some 25 to 50 minutes of any whole-rate input). A source
+ * that really goes to the /1.001 rate reads it every time. */
 #define RATE_LOW_ROW 12
 struct rate_watch {
 	int rate_x100, lines;	/* what capture started with */
@@ -445,14 +444,14 @@ static inline int dv_matrices(const unsigned char *payload, int n, int in[9], in
  *
  * A re-announce costs the viewer seconds of black (the source drops the link,
  * then sets it up again), and a picture can carry no metadata for a reason no
- * restart changes: 10 Cloverfield Lane's Dolby Vision menu clips, from an AM9
- * (2026-12-18), read with none on every start. Three tries were half a minute
- * of black, and as a disc alternates such clips with whole or other ones, the
- * count started again at each and every play went black that long, and again
- * later. So one try, and once it has failed the input is left alone until the
- * source has been away for DVFIX_FORGET_S (off, or another one): whole frames
- * and other kinds of input in between no longer start the count again. A
- * whole frame before the try has failed does, as it always did. */
+ * restart changes (a disc's Dolby Vision menu clips can read with none on
+ * every start). Three tries were half a minute of black, and as a disc
+ * alternates such clips with whole or other ones, the count started again at
+ * each and every play went black that long, and again later. So one try, and
+ * once it has failed the input is left alone until the source has been away
+ * for DVFIX_FORGET_S (off, or another one): whole frames and other kinds of
+ * input in between no longer start the count again. A whole frame before the
+ * try has failed does, as it always did. */
 #define DVFIX_WAIT_S 2.0
 #define DVFIX_BAD 24
 #define DVFIX_TRIES 1
@@ -520,8 +519,8 @@ static inline int dvfix_step(struct dvfix *d, int started, int tvled, unsigned l
  * whole, but none for DV_LOST_RUN frames now. The last metadata read is
  * still in use then (the picture's matrices), so the picture can look right
  * while nothing of the shot's own reaches the tone mapping. A Dune Real Vision
- * 4K does this with The Shining (2026-12-19): the disc's opening clip carries
- * metadata, the menu and the film none, and the status said "ok" throughout.
+ * 4K can do this: the disc's opening clip carries metadata, the menu and the
+ * film none, and the status said "ok" throughout.
  * Whole frames again: 1 again. (`run`: dv_meta_state's frames in a row without.) */
 #define DV_LOST_RUN 48
 
@@ -539,15 +538,14 @@ static inline int dv_word(int started, int tvled, unsigned long ok, unsigned lon
  * (dv_vf_crc_check: "SDK test", made for a TV's own Dolby pipeline). The box
  * reads the metadata itself (dvmeta.c) and keeps the last it read, or the
  * matrices measured from a UHD Blu-ray before any, and says what it found
- * (dv_word; dvfix re-announces a picture never read whole). The kernel's
- * check only blacks the screen out: a Dune Real Vision 4K's The Shining, its
- * opening clip with metadata and the menu and the film without, went black
- * (2026-12-19), also when the capture started again mid-film with no whole
- * frame read since, where the picture shows right. vdin's dv_dbg_mask bit 7
- * (DV_CRC_FORCE_TRUE) marks every frame as held: on while the input is such a
- * picture, off otherwise. A picture whose metadata is damaged on the way now
- * shows, wrongly coloured, where it was black; the status says damaged.
- * Only that bit of the mask changes. */
+ * (dv_word; dvfix re-announces a picture never read whole). The kernel's check
+ * only blacks the screen out: a disc whose opening clip carries metadata and
+ * whose menu and film do not (dv_word) went black, also when the capture
+ * started again mid-film with no whole frame read since, where the picture
+ * shows right. vdin's dv_dbg_mask bit 7 (DV_CRC_FORCE_TRUE) marks every frame
+ * as held: on while the input is such a picture, off otherwise. A picture
+ * whose metadata is damaged on the way now shows, wrongly coloured, where it
+ * was black; the status says damaged. Only that bit of the mask changes. */
 #define DV_CRC_FORCE_TRUE (1u << 7)
 
 static inline unsigned int dv_crc_mask(unsigned int mask, int started, int tvled)

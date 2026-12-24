@@ -72,9 +72,7 @@ static inline void fb_edges(fb_luma_fn luma, void *ctx, u32 w, u32 h, u32 xstep,
 
 	/* The most lit of the FB_EDGE_DEEP rows (columns) from the edge inward:
 	 * the first one may be the bar's soft border, half a row of picture
-	 * (The Dark Knight 29:12, the copy's rows 4 of the frame's: bottom bar
-	 * 276 instead of 280 and that row lit along 1 of 255, on every other
-	 * frame of a scope scene, which the look-ahead then took 24 s late). */
+	 * lit along next to nothing, on some frames and not on others. */
 	edge[0] = edge[1] = edge[2] = edge[3] = 0;
 	for (i = 0; i < FB_EDGE_DEEP; i++) {
 		if (t + i < h && (v = fb_row_lit(luma, ctx, w, t + i, xstep, black)) > edge[0])

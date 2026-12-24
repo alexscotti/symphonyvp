@@ -160,6 +160,7 @@ static int file_changed(const char *path, struct fstamp *last)
  * at will by lowering the threshold, and not with the switch on). */
 #define HOLD_LOOKAHEAD "/sys/module/tonemap/parameters/lookahead"
 #define HOLD_EARLY "/sys/module/tonemap/parameters/early"
+#define LOCK_STATE "/sys/module/tonemap/parameters/lock_state"
 #define VDIN_ATTR "/sys/class/vdin/vdin0/attr"
 /* vdin leaves its game mode 1 (a frame handed over as its capture starts)
  * for 2 (before it starts) once the kernel's own clock lock has held this
@@ -172,6 +173,22 @@ static void game_mode(int fd, unsigned int on)
 {
 	if (ioctl(fd, TVIN_IOC_GAME_MODE, &on) < 0)
 		logf_("vpin: TVIN_IOC_GAME_MODE %u: %s", on, strerror(errno));
+}
+
+/* Before a capture start or stop: frames are not handed out early, and
+ * vdin's forced game mode (it would hold from the first frame of the next
+ * capture, before the clock is known to be held) is off. */
+static void early_off(struct early *e)
+{
+	switch (early_stop(e)) {
+	case 2:
+		write_file(HOLD_EARLY, "0");
+		write_file(VDIN_ATTR, "game_mode 0");
+		break;
+	case 1:
+		write_file(HOLD_EARLY, "0");
+		break;
+	}
 }
 
 static void route_to_video(void)
@@ -1500,8 +1517,7 @@ int main(int argc, char **argv)
 		}
 		if (started && (!stable || changed || restart_capture)) {
 			describe(restart_capture && stable && !changed ? "restart" : "signal changed", &info);
-			if (early_stop(&early))
-				write_file(HOLD_EARLY, "0");
+			early_off(&early);
 			if (ioctl(fd, TVIN_IOC_STOP_DEC) < 0)
 				logf_("vpin: TVIN_IOC_STOP_DEC: %s", strerror(errno));
 			started = 0;
@@ -1604,8 +1620,7 @@ int main(int argc, char **argv)
 					logf_("vpin: 3D: the frame packed mode could not be set; 2D (left eye)");
 				}
 			}
-			if (early_stop(&early))
-				write_file(HOLD_EARLY, "0");
+			early_off(&early);
 			if (ioctl(fd, TVIN_IOC_START_DEC, &parm) < 0) {
 				logf_("vpin: TVIN_IOC_START_DEC: %s", strerror(errno));
 				/* Refused when the receiver lost the signal again just
@@ -1781,6 +1796,13 @@ int main(int argc, char **argv)
 				write_file(HOLD_EARLY, "1");
 				logf_("vpin: no look-ahead: every frame shown as it arrives");
 				break;
+			case -2:
+				write_file(HOLD_EARLY, "0");
+				write_file(VDIN_ATTR, "game_mode 0");	/* its ioctl is not heard while forced */
+				if (started)
+					write_file(VDIN_ATTR, "skip_vf_num 1");
+				logf_("vpin: frames held again: vdin's check of each frame back");
+				break;
 			case -1:
 				write_file(HOLD_EARLY, "0");
 				game_mode(fd, 0);
@@ -1789,13 +1811,30 @@ int main(int argc, char **argv)
 				logf_("vpin: frames held again: vdin's check of each frame back");
 				break;
 			}
+			if (early.on) {
+				char ls[32];
+
+				switch (early_ahead(&early, read_file(LOCK_STATE, ls, sizeof(ls)) == 0 &&
+						    !strncmp(ls, "locked", 6))) {
+				case 1:
+					write_file(HOLD_EARLY, "2");
+					write_file(VDIN_ATTR, "game_mode 5");
+					logf_("vpin: no look-ahead, the output's clock held: every frame shown as it is captured");
+					break;
+				case -1:
+					write_file(VDIN_ATTR, "game_mode 0");
+					game_mode(fd, 1);
+					write_file(HOLD_EARLY, "1");
+					logf_("vpin: the output's clock not held: every frame shown when it is whole");
+					break;
+				}
+			}
 		}
 		cur = info;
 		osd_wait(poll_ms);
 	}
 
-	if (early_stop(&early))
-		write_file(HOLD_EARLY, "0");
+	early_off(&early);
 	if (started && ioctl(fd, TVIN_IOC_STOP_DEC) < 0)
 		logf_("vpin: TVIN_IOC_STOP_DEC: %s", strerror(errno));
 	if (ipt_on == 1)

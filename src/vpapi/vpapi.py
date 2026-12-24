@@ -66,20 +66,17 @@ LOOKAHEAD_MS = (0, 50, 100, 150, 200, 250, 300)
 # part of one, the output's phase to the input, new at every start: 3.0 to
 # 4.0 frames measured (139-164 ms at 23.976 without look-ahead).
 PICTURE_BOX_FRAMES = 3.5
-# With no look-ahead (Low Latency, Bypass) every frame is shown as it arrives
-# (vpin: vdin's skip_vf_num 0 and its game mode, tonemap.ko's early): the 4 ms
-# the output's clock is held behind the input's (lock_lead_us) and one frame,
-# or two below 25 Hz, where vdin has no game mode. Measured 2026-12-24 at
-# 60 Hz: 20.7 ms (37.3 ms without the game mode, 56.4 ms before either).
-PICTURE_BOX_FRAMES_NONE = 1.0
-PICTURE_BOX_FRAMES_NONE_SLOW = 2.0
-PICTURE_BOX_GAME_RATE = 25
+# With no look-ahead (Low Latency, Bypass) every frame is shown as it is
+# captured (vpin: vdin's skip_vf_num 0 and its game mode 2, tonemap.ko's
+# early): the 4 ms the output's clock is held behind the input's
+# (lock_lead_us). Measured 2026-12-24 at 60 Hz: 4.6 ms (56.4 ms before; 20.7 ms
+# while the clock is not held yet, or the rates differ: a frame more).
 PICTURE_BOX_LEAD_MS = 4
 # the measured delay is taken up when it moves this much (it wavers by 1 ms)
 PICTURE_LIVE_STEP_MS = 2
 LOOKAHEAD_RATE = 24                    # the rate assumed before any input is seen
 # vpaudio never holds the sound for less (src/vpaudio/logic.h, VA_DELAY_MIN_MS)
-AUDIO_DELAY_MIN_MS = 50
+AUDIO_DELAY_MIN_MS = 20
 
 # ---- the settings model ------------------------------------------------------
 # Only what the engine does today. Each entry: key, type, label, group,
@@ -951,8 +948,7 @@ class Store:
         rate = rate or self.rate or LOOKAHEAD_RATE
         held = self.lookahead_frames(rate)
         if not held:
-            frames = PICTURE_BOX_FRAMES_NONE if rate >= PICTURE_BOX_GAME_RATE else PICTURE_BOX_FRAMES_NONE_SLOW
-            return round(frames * 1000 / rate + min(PICTURE_BOX_LEAD_MS, 250 / rate))
+            return round(min(PICTURE_BOX_LEAD_MS, 250 / rate))
         return round((held + PICTURE_BOX_FRAMES) * 1000 / rate)
 
     def audio_delay_ms(self, rate=None):

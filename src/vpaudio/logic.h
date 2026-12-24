@@ -126,10 +126,26 @@ static inline struct va_route va_route_of(int kind, int rate, int channels, int 
 /* --- the delay ----------------------------------------------------------------
  * The delay is every frame between the input and the output: waiting in the
  * capture device, in the ring here, and queued in the playback device.
- * Below VA_DELAY_MIN_MS the kind of a new stream would not be known before
- * its first samples leave. */
-#define VA_DELAY_MIN_MS 50
+ * VA_DELAY_MIN_MS is the least that can be held: the output is fed a 10 ms
+ * period at a time and must not run dry between two of them (it was 50 ms,
+ * with the kind of a new stream in mind; that is VA_KNOWN_MS now, and the
+ * picture with no look-ahead is 21 ms at 60 Hz).
+ * VA_KNOWN_MS: a capture that has just opened may begin in the middle of a
+ * bitstream's burst, and the kind is known only from the next burst's
+ * preamble (AC-3: every 32 ms); nothing is played before that much has been
+ * looked at, or a bitstream's first bursts would go out as PCM, as noise.
+ * Later a change of kind begins with its preamble and is seen as it is
+ * captured, before it leaves. */
+#define VA_DELAY_MIN_MS 20
+#define VA_KNOWN_MS 50
 #define VA_DELAY_MAX_MS 2000
+
+/* May a capture that has taken `seen` frames so far start its output, with
+ * `have` of them waiting and `target` to hold? */
+static inline int va_may_start(long seen, long have, long target, int rate)
+{
+	return seen >= (long)rate * VA_KNOWN_MS / 1000 && have >= target;
+}
 
 static inline long va_delay_frames(int rate, int delay_ms)
 {

@@ -44,9 +44,9 @@
 static uint lookahead;
 module_param(lookahead, uint, 0644);
 MODULE_PARM_DESC(lookahead, "frames held between capture and display (0-56)");
-static bool early;
-module_param(early, bool, 0644);
-MODULE_PARM_DESC(early, "with no look-ahead, hand out the newest frame at once (vpin: vdin's skip_vf_num is 0)");
+static uint early;
+module_param(early, uint, 0644);
+MODULE_PARM_DESC(early, "with no look-ahead, hand out the newest frame at once (vpin: vdin's skip_vf_num is 0; 2: its game mode 2)");
 static char hold_state[96] = "idle";
 module_param_string(hold_state, hold_state, sizeof(hold_state), 0444);
 
@@ -67,8 +67,10 @@ MODULE_PARM_DESC(taken_us, "the last frame shown: microseconds from its arrival 
  * picture cannot be read here yet, so what is read as a frame comes in is
  * the frame before it, whole by then (the video layer has it, or vdin has
  * it back and writes it a period from now at the soonest), under the new
- * frame's count: the engine sees every picture a frame late. */
-static struct vframe_s *late_vf;
+ * frame's count: the engine sees every picture a frame late. In vdin's mode
+ * 2 (`early` 2) a frame is handed over a period before its capture starts:
+ * there it is the frame two before, two frames late. */
+static struct vframe_s *late_vf, *late_vf2;
 static bool prov_up;
 static bool stopping;			/* hold_exit: nothing more is taken or handed out */
 
@@ -120,10 +122,13 @@ static void pull_locked(void)
 		q_count++;
 		n_in++;
 		if (vf->flag & VFRAME_FLAG_GAME_MODE) {
-			hold_frame_in(late_vf ? late_vf : vf, next_seq);
+			struct vframe_s *whole = READ_ONCE(early) >= 2 && late_vf2 ? late_vf2 : late_vf;
+
+			hold_frame_in(whole ? whole : vf, next_seq);
+			late_vf2 = late_vf;
 			late_vf = vf;
 		} else {
-			late_vf = NULL;
+			late_vf = late_vf2 = NULL;
 			hold_frame_in(vf, next_seq);
 		}
 	}
@@ -154,7 +159,7 @@ static void state_locked(void)
  * 60 Hz, 2026-12-24: 56.4 ms, 3.38 periods; 34.9 ms without). So with no
  * look-ahead vpin sets vdin's skip_vf_num to 0 and then `early` here, and
  * the newest frame is the one handed out. (It asks for vdin's game mode
- * too, which hands a frame over a period sooner still: late_vf.) Never `early` with skip_vf_num 1:
+ * too, which hands a frame over a period or two sooner still: late_vf.) Never `early` with skip_vf_num 1:
  * the video layer then takes a frame only every 11th refresh (it gives up
  * waiting after 10), and the rest are given back here. */
 #define HOLD_SLACK 2
@@ -305,7 +310,7 @@ static void give_back(void)
 	q_head = q_count = 0;
 	shown_seq = 0;
 	shown_vf = NULL;
-	late_vf = NULL;
+	late_vf = late_vf2 = NULL;
 	n_reset++;
 	state_locked();
 	spin_unlock_irqrestore(&hold_lock, flags);
@@ -322,7 +327,7 @@ static void drop_all(void)
 	q_head = q_count = 0;
 	shown_seq = 0;
 	shown_vf = NULL;
-	late_vf = NULL;
+	late_vf = late_vf2 = NULL;
 	n_reset++;
 	state_locked();
 	spin_unlock_irqrestore(&hold_lock, flags);

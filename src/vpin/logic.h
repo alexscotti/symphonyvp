@@ -356,9 +356,12 @@ static inline int fp422_step(struct fp422 *f, int started, int frame_packed, int
  * (measured at 60 Hz, 2026-12-24: 56.4 ms as it was, 37.3 ms with
  * skip_vf_num 0, 20.5 ms with the game mode).
  * +1: skip_vf_num 0 and the game mode, then early 1; -1: early 0, then the
- * game mode off and skip_vf_num 1; 0: leave it. */
+ * game mode off and skip_vf_num 1 (-2: its forced mode 2 off before that,
+ * see early_ahead); 0: leave it. */
 struct early {
 	int on;
+	int ahead;	/* vdin's game mode 2 is forced (early_ahead) */
+	int n;		/* passes in a row the clock's state has asked for the other */
 };
 
 static inline int early_step(struct early *e, int started, int lookahead)
@@ -368,16 +371,50 @@ static inline int early_step(struct early *e, int started, int lookahead)
 	if (want == e->on)
 		return 0;
 	e->on = want;
+	e->n = 0;
+	if (!want && e->ahead) {
+		e->ahead = 0;
+		return -2;	/* as -1, the forced game mode off first */
+	}
 	return want ? 1 : -1;
 }
 
-/* A capture start or stop is coming: 1 when `early` is to be cleared. */
+/* A capture start or stop is coming: 1 when `early` is to be cleared (2:
+ * and vdin's forced game mode with it). */
 static inline int early_stop(struct early *e)
 {
-	int was = e->on;
+	int was = e->on ? 1 + e->ahead : 0;
 
-	e->on = 0;
+	e->on = e->ahead = e->n = 0;
 	return was;
+}
+
+/* vdin's game mode 2, while the picture is early and the output's clock is
+ * held to the input's (tonemap.ko's lock_state "locked": the rates are the
+ * same). A frame is then handed over a period before its capture starts and
+ * shown as it arrives, the output reading each line the clock's lead (4 ms)
+ * after the input wrote it: 4.6 ms from a frame starting to arrive to its
+ * being shown (measured at 60 Hz, 2026-12-24; 20.7 ms with mode 1). vdin
+ * leaves mode 2 by itself without the kernel's own clock lock, so it is
+ * forced (its debug command); with the rates apart the output would read
+ * past what is written, so there it is mode 1 by vdin's own rule.
+ * EARLY_AHEAD_PASSES passes of the same answer before a change (the state
+ * reads idle for a moment at every start).
+ * +1: force mode 2; -1: back to vdin's own choice; 0: leave it. */
+#define EARLY_AHEAD_PASSES 5
+static inline int early_ahead(struct early *e, int locked)
+{
+	int want = e->on && locked;
+
+	if (!e->on || want == e->ahead) {
+		e->n = 0;
+		return 0;
+	}
+	if (++e->n < EARLY_AHEAD_PASSES)
+		return 0;
+	e->n = 0;
+	e->ahead = want;
+	return want ? 1 : -1;
 }
 
 /* The relock watchdog: a source driving the link (TMDS clock above

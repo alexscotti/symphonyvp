@@ -168,6 +168,31 @@ int main(void)
 		CHECK("early_step", a == 0 && b == 1 && c == 0 && d == -1 && g == 1 && h == 1 && i == 0 && j == 1 && k == -1,
 		      "%d %d %d %d %d %d %d %d %d", a, b, c, d, g, h, i, j, k);
 	}
+	{	/* vdin's mode 2 only while the picture is early and the clock has read held for 5 passes */
+		struct early e = { 0 };
+		int n, up = 0, a, b, c, d, f, g;
+
+		a = early_ahead(&e, 1);				/* not early: nothing */
+		early_step(&e, 1, 0);
+		for (n = 0; n < 4; n++)
+			up += early_ahead(&e, 1);
+		early_ahead(&e, 0);				/* one pass not held: counted again */
+		for (n = 0; n < 4; n++)
+			up += early_ahead(&e, 1);
+		b = early_ahead(&e, 1);				/* the fifth in a row: forced */
+		c = early_ahead(&e, 1);
+		for (n = 0, d = 0; n < 5; n++)
+			d += early_ahead(&e, 0);		/* the rates apart for 5 passes: vdin's own choice */
+		for (n = 0; n < 5; n++)
+			early_ahead(&e, 1);
+		f = early_step(&e, 1, 24);			/* a film's look-ahead while forced: -2 */
+		early_step(&e, 1, 0);
+		for (n = 0; n < 5; n++)
+			early_ahead(&e, 1);
+		g = early_stop(&e);				/* a restart of the capture while forced: 2 */
+		CHECK("early_ahead", a == 0 && up == 0 && b == 1 && c == 0 && d == -1 && f == -2 && g == 2 && !e.ahead && !e.on,
+		      "%d %d %d %d %d %d %d", a, up, b, c, d, f, g);
+	}
 	{
 		struct fp422 f = { 0 };
 		int a = fp422_step(&f, 1, 1, 1, 100);		/* 3D 4:2:2 captured: set */

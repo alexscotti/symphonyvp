@@ -389,7 +389,7 @@ static void session(const struct input *in, struct conf *conf)
 	struct status st = { .state = "starting", .in = *in };
 	struct input now;
 	double sum_frames = 0, t_servo = now_s(), t_started = 0, aim_ms = -1;
-	long target = va_delay_frames(in->rate, conf->delay_ms), n_sum = 0;
+	long target = va_delay_frames(in->rate, conf->delay_ms), n_sum = 0, seen = 0;
 	int offset = conf->offset_ms;
 	int32_t *buf;
 
@@ -435,13 +435,22 @@ static void session(const struct input *in, struct conf *conf)
 				break;		/* (the route's channels follow the input alone today) */
 		}
 		va_ring_push(&ring, buf, (size_t)n);
+		if (seen < (long)in->rate * 60)
+			seen += (long)n;
 		waiting = snd_pcm_avail(cap);
 		if (waiting < 0) {
 			say("capture: %s", snd_strerror((int)waiting));
 			break;
 		}
 
-		if (!started && (long)ring.fill + waiting >= target) {
+		if (!started && va_may_start(seen, (long)ring.fill + waiting, target, in->rate)) {
+			/* more than the delay is waiting (the time it took to know
+			 * the kind): the oldest of it is not played */
+			if ((long)ring.fill + waiting > target) {
+				size_t over = (size_t)((long)ring.fill + waiting - target);
+
+				va_ring_drop(&ring, over < ring.fill ? over : ring.fill);
+			}
 			rt = va_route_of(kind, in->rate, in->channels, in->hbr);
 			out = open_output(&rt, in->rate, &out_period);
 			if (!out) {

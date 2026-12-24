@@ -125,6 +125,9 @@ static void test_ring(void)
 	size_t i, n, got = 0;
 	int ok = 1;
 
+	CHECK("may_start", !va_may_start(0, 2000, 960, 48000) && !va_may_start(2399, 2399, 960, 48000) &&
+	      va_may_start(2400, 2400, 960, 48000) && !va_may_start(48000, 900, 960, 48000) &&
+	      !va_may_start(2400, 2400, 6000, 48000) && va_may_start(6000, 6000, 6000, 48000), "");
 	CHECK("delay_frames", va_delay_frames(48000, 125) == 6000 && va_delay_frames(48000, 0) == 48 * VA_DELAY_MIN_MS &&
 	      va_delay_frames(44100, 99999) == 44100 * VA_DELAY_MAX_MS / 1000, "%ld", va_delay_frames(48000, 125));
 

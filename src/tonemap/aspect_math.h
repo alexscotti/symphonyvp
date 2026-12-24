@@ -5,7 +5,7 @@
  *
  * Each captured frame's bars (fbars.h) are a reading: the picture is the
  * frame less the top and bottom bars, and less the left and right ones (a
- * pillarbox is centred too: sides that differ are no ratio).
+ * pillarbox is centred too: sides that differ are the smaller one twice).
  * The top and bottom bars are a film's when they are the same (within
  * 1/ASP_EVEN of the height). Bars that differ are no ratio: a subtitle in the
  * bottom bar of a 2.40 film, ending 57 to 78 rows above the foot of a 1080
@@ -52,6 +52,7 @@ static const u32 asp_known[] = { 133, 137, 166, 178, 185, 190, 200, 220, 235, 23
 #define ASP_SAME	270	/* a ratio being watched: its bars stay within 1/270 of the frame (4 rows at 1080) */
 #define ASP_EDGE	51	/* a bar's picture edge is lit along at least 1/5 of it (of 255) */
 #define ASP_JUMP	40
+#define ASP_WIPE	32	/* bars that move 1/20 of the frame over this many frames: a wipe, as a cut */
 #define ASP_BACK	32	/* readings after a cut in which a new ratio may still start */	/* the bars moved by at least 1/40 of the frame: a cut */
 
 struct asp_reading {
@@ -71,6 +72,7 @@ struct asp_state {
 	u32 pt, pb, pl, pr;	/* the last reading's bars */
 	u32 cb[4], sb[4];	/* the bars the candidate and the slow one started on */
 	u32 ub[4];		/* the bars of the ratio taken */
+	u32 wb[ASP_WIPE][4], wn;	/* the last ASP_WIPE readings' bars, a ring (wn: how many so far) */
 	bool cand_more;		/* the candidate has more bars than the ratio taken */
 	u32 cand_gap;		/* frames in a row that neither count for it nor end it */
 	/* the readings since the last jump (none of them the ratio taken), while
@@ -81,8 +83,10 @@ struct asp_state {
 
 /* Are a reading's bars the ones in `at` (top bottom left right), each within
  * ASP_SAME of the frame? */
-static inline bool asp_same(const struct asp_reading *rd, const u32 *at)
+static inline bool asp_same_b(const u32 *b, u32 w, u32 h, const u32 *at)
 {
+	struct asp_reading q = { .w = w, .h = h, .t = b[0], .b = b[1], .l = b[2], .r = b[3] }, *rd = &q;
+
 	u32 tv = rd->h / ASP_SAME > 2 ? rd->h / ASP_SAME : 2, th = rd->w / ASP_SAME > 2 ? rd->w / ASP_SAME : 2;
 	u32 dt = rd->t > at[0] ? rd->t - at[0] : at[0] - rd->t, db = rd->b > at[1] ? rd->b - at[1] : at[1] - rd->b;
 	u32 dl = rd->l > at[2] ? rd->l - at[2] : at[2] - rd->l, dr = rd->r > at[3] ? rd->r - at[3] : at[3] - rd->r;
@@ -95,8 +99,10 @@ static inline bool asp_same(const struct asp_reading *rd, const u32 *at)
  * 2.20, nearer the frame's ratio than 2.35, with more of the frame black
  * (Tron: Legacy 1:35: bars 263 263 and sides 115 960, taken as fewer bars
  * in 4 frames without a cut). */
-static inline bool asp_deeper(const struct asp_reading *rd, const u32 *at)
+static inline bool asp_deeper_b(const u32 *b, u32 w, u32 h, const u32 *at)
 {
+	struct asp_reading q = { .w = w, .h = h, .t = b[0], .b = b[1], .l = b[2], .r = b[3] }, *rd = &q;
+
 	u32 tv = rd->h / ASP_SAME > 2 ? rd->h / ASP_SAME : 2, th = rd->w / ASP_SAME > 2 ? rd->w / ASP_SAME : 2;
 
 	return rd->t > at[0] + tv || rd->b > at[1] + tv || rd->l > at[2] + th || rd->r > at[3] + th;
@@ -112,22 +118,29 @@ static inline bool asp_within(const u32 *bars, u32 w, u32 h, const u32 *at)
 	return bars[0] + tv >= at[0] && bars[1] + tv >= at[1] && bars[2] + th >= at[2] && bars[3] + th >= at[3];
 }
 
-/* Is a bar that is new against `at` (deeper, beyond ASP_SAME) beside an edge
- * lit along too little of it? A film's picture is lit along most of its edge
- * in most frames. Text or a logo on black, and the dark side of a shot, are
- * lit along little: the titles Stop Making Sense opens with read bars 73 and
- * 76 at the sides, their edges lit along 4 to 9 % (9 to 24 of 255), and were
- * taken for 1.66 as the picture's first ratio. An edge not measured (0)
- * passes. */
-static inline bool asp_weak(const struct asp_reading *rd, const u32 *at)
+/* Are the bars that are new against `at` (deeper, beyond ASP_SAME) beside
+ * edges lit along too little of them? A film's picture is lit along most of
+ * its edge in most frames. Text or a logo on black, and the dark sides of a
+ * shot, are lit along little: the titles Stop Making Sense opens with read
+ * bars 73 and 76 at the sides, their edges lit along 4 to 9 % (9 to 24 of
+ * 255), and were taken for 1.66 as the picture's first ratio. The top and
+ * bottom bars are judged together, and the two sides: one edge of the pair
+ * lit is a film's (a dark film's picture is often black along one edge: Tron:
+ * Legacy's scope scenes, the top lit along 44 %, the foot along 14, were
+ * taken 15 s late when each edge had to be). An edge not measured (0) passes. */
+static inline bool asp_weak(const struct asp_reading *rd, const u32 *bar, const u32 *at)
 {
 	u32 tv = rd->h / ASP_SAME > 2 ? rd->h / ASP_SAME : 2, th = rd->w / ASP_SAME > 2 ? rd->w / ASP_SAME : 2;
-	u32 bar[4] = { rd->t, rd->b, rd->l, rd->r }, tol[4] = { tv, tv, th, th };
+	u32 tol[4] = { tv, tv, th, th };
 	unsigned int k;
 
-	for (k = 0; k < 4; k++)
-		if (bar[k] > at[k] + tol[k] && rd->edge[k] && rd->edge[k] < ASP_EDGE)
+	for (k = 0; k < 4; k += 2) {
+		bool deeper = bar[k] > at[k] + tol[k] || bar[k + 1] > at[k + 1] + tol[k + 1];
+		u32 best = rd->edge[k] > rd->edge[k + 1] ? rd->edge[k] : rd->edge[k + 1];
+
+		if (deeper && rd->edge[k] && rd->edge[k + 1] && best < ASP_EDGE)
 			return true;
+	}
 	return false;
 }
 
@@ -147,14 +160,18 @@ static inline u32 asp_ratio1000(const struct asp_reading *rd)
 {
 	u32 near = rd->l < rd->r ? rd->l : rd->r, far = rd->l < rd->r ? rd->r : rd->l;
 	u32 wide = rd->w / ASP_EVEN > 2 ? rd->w / ASP_EVEN : 2;
-	u32 side = near + far;
+	/* a pillarbox is centred: sides that differ are the smaller one twice
+	 * (a picture dark at one side: The Fountain; Tron: Legacy 43:40, a 16:9
+	 * scene with 30 to 70 dark columns at the right that was no ratio at
+	 * all, and stayed cropped as scope for 88 frames) */
+	u32 side = far - near <= wide ? near + far : 2 * near;
 	u32 even = rd->h / ASP_EVEN > 2 ? rd->h / ASP_EVEN : 2;
 	u32 lo = rd->t < rd->b ? rd->t : rd->b, hi = rd->t < rd->b ? rd->b : rd->t;
 	u32 pw, ph;
 
 	if (rd->t + rd->b >= rd->h || side >= rd->w)
 		return 0;
-	if (hi - lo > even || far - near > wide)	/* not centred: one edge of the picture is dark */
+	if (hi - lo > even)			/* not centred: one edge of the picture is dark */
 		return 0;
 	pw = rd->w - side;
 	ph = rd->h - rd->t - rd->b;
@@ -213,6 +230,35 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 	s->prev_black = false;
 	s->pt = rd->t; s->pb = rd->b; s->pl = rd->l; s->pr = rd->r;
 	asp_bars_of(rd, now);
+	{
+		/* sides that differ: the smaller one twice (asp_ratio1000), so
+		 * the dark side of a picture, which moves, is no bar that moves */
+		u32 wide = rd->w / ASP_EVEN > 2 ? rd->w / ASP_EVEN : 2;
+		u32 near = now[2] < now[3] ? now[2] : now[3], far = now[2] < now[3] ? now[3] : now[2];
+
+		if (far - near > wide)
+			now[2] = now[3] = near;
+	}
+	/* A film may wipe from one ratio to the next, the bars moving a few
+	 * rows a frame (Tron: Legacy, every change into its scope scenes that
+	 * is not a cut: the bottom bar from 0 to 261 over some 55 frames, 5
+	 * rows a frame, and taken 15 s late): the bars against those of
+	 * ASP_WIPE frames ago. A dark scene reaching into the bars moves them
+	 * less (The Dark Knight 0:20: 44 rows of 2160 over 12 frames, and
+	 * back). */
+	{
+		u32 *old = s->wb[s->wn % ASP_WIPE];
+
+		if (s->wn >= ASP_WIPE) {
+			u32 far_move = asp_absdiff(now[0], old[0]) + asp_absdiff(now[1], old[1]) +
+				       asp_absdiff(now[2], old[2]) + asp_absdiff(now[3], old[3]);
+
+			if (far_move * (ASP_JUMP / 2) >= rd->h)
+				jump = true;
+		}
+		memcpy(old, now, sizeof(now));
+		s->wn++;
+	}
 
 	r1000 = asp_ratio1000(rd);
 	r = asp_snap(r1000, s->cur);
@@ -233,7 +279,7 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 	if (r && r != s->cur) {
 		static const u32 none[4];
 
-		if (asp_weak(rd, s->cur ? s->ub : none))
+		if (asp_weak(rd, now, s->cur ? s->ub : none))
 			r = 0;
 	}
 
@@ -264,7 +310,7 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 	 * ratio taken again, ends it. */
 	if (s->cand) {
 		need = s->cand_more ? 2 * hold : hold;
-		if (r == s->cand && asp_same(rd, s->cb)) {
+		if (r == s->cand && asp_same_b(now, rd->w, rd->h, s->cb)) {
 			s->cand_n++;
 			s->cand_gap = 0;
 		} else if (r != s->cur && asp_within(now, rd->w, rd->h, s->cb) && ++s->cand_gap <= need) {
@@ -279,7 +325,7 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 		s->slow_r = s->slow_n = 0;
 		return 0;
 	}
-	more = s->cur && asp_deeper(rd, s->ub);
+	more = s->cur && asp_deeper_b(now, rd->w, rd->h, s->ub);
 	/* a new one: after a cut; or with fewer bars than the ratio taken at
 	 * any time (picture where the bars were is no bars) */
 	if (!s->cand && (jump || s->jn <= ASP_BACK || !more)) {
@@ -299,7 +345,7 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 			s->cand_from = s->jseq[k];
 		}
 	}
-	if (s->slow_r == r && asp_same(rd, s->sb)) {
+	if (s->slow_r == r && asp_same_b(now, rd->w, rd->h, s->sb)) {
 		s->slow_n++;
 	} else {
 		s->slow_r = r;

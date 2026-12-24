@@ -93,7 +93,7 @@ int main(void)
 	CHECK("asp_snap_sticks", asp_snap(2395, 240) == 240 && asp_snap(2395, 0) == 239, "%u %u", asp_snap(2395, 240), asp_snap(2395, 0));
 	CHECK("asp_snap_none", asp_snap(2050, 0) == 0 && asp_snap(3310, 0) == 0, "");
 	CHECK("asp_pillarbox", asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 0, 0, 240, 240 }), 0) == 133, "");
-	CHECK("asp_one_side_no_pillarbox", asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 0, 0, 240, 0 }) == 0 &&
+	CHECK("asp_one_side_no_pillarbox", asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 0, 0, 240, 0 }), 0) == 178 &&
 	      asp_snap(asp_ratio1000(&(struct asp_reading){ true, false, 1920, 1080, 0, 0, 1, 3 }), 0) == 178, "");
 
 	/* 0:50-0:56: 2.40 opening titles, dark shots reaching into the bottom bar,
@@ -284,23 +284,22 @@ int main(void)
 			/* bars that move are no candidate; once they stand, fewer bars need no cut */
 			CHECK("asp_opens_without_jump", got == 178 && when - f == 7, "got %u from %u at %u", got, f, when);
 		}
-		/* more bars without a jump: only after `slow` frames */
+		/* more bars without a cut or a wipe (2.35 to 2.40: the bars 9 rows
+		 * deeper each): only after `slow` frames */
 		{
-			struct asp_reading closing = full;
+			struct asp_reading s235 = { true, false, 1920, 1080, 131, 131, 0, 0 };
 			u32 when = 0;
 
 			memset(&s, 0, sizeof(s));
 			seq = 0;
 			for (i = 0; i < 20; i++)
-				asp_step(&s, seq++, &full, 8, 24, 144, false, &f);
-			for (closing.t = closing.b = 0; closing.t < 140; closing.t += 2, closing.b += 2)
-				asp_step(&s, seq++, &closing, 8, 24, 144, false, &f);
+				asp_step(&s, seq++, &s235, 8, 24, 144, false, &f);
 			got = 0;
 			for (i = 0; i < 200 && !got; i++, seq++) {
 				got = asp_step(&s, seq, &scope, 8, 24, 144, false, &f);
 				when = seq;
 			}
-			CHECK("asp_slow_without_jump", (got == 240 || got == 239) && when - f == 143, "got %u from %u at %u", got, f, when);
+			CHECK("asp_slow_without_jump", got == 240 && when - f == 143, "got %u from %u at %u", got, f, when);
 		}
 		/* a picture that fills the frame never turns narrower by its dark
 		 * sides, unless asked; a picture's first ratio may be a pillarbox */
@@ -344,7 +343,7 @@ int main(void)
 				got |= asp_step(&s, seq++, &drift, 4, 24, 144, true, &f);
 			}
 			CHECK("asp_moving_edges_no_bars", !got, "got %u", got);
-			CHECK("asp_uneven_sides_no_ratio", asp_ratio1000(&uneven) == 0, "%u", asp_ratio1000(&uneven));
+			CHECK("asp_uneven_sides_smaller_twice", asp_snap(asp_ratio1000(&uneven), 0) == 178, "%u", asp_ratio1000(&uneven));
 		}
 		/* a scope picture dark at both sides reads 2.20: more bars, not fewer
 		 * (Tron: Legacy 1:35), so never without a cut nor on 4 frames */
@@ -404,6 +403,48 @@ int main(void)
 			for (i = 0; i < 8 && !got; i++)
 				got = asp_step(&s, seq++, &pillar, 4, 24, 144, false, &f);
 			CHECK("asp_lit_edges_are_bars", got == 133, "got %u", got);
+		}
+		/* Tron: Legacy. A scope scene from a cut, the picture black along its
+		 * foot (one edge of the pair lit): bars. A 16:9 scene dark at one side:
+		 * fewer bars, at once. A wipe into scope, the bars a few rows a frame:
+		 * taken as from a cut */
+		{
+			struct asp_reading f4k = { true, false, 3840, 2160, 0, 0, 0, 0, { 200, 200, 200, 200 } };
+			struct asp_reading sc = { true, false, 3840, 2160, 263, 263, 0, 0, { 113, 36, 85, 52 } };
+			struct asp_reading side = { true, false, 3840, 2160, 0, 0, 0, 51, { 196, 170, 28, 3 } };
+			struct asp_reading wipe = f4k;
+			u32 when = 0, cut;
+
+			memset(&s, 0, sizeof(s));
+			seq = 0; got = 0;
+			for (i = 0; i < 30; i++)
+				asp_step(&s, seq++, &f4k, 4, 24, 144, false, &f);
+			cut = seq;
+			for (i = 0; i < 40 && !got; i++, seq++) {
+				got = asp_step(&s, seq, &sc, 4, 24, 144, false, &f);
+				when = seq;
+			}
+			CHECK("asp_one_edge_of_the_pair_lit", got == 235 && f == cut && when == cut + 7, "got %u from %u at %u", got, f, when);
+			cut = seq; got = 0;
+			for (i = 0; i < 40 && !got; i++, seq++) {
+				side.r = 30 + (i * 13) % 40;
+				got = asp_step(&s, seq, &side, 4, 24, 144, false, &f);
+				when = seq;
+			}
+			CHECK("asp_full_frame_dark_side", got == 178 && when <= cut + 4, "got %u from %u at %u (cut %u)", got, f, when, cut);
+			for (i = 0; i < 30; i++)
+				asp_step(&s, seq++, &f4k, 4, 24, 144, false, &f);
+			got = 0;
+			for (i = 0; i < 12; i++) {			/* the wipe: 22 rows a frame */
+				wipe.t = wipe.b = (i + 1) * 22 > 263 ? 263 : (i + 1) * 22;
+				asp_step(&s, seq++, &wipe, 4, 24, 144, false, &f);
+			}
+			cut = seq;
+			for (i = 0; i < 60 && !got; i++, seq++) {
+				got = asp_step(&s, seq, &sc, 4, 24, 144, false, &f);
+				when = seq;
+			}
+			CHECK("asp_wipe_is_a_cut", got == 235 && when <= cut + 8, "got %u from %u at %u (wipe ended %u)", got, f, when, cut);
 		}
 		/* off */
 		memset(&s, 0, sizeof(s));

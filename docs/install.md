@@ -17,6 +17,9 @@ out and the Cube starts Fire OS as before.
 - **Your source and display**: a disc or media player, and a TV or projector.
   Two HDMI cables: source to the Cube, Cube to the display (or to your AV
   receiver).
+- **Recommended for the unlock: a Raspberry Pi 3B with an SD card**, running
+  [dnsblock](https://github.com/alexscotti/dnsblock). It keeps Fire OS from
+  updating itself before you have unlocked it (section 2).
 
 ## 2. Unlock the Cube's bootloader (once)
 
@@ -41,12 +44,33 @@ You still need the `gazelle_unlock_v1.5.tar.gz` file from the
 If you would rather do the unlock by hand, follow the thread's instructions
 directly; the tool is only a convenience.
 
-Before you run it, set the Cube up in Fire OS as normal: connect Ethernet,
-sign in with your Amazon account and let it install any update it offers.
-Then turn on ADB: open Settings > My Fire TV > About, select "Fire TV Cube"
-seven times, then turn on Developer Options > ADB Debugging. The tool checks
-the Cube's firmware before unlocking. The unlock resets the Cube to its
-factory settings.
+### Keep Fire OS from updating first
+
+The unlock works only on firmware **PS7718 or earlier**, and a Cube that is
+online can update itself past that. Do not let it update before the unlock.
+
+We recommend [dnsblock](https://github.com/alexscotti/dnsblock) for this: an SD
+card image that turns a Raspberry Pi 3B into a Wi-Fi hotspot with Amazon's
+update servers already blocked.
+
+1. Set up dnsblock as its page describes, before you connect the Cube to any
+   network.
+2. Leave the Cube's Ethernet unplugged. When Fire OS asks for a network, choose
+   the dnsblock hotspot (**DNSBLOCK**, unless you renamed it) and no other
+   Wi-Fi.
+3. Connect the computer you run the unlock from to the same hotspot. From your
+   home network it cannot reach the Cube.
+
+dnsblock is only needed until the unlock is done: the unlock itself blocks
+updates. SymphonyVP then uses wired Ethernet to your normal network.
+
+### Set up Fire OS and run the unlock
+
+Set the Cube up in Fire OS and sign in with your Amazon account. If the setup
+stops at "Checking for updates", see the end of this section. Then turn on
+ADB: open Settings > My Fire TV > About, select "Fire TV Cube" seven times,
+then turn on Developer Options > ADB Debugging. The tool checks the Cube's
+firmware before unlocking. The unlock resets the Cube to its factory settings.
 
 Watch the TV while the unlock runs. When it succeeds, the Cube restarts into
 **TWRP** (a recovery screen with large buttons) and then into Fire OS's
@@ -180,7 +204,9 @@ hold Home for the full 10 seconds.
 | What you see | What to do |
 |---|---|
 | Fire OS starts instead of SymphonyVP | Either the Cube did not find the stick or the unlock did not take. Plug the stick straight into the Cube's USB port with nothing else plugged in, and unplug the Cube's power and plug it back in. If it still starts Fire OS, write the stick again. If that does not help, the unlock did not take: get through Fire OS's setup (pair the remote as in section 2, resetting it first if it is not found), turn ADB on again and run the unlock again, watching for TWRP on the TV. |
-| Fire OS's setup stops at "Checking for updates" or "Unable to update your Fire TV Cube" | The unlock blocks updates. At "Checking for updates", hold Back and Menu together for 5 seconds (VoiceView starts), then press Back: the setup goes on to sign-in. See section 2. |
+| The setup tool says the Cube's firmware is too new | Fire OS has updated past PS7718, the last version the unlock works on. |
+| The setup tool does not find the Cube | With dnsblock, the computer has to be on the same hotspot as the Cube, not on your home network. Check that ADB Debugging is on. |
+| Fire OS's setup stops at "Checking for updates" or "Unable to update your Fire TV Cube" | The unlock blocks updates, and so does dnsblock. At "Checking for updates", hold Back and Menu together for 5 seconds (VoiceView starts), then press Back: the setup goes on to sign-in. See section 2. |
 | Fire OS's "Searching for remote" screen never finds the remote | The remote is still paired from before the unlock. Hold Left, Menu and Back together for 12 seconds, wait a minute, then hold Home for 10 seconds close to the Cube. Try fresh batteries if it still is not found. |
 | The Cube's logo keeps coming back, or the screen stays black after it | Switch off, write the stick again with Etcher (validation on), and start again. |
 | The remote does nothing, by infrared or Bluetooth | It still counts itself paired with a box that no longer has it. Reset it: hold Left, Menu and Back together for 12 seconds. It then works by infrared, and you can pair it again. |

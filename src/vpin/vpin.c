@@ -330,6 +330,7 @@ static void route_dv_to_video(void)
  * it, and 4:2:2 through the 12-bit tunnel). Read at each capture start; a
  * change starts the capture again. */
 #define SCALER "/run/symphonyvp/scaler"
+#define STORED "/run/symphonyvp/vdin_stored"	/* what the last capture start told vdin: "gpu" or "hardware" */
 /* The output's colour depth (from vpapi): "8", "10" or "12", else the
  * driver's own choice. Read at each mode set; a change sets the mode again. */
 #define OUT_DEPTH "/run/symphonyvp/output_depth"
@@ -1464,6 +1465,7 @@ int main(int argc, char **argv)
 
 	int started = 0;
 	int restart_capture = 0;	/* stop and start again (a setting the start reads changed) */
+	int start_again = 0;		/* ... once more after the next start (vdin's compression flag) */
 	int pending_force = 0;		/* the next start sets the output mode again */
 	int start_fails = 0;		/* START_DEC refused in a row */
 	double next_start = 0, next_rate_read = 0;
@@ -1627,6 +1629,40 @@ int main(int argc, char **argv)
 
 				read_file(SCALER, sc, sizeof(sc));
 				gpu = scaler_gpu(sc) && !eye;
+				{
+					/* vdin decides a capture's compression from the flag it
+					 * had BEFORE this start, and takes the new one for the
+					 * next (vdin_afbce_mode_init; seen 2026-12-24: back from
+					 * the GPU scaler a 2160p input stayed stored whole, with
+					 * no small copy, until the capture was started once
+					 * more). So after a start that wrote another flag than
+					 * the last one, the capture is started again. What the
+					 * last start wrote is kept in /run: vdin keeps it across
+					 * a restart of this program. */
+					static int stored = -1;	/* what the last start wrote; -1: not read yet */
+
+					if (stored < 0) {
+						char was[16] = "";
+
+						read_file(STORED, was, sizeof(was));
+						stored = scaler_gpu(was);
+					}
+					if (stored != gpu) {
+						int sfd = open(STORED, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+						/* kept here whether or not the file could be written:
+						 * one more start, never one after another */
+						stored = gpu;
+						if (sfd >= 0) {
+							if (write(sfd, gpu ? "gpu\n" : "hardware\n", gpu ? 4 : 9) < 0)
+								logf_("vpin: %s: %s", STORED, strerror(errno));
+							close(sfd);
+						} else {
+							logf_("vpin: %s: %s", STORED, strerror(errno));
+						}
+						start_again = 1;
+					}
+				}
 				write_file(VDIN_ATTR, gpu ? "afbce_flag 0" : "afbce_flag 11");
 				write_file(VDIN_ATTR, gpu ? "double_write 0" : "double_write 1");
 				if (access(TUNNEL_422, W_OK) == 0)
@@ -1696,6 +1732,11 @@ int main(int argc, char **argv)
 			} else {
 				started = 1;
 				start_fails = 0;
+				if (start_again) {	/* the storage vdin was just told takes this second start */
+					start_again = 0;
+					restart_capture = 1;
+					logf_("vpin: frames stored another way from the next start: capture again");
+				}
 				rate_watch_start(&rw, rate, vact);
 				describe("capturing", &info);
 				{

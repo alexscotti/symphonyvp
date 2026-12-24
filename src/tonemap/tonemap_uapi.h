@@ -201,7 +201,8 @@ struct vp_tm_curve {
  * out buffer `out_idx`, then say VP_GS_IOC_DONE. VP_GS_NEED: no registered
  * out buffer is `out_bytes` long: register VP_GS_OUTS of at least that
  * (VP_GS_IOC_OUT). VP_GS_RESET: the capture stopped; every source buffer's
- * memory is no longer the capture's: close them all.
+ * memory is no longer the capture's, and the out buffers are forgotten:
+ * close them all (the next frame asks for out buffers again).
  *
  * A source buffer is the capture's own memory, given as a dma-buf
  * (VP_GS_IOC_SRC, by the job's src_id; the same id is the same memory until a

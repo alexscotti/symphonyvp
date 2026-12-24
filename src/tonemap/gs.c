@@ -638,10 +638,18 @@ bool gs_shown_frame(int *crop)
 }
 
 /* hold.c: the hold was emptied; `gone`: the capture stopped and frees its
- * frames (the video layer has let go of every frame it had). */
+ * frames (the video layer has let go of every frame it had; process context).
+ * Then the out buffers are let go too, and the daemon told to close its
+ * side: they come out of the memory the capture takes its own buffers from,
+ * and a capture started with them still held got three buffers fewer
+ * (seen 2026-12-24, back on the chip's scaler). They are asked for again
+ * when the next frame needs them. */
 void gs_reset(bool gone)
 {
 	struct vp_gs_job j = { .version = VP_GS_VERSION, .kind = VP_GS_RESET };
+	struct dma_buf *buf[VP_GS_OUTS] = { NULL };
+	struct dma_buf_attachment *att[VP_GS_OUTS];
+	struct sg_table *sgt[VP_GS_OUTS];
 	unsigned long flags;
 	unsigned int i;
 
@@ -652,19 +660,36 @@ void gs_reset(bool gone)
 	for (i = 0; i < VP_GS_OUTS; i++) {
 		struct gs_out *o = &outs[i];
 
-		if (o->state == OUT_BUSY)
-			o->state = OUT_LATE;
-		else if (o->state == OUT_READY || (gone && o->state == OUT_SHOWN && !o->orphan))
-			o->state = OUT_FREE;
+		if (o->state == OUT_NONE)
+			continue;
+		if (!gone) {
+			if (o->state == OUT_BUSY)
+				o->state = OUT_LATE;
+			else if (o->state == OUT_READY)
+				o->state = OUT_FREE;
+			continue;
+		}
+		buf[i] = o->buf;
+		att[i] = o->att;
+		sgt[i] = o->sgt;
+		o->buf = NULL;
+		o->att = NULL;
+		o->sgt = NULL;
+		o->bytes = 0;
+		o->orphan = false;
+		o->state = OUT_NONE;
 	}
 	if (gone) {
 		n_srcs = 0;
 		j_head = j_count = 0;
+		need_at = jiffies - HZ;
 		j.gen = gen;
 		if (client)
 			job_push_locked(&j);
 	}
 	spin_unlock_irqrestore(&gs_lock, flags);
+	for (i = 0; i < VP_GS_OUTS; i++)
+		out_release(buf[i], att[i], sgt[i]);
 }
 
 /* ---- the device ---- */

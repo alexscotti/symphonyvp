@@ -546,8 +546,10 @@ class Scaler:
                     self.job(j)
                 elif kind == NEED:
                     self.need(j[17])
-                elif kind == RESET:
+                elif kind == RESET:         # the capture stopped: its memory is to be free for the next
                     self.drop_srcs()
+                    for idx in list(self.outs):
+                        self.drop_out(idx)
             except (OSError, RuntimeError) as e:
                 if str(e) != self.last:
                     log('frame not made: %s' % e)

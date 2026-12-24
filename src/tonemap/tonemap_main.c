@@ -228,7 +228,6 @@ void hold_frames_gone(void)
 	dvmeta_flush();
 	fbars_flush();
 	rec_flush();
-	gs_reset(true);
 }
 
 struct aml_tmo_reg_sw *tmo_fw_param_get(void);

@@ -362,6 +362,7 @@ static int hold_recv_event(int type, void *data, void *arg)
 	case VFRAME_EVENT_PROVIDER_REG:
 		drop_all();
 		hold_frames_gone();
+		gs_reset(true);
 		vf_reg_provider(&prov);
 		prov_up = true;
 		break;
@@ -376,6 +377,9 @@ static int hold_recv_event(int type, void *data, void *arg)
 		if (prov_up)
 			vf_unreg_provider(&prov);
 		prov_up = false;
+		/* after the video layer has let go of its frames: the GPU
+		 * scaler's buffers, one of which it may have been showing */
+		gs_reset(true);
 		break;
 	case VFRAME_EVENT_PROVIDER_LIGHT_UNREG:
 		drop_all();

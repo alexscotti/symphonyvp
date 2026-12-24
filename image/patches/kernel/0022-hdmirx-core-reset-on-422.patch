@@ -3,8 +3,8 @@ SymphonyVP: the receiver core reset when a signal turns to YCbCr 4:2:2
 A Dune Real Vision 4K going from a film's HDR10 intro (YCbCr 4:4:4) to the
 film in Dolby Vision low latency (YCbCr 4:2:2, the same 2160p24 timing)
 sometimes left the receiver decoding the new picture wrongly: posterised,
-false colours, mostly green (2026-12-19, about one start in three on the
-Staten bench). Everything the drivers report was the same as for a good
+false colours, mostly green (2026-12-19, about one start in three on
+the test bench). Everything the drivers report was the same as for a good
 start: the receiver's colour space at Sig ready, its AVI and VSIF
 infoframes, its info, vdin's whole state. Both of vdin's paths showed it
 (the 12-bit tunnel, patch 0013, and the 10-bit one), and stopping and

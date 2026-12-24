@@ -85,6 +85,9 @@ class VpinLogicTest(unittest.TestCase):
     def test_placements_line(self):
         self.check('placements_line_parses')
 
+    def test_gpu_scaler_storage(self):
+        self.check('store_whole')
+
 
 
 if __name__ == '__main__':

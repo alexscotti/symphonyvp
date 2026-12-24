@@ -421,18 +421,17 @@ bright or dark line beside it: 7 % of the edge's step at Vertical Sharpness
 setting until they do. A picture that is shrunk gets the Automatic filter, and a
 picture shown at its own size is not filtered at all.
 
-Scaler chooses what makes a picture taller. Hardware (the default) is the
-chip's scaler for both directions, with the picture kept at 12 bits from
-input to output. GPU gives the height to the box's graphics processor, which
-works from eight lines where the chip has four, and leaves the width to the
-chip: nearly all of the fine detail from line to line is kept, with less
-overshoot than the sharpest Custom filter. The price is depth: with GPU the
-input is stored at 10 bits, so a 12-bit input (Dolby Vision from a player set
-to low latency) loses two bits, while a 10-bit one (HDR10, HDR10+) loses
-none. Some pictures the GPU cannot take, and those are resized by the chip
-exactly as with Hardware: standard (display-led) Dolby Vision, 3D, a 2160p
-picture above 25 frames a second, and any picture while Processing is Bypass
-or a controller has asked for low latency. GPU needs four frames of
+Scaler chooses what makes a picture taller. GPU (the default) gives the
+height to the box's graphics processor, which works from eight lines where
+the chip has four, and leaves the width to the chip: nearly all of the fine
+detail from line to line is kept, with less overshoot than the sharpest
+Custom filter. Hardware is the chip's scaler for both directions. With GPU
+the input is stored at 10 bits, which is what HDR10, HDR10+ and SDR carry.
+Dolby Vision is 12-bit, from a player set to low latency or not: it is never
+stored that way, and is always resized by the chip with its 12 bits kept,
+whichever Scaler is chosen. The same goes for the other pictures the GPU
+cannot take: 3D, a 2160p picture above 25 frames a second, and any picture
+while Processing is Bypass or a controller has asked for low latency. GPU needs four frames of
 Look-ahead and holds that many when you have set fewer. Changing Scaler
 restarts the capture, so the picture blinks. GPU Sharpness (0 to 10, default
 0) is its filter: 0 is already sharp, 10 keeps a little more of the very

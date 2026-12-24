@@ -975,7 +975,7 @@ class KernelSettingsTest(unittest.TestCase):
         os.makedirs(tm, exist_ok=True)
         with open(os.path.join(tm, 'gs'), 'w') as f:
             f.write('0\n')
-        self.store.change(lambda d: d['processor'].update(lookahead_unit='frames', lookahead=12))
+        self.store.change(lambda d: d['processor'].update(scaler='hardware', lookahead_unit='frames', lookahead=12))
         self.assertEqual(self.read(self.run, 'scaler'), 'hardware')
         self.assertEqual(self.read(tm, 'gs'), '0')
         self.assertEqual(self.store.lookahead_frames(24), 12)

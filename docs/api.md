@@ -250,15 +250,17 @@ for the ratios wider than it when it asks for `follow_wider`. A standard
 (TV-led) Dolby Vision input is read the same way. `off`: the ratio is the one `GET /api/aspect` takes from
 its readings.
 
-SCALING: `scaler`, what resizes a picture that is made taller: `hardware`
-(the default: the chip's scaler, four lines to a line, the picture 12-bit
-throughout) or `gpu` (the graphics processor makes the height from eight
-lines, the chip's scaler the width; the input is then stored at 10 bits and
-whole, and four frames of look-ahead are held at least). With `gpu`, pictures
-it cannot take are resized by the chip as with `hardware`: standard Dolby
-Vision, 3D, interlaced, a 2160p picture above 25 frames a second, a picture
-not made taller, any picture in Bypass or with no look-ahead (a `POST
-/api/lowlatency`). A change starts the capture again. `gpu_sharpness` (0 to
+SCALING: `scaler`, what resizes a picture that is made taller: `gpu` (the
+default: the graphics processor makes the height from eight lines, the chip's
+scaler the width; the input is then stored at 10 bits and whole, and four
+frames of look-ahead are held at least) or `hardware` (the chip's scaler, four
+lines to a line). With `gpu`, Dolby Vision (low latency or standard) is still
+stored as with `hardware`, its 12 bits kept, and resized by the chip. So are
+the other pictures the GPU cannot take: 3D, interlaced, a 2160p picture above
+25 frames a second, a picture not made taller, any picture in Bypass or with
+no look-ahead (a `POST /api/lowlatency`). A change starts the capture again. `scaler` was `hardware`
+by default until the release that changed Scaling Filter's (below): a box set
+up before it takes `gpu` once, with those. `gpu_sharpness` (0 to
 10, default 0): its filter, Lanczos over eight lines at 0. `GET /api/status`
 `scaler`: `setting`, and with `gpu`: `daemon` (it is running), `given` (frames
 given to it), `made`, `shown` (shown from it), `late` (not ready when wanted:

@@ -44,19 +44,20 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(e['curve'], 'spline')
         self.assertEqual(e['fixed_peak'], '0')
 
-    def test_scaling_defaults_to_custom_at_its_sharpest(self):
+    def test_scaling_defaults_to_the_gpu_and_custom_at_its_sharpest(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         p = s.data['processor']
-        self.assertEqual((p['scaling'], p['scaling_sharpness_v'], p['scaling_sharpness_h']), ('custom', 10, 10))
+        self.assertEqual((p['scaler'], p['scaling'], p['scaling_sharpness_v'], p['scaling_sharpness_h']),
+                         ('gpu', 'custom', 10, 10))
         self.assertEqual(s.data['defaults_applied'], ['scaling_custom'])
 
     def test_a_box_already_set_up_takes_the_new_scaling_default_once(self):
         """A store from before the default changed (no `defaults_applied`)
-        gets Custom at its sharpest whatever it held; after that what it
-        holds is the owner's choice and stays."""
+        gets the GPU scaler and Custom at its sharpest whatever it held; after
+        that what it holds is the owner's choice and stays."""
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
-        s.change(lambda d: d['processor'].update(scaling='auto', scaling_sharpness_v=8, scaling_sharpness_h=0,
-                                                 osd_timeout=20))
+        s.change(lambda d: d['processor'].update(scaler='hardware', scaling='auto', scaling_sharpness_v=8,
+                                                 scaling_sharpness_h=0, osd_timeout=20))
         sid = s.data['store_id']
         with open(self.settings) as f:
             old = json.load(f)
@@ -65,15 +66,17 @@ class StoreTest(unittest.TestCase):
             json.dump(old, f)
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         p = s.data['processor']
-        self.assertEqual((p['scaling'], p['scaling_sharpness_v'], p['scaling_sharpness_h']), ('custom', 10, 10))
+        self.assertEqual((p['scaler'], p['scaling'], p['scaling_sharpness_v'], p['scaling_sharpness_h']),
+                         ('gpu', 'custom', 10, 10))
         self.assertEqual((p['osd_timeout'], s.data['store_id']), (20, sid), 'nothing else changes')
         with open(self.settings) as f:
             self.assertEqual(json.load(f)['defaults_applied'], ['scaling_custom'], 'kept at once')
         # the owner goes back to Automatic: the next start (and release) leaves it
-        s.change(lambda d: d['processor'].update(scaling='auto', scaling_sharpness_v=3))
+        s.change(lambda d: d['processor'].update(scaler='hardware', scaling='auto', scaling_sharpness_v=3))
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         p = s.data['processor']
-        self.assertEqual((p['scaling'], p['scaling_sharpness_v'], p['scaling_sharpness_h']), ('auto', 3, 10))
+        self.assertEqual((p['scaler'], p['scaling'], p['scaling_sharpness_v'], p['scaling_sharpness_h']),
+                         ('hardware', 'auto', 3, 10))
 
     def test_engine_file_is_rewritten_only_when_it_changes(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
@@ -280,6 +283,7 @@ class StoreTest(unittest.TestCase):
         with open(hold, 'w') as f:
             f.write('0\n')
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
+        s.change(lambda d: d['processor'].update(scaler='hardware'))     # the GPU scaler holds four frames at least
         s.change(lambda d: d['processor'].update(lookahead_ms=150))
         held = lambda: (open(hold).read().strip(), engine(self.run)['lookahead'])
         self.assertEqual(held(), ('4', '4'), 'no input seen yet: 24 Hz assumed')
@@ -298,6 +302,7 @@ class StoreTest(unittest.TestCase):
         with open(os.path.join(tm, 'lookahead'), 'w') as f:
             f.write('0\n')
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
+        s.change(lambda d: d['processor'].update(scaler='hardware'))     # the GPU scaler holds four frames at least
 
         def audio():
             with open(os.path.join(self.run, 'audio.conf')) as f:
@@ -335,6 +340,7 @@ class StoreTest(unittest.TestCase):
         with open(os.path.join(tm, 'lookahead'), 'w') as f:
             f.write('0\n')
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
+        s.change(lambda d: d['processor'].update(scaler='hardware'))     # the GPU scaler holds four frames at least
         s.change(lambda d: d['processor'].update(lookahead_ms=0))
         s.follow_rate(23.976)
 
@@ -684,6 +690,7 @@ class ApiTest(unittest.TestCase):
 
     def test_status_without_engine(self):
         self.srv.live.store = self.srv.store       # as main() joins them
+        self.srv.store.change(lambda d: d['processor'].update(scaler='hardware'))   # the GPU scaler holds four frames at least
         code, s = self.call('GET', '/api/status')
         self.assertEqual(code, 200)
         self.assertFalse(s['engine_running'])

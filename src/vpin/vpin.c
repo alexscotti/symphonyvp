@@ -1619,16 +1619,30 @@ int main(int argc, char **argv)
 			 * which is frame packing whatever the format): HDR10 and Dolby
 			 * Vision low latency were tone mapped from 8 bits. */
 			write_file("/sys/class/vdin/vdin0/attr", eye ? "color_depth 8" : "color_depth 0");
+			/* the kind of Dolby Vision, the most of three readings (logic.h) */
+			int kind = 0;
+			for (int k = 0; k < 3; k++) {
+				char hs[64] = "";
+				struct timespec t12 = { 0, 12 * 1000000L };
+				if (read_file(RX_HDR_STATUS, hs, sizeof(hs)) == 0 && dv_kind(hs) > kind)
+					kind = dv_kind(hs);
+				if (kind || k == 2)
+					break;
+				nanosleep(&t12, NULL);
+			}
 			{
 				/* The GPU scaler: whole frames, not compressed, and no 12-bit
 				 * tunnel (it reads plain 10-bit 4:2:2). vdin reads both at a
 				 * capture start. Otherwise the device tree's own (0x11:
-				 * compression for 2160p; a small copy beside it). */
+				 * compression for 2160p; a small copy beside it). Dolby
+				 * Vision, low latency or standard, is always stored the
+				 * device tree's way: its 12 bits are kept, and the chip
+				 * resizes it (logic.h, store_whole). */
 				char sc[16] = "";
 				int gpu;
 
 				read_file(SCALER, sc, sizeof(sc));
-				gpu = scaler_gpu(sc) && !eye;
+				gpu = store_whole(sc, eye, kind);
 				{
 					/* vdin decides a capture's compression from the flag it
 					 * had BEFORE this start, and takes the new one for the
@@ -1671,17 +1685,6 @@ int main(int argc, char **argv)
 			}
 			cap_tvled = 0;
 			if (access(DV_META, W_OK) == 0) {
-				/* the kind of Dolby Vision, the most of three readings (logic.h) */
-				int kind = 0;
-				for (int k = 0; k < 3; k++) {
-					char hs[64] = "";
-					struct timespec t12 = { 0, 12 * 1000000L };
-					if (read_file(RX_HDR_STATUS, hs, sizeof(hs)) == 0 && dv_kind(hs) > kind)
-						kind = dv_kind(hs);
-					if (kind || k == 2)
-						break;
-					nanosleep(&t12, NULL);
-				}
 				cap_tvled = kind == 2 && !eye && !interlaced;
 				write_file(DV_META, cap_tvled ? "1" : "0");
 			}

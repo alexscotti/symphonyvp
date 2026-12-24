@@ -298,6 +298,17 @@ static inline int scaler_gpu(const char *text)
 	return text && !strncmp(text, "gpu", 3);
 }
 
+/* Is the input to be stored whole at 10 bits for the GPU scaler? With that
+ * setting, but not a frame packed input (`eye`: its own storage) and not
+ * Dolby Vision (`dv`: dv_kind's 1 low latency, 2 standard): low latency is 12
+ * bits and goes through the 12-bit tunnel, standard is read as it is stored
+ * now. Both are then resized by the chip (user, 2026-12-24: "LLDV should do
+ * the same, not drop to 10b"). */
+static inline int store_whole(const char *scaler, int eye, int dv)
+{
+	return scaler_gpu(scaler) && !eye && !dv;
+}
+
 /* Is this input captured through the 12-bit tunnel (vpin.c TUNNEL_422)? A
  * progressive 2D YCbCr 4:2:2 one: HDMI carries it at 12 bits and the
  * capture stores 10 otherwise. Not frame packing (`eye`: its eye height) or

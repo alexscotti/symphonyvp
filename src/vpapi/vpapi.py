@@ -80,9 +80,11 @@ LOOKAHEAD_RATE = 24                    # the rate assumed before any input is se
 # store that has not had it (Store._valid; the store's `defaults_applied`
 # lists those it has). scaling_custom (2026-12, user: "Default to custom with
 # the highest quality enabled on the next release. Releases after that will
-# honor the existing preferences"): the box's own filters at their sharpest in
-# place of the chip's choice.
-NEW_DEFAULTS = {'scaling_custom': {'scaling': 'custom', 'scaling_sharpness_v': 10, 'scaling_sharpness_h': 10}}
+# honor the existing preferences"; then "Custom with highest quality should be
+# enabled but also so should gpu"): the GPU scaler, and the box's own filters at
+# their sharpest in place of the chip's choice.
+NEW_DEFAULTS = {'scaling_custom': {'scaler': 'gpu', 'scaling': 'custom', 'scaling_sharpness_v': 10,
+                                   'scaling_sharpness_h': 10}}
 GPU_SCALER_FRAMES = 4                  # the frames the hold keeps at least with Scaler set to GPU (tonemap.ko's GS_AHEAD + 1)
 # vpaudio never holds the sound for less (src/vpaudio/logic.h, VA_DELAY_MIN_MS)
 AUDIO_DELAY_MIN_MS = 20
@@ -429,17 +431,15 @@ PROCESSOR_SCHEMA = [
              "that far more often than a film turns narrower. A film that starts narrower is "
              'still found. On: those changes are followed too.'},
     {'key': 'scaler', 'group': 'SCALING', 'label': 'Scaler', 'type': 'choice',
-     'choices': [['hardware', 'Hardware (12-bit)'], ['gpu', 'GPU (10-bit)']], 'default': 'hardware',
+     'choices': [['hardware', 'Hardware (12-bit)'], ['gpu', 'GPU (10-bit)']], 'default': 'gpu',
      'help': "What resizes a picture that is made taller. Hardware: the chip's scaler, which has four "
-             "lines to work with; the picture stays 12-bit from input to output. GPU: the graphics "
-             "processor makes the height from eight lines, and the chip's scaler the width (it has "
-             'eight pixels for that): more fine detail from line to line, with less overshoot. For '
-             'that the input is stored at 10 bits, so a 12-bit input (Dolby Vision from a player set '
-             'to low latency) loses two bits, a 10-bit one (HDR10) none. Pictures the GPU cannot '
-             'take are resized by the chip as with Hardware: standard Dolby Vision, 3D, a 2160p '
-             'picture above 25 frames a second, a picture that is not made taller. It needs four '
-             'frames of Look-ahead and holds that many when less is set. Changing it starts the '
-             'capture again: the picture blinks.'},
+             "lines to work with. GPU: the graphics processor makes the height from eight lines, and "
+             "the chip's scaler the width (it has eight pixels for that): more fine detail from line "
+             'to line, with less overshoot. For that the input is stored at 10 bits. Dolby Vision, low '
+             'latency or standard, is 12-bit: it is never stored that way and is always resized by the '
+             'chip, as with Hardware. So are 3D, a 2160p picture above 25 frames a second and a picture '
+             'that is not made taller. GPU needs four frames of Look-ahead and holds that many when '
+             'less is set. Changing it starts the capture again: the picture blinks.'},
     {'key': 'gpu_sharpness', 'group': 'SCALING', 'label': 'GPU Sharpness', 'type': 'number',
      'min': 0, 'max': 10, 'step': 1, 'default': 0, 'when': {'scaler': 'gpu'},
      'help': "The GPU scaler's filter from line to line: 0 keeps nearly all of a picture's fine "
@@ -1047,7 +1047,7 @@ class Store:
                 with open(path + '.tmp', 'w') as f:
                     f.write(proc.get('stereo', 'auto') + '\n')
                 os.replace(path + '.tmp', path)
-            gpu = proc.get('scaler', 'hardware') == 'gpu'
+            gpu = proc.get('scaler', 'gpu') == 'gpu'
             path = os.path.join(self.run_dir, 'scaler')            # vpin: frames stored whole for the GPU scaler
             if read_text(path) != ('gpu\n' if gpu else 'hardware\n'):
                 write_atomic(path, 'gpu\n' if gpu else 'hardware\n')
@@ -1515,7 +1515,7 @@ class Live:
             # the picture's extra delay, for the AVR's lip sync
             out['lookahead'] = {'frames': la, 'ms': round(la * 1000 / rate) if la and rate else 0}
             out['low_latency_s'] = round(self.store.low_latency_left(), 1)
-            out['scaler'] = scaler_view(self.store.data['processor'].get('scaler', 'hardware'),
+            out['scaler'] = scaler_view(self.store.data['processor'].get('scaler', 'gpu'),
                                         os.path.dirname(self.status_path))
             # the sound: what vpaudio is doing (audio.json) and the delays it is given
             audio = {'setting': self.store.data['processor'].get('audio', 'on'),

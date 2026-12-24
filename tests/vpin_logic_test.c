@@ -461,5 +461,9 @@ int main(void)
 		CHECK("placements_line_parses", got == 2 && !*s && r == 240 && c[0] == 280 && w[3] == 1707, "'%s': %d read, left '%s'",
 		      msg, got, s);
 	}
+	/* the GPU scaler's storage (whole frames, 10 bits): only with that
+	 * setting, and never for 3D or Dolby Vision, which keep theirs */
+	CHECK("store_whole", store_whole("gpu\n", 0, 0) && !store_whole("hardware\n", 0, 0) && !store_whole("", 0, 0) &&
+	      !store_whole("gpu\n", 1080, 0) && !store_whole("gpu\n", 0, 1) && !store_whole("gpu\n", 0, 2), "wrong");
 	return fails != 0;
 }

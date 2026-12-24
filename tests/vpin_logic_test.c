@@ -465,5 +465,8 @@ int main(void)
 	 * setting, and never for 3D or Dolby Vision, which keep theirs */
 	CHECK("store_whole", store_whole("gpu\n", 0, 0) && !store_whole("hardware\n", 0, 0) && !store_whole("", 0, 0) &&
 	      !store_whole("gpu\n", 1080, 0) && !store_whole("gpu\n", 0, 1) && !store_whole("gpu\n", 0, 2), "wrong");
+	/* low latency Dolby Vision straight after standard: announced again; nothing else */
+	CHECK("lldv_after_standard", lldv_after_standard(1, 2) && !lldv_after_standard(1, 1) && !lldv_after_standard(1, 0) &&
+	      !lldv_after_standard(2, 1) && !lldv_after_standard(0, 2) && !lldv_after_standard(2, 2), "wrong");
 	return fails != 0;
 }

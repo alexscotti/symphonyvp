@@ -88,6 +88,9 @@ class VpinLogicTest(unittest.TestCase):
     def test_gpu_scaler_storage(self):
         self.check('store_whole')
 
+    def test_low_latency_after_standard_dolby_vision(self):
+        self.check('lldv_after_standard')
+
 
 
 if __name__ == '__main__':

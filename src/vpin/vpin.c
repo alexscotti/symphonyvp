@@ -1466,6 +1466,7 @@ int main(int argc, char **argv)
 	int started = 0;
 	int restart_capture = 0;	/* stop and start again (a setting the start reads changed) */
 	int start_again = 0;		/* ... once more after the next start (vdin's compression flag) */
+	int announce_again = 0;		/* a hot-plug pulse after the next start (logic.h, lldv_after_standard) */
 	int pending_force = 0;		/* the next start sets the output mode again */
 	int start_fails = 0;		/* START_DEC refused in a row */
 	double next_start = 0, next_rate_read = 0;
@@ -1631,6 +1632,13 @@ int main(int argc, char **argv)
 				nanosleep(&t12, NULL);
 			}
 			{
+				static int last_kind;	/* the capture before this one */
+
+				if (lldv_after_standard(kind, last_kind))
+					announce_again = 1;
+				last_kind = kind;
+			}
+			{
 				/* The GPU scaler: whole frames, not compressed, and no 12-bit
 				 * tunnel (it reads plain 10-bit 4:2:2). vdin reads both at a
 				 * capture start. Otherwise the device tree's own (0x11:
@@ -1735,6 +1743,11 @@ int main(int argc, char **argv)
 			} else {
 				started = 1;
 				start_fails = 0;
+				if (announce_again) {	/* logic.h, lldv_after_standard */
+					announce_again = 0;
+					logf_("vpin: Dolby Vision: low latency straight after standard: the input announced again (the picture arrives with its colours as one otherwise)");
+					reannounce(port_num);
+				}
 				if (start_again) {	/* the storage vdin was just told takes this second start */
 					start_again = 0;
 					restart_capture = 1;

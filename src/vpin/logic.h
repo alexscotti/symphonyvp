@@ -484,6 +484,21 @@ static inline int dv_kind(const char *status)
 	return strstr(status, "Lowlatency") ? 1 : 2;
 }
 
+/* A source switched from standard Dolby Vision to low latency while it plays
+ * (an Ugoos AM9 on CoreELEC, its Dolby Vision Mode changed from TV-Led to
+ * Player-Led during a film; seen 2026-12-24, every time, on the image before
+ * that day's too) sends a picture the box stores with its two colour
+ * differences as one: purple and green. The receiver's packing switch, vdin's
+ * registers and state and the HDR block's are those of a good start; the
+ * receiver's core reset, its port opened again and a capture started again do
+ * not mend it; a hot-plug pulse does, every time. So the capture that starts
+ * as low latency (`kind` 1, dv_kind's) right after one that was standard
+ * (`last` 2) is followed by a re-announce, once. */
+static inline int lldv_after_standard(int kind, int last)
+{
+	return kind == 1 && last == 2;
+}
+
 /* The two matrices in such a picture's metadata (`payload`, `n` bytes, as
  * tonemap.ko's dvmeta.c leaves it: 2 bytes, then nine 16-bit numbers, most
  * significant byte first, I P T -> L' M' S' with 8192 as one; 12 bytes; nine

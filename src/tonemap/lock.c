@@ -15,6 +15,7 @@
  * since, and is taken as the new one to trim from.
  *
  *   /sys/module/tonemap/parameters/lock        1 (default): hold; 0: the fraction as the driver set it
+ *   /sys/module/tonemap/parameters/lock_lead_us  no look-ahead: the phase held (us; a quarter period at the most)
  *   /sys/module/tonemap/parameters/lock_state  "<state> phase P want W period T trim N ppb frac F base B steps S ..."
  * state: idle (no frames, or lock 0), apart (the input and the output are of
  * different rates: nothing to hold), locked, limit (the trim has been at its
@@ -52,6 +53,10 @@ MODULE_PARM_DESC(lock, "hold the output's clock to the input's (1), or leave the
 static char lock_state[224] = "idle";
 module_param_string(lock_state, lock_state, sizeof(lock_state), 0444);
 
+static uint lock_lead_us = LOCK_LEAD_US;
+module_param(lock_lead_us, uint, 0644);
+MODULE_PARM_DESC(lock_lead_us, "with no look-ahead: a frame is shown this long after it is in (a quarter period at the most)");
+
 static void __iomem *pll;
 static struct delayed_work lock_work;
 
@@ -69,6 +74,7 @@ static struct {
 
 /* Only the work touches these. */
 static bool have_base, held;	/* held: a place to hold has been chosen */
+static bool early;		/* that place is the early one (no look-ahead) */
 static u32 base, ctrl0, wrote, want;
 static s32 trim;
 static u32 at_most;		/* ticks in a row with the trim at its most */
@@ -191,15 +197,28 @@ static void lock_tick(struct work_struct *w)
 		s32 mean = (s32)ref + (s32)div_s64(sum, n);
 
 		phase = (u32)((mean % (s32)period + (s32)period) % (s32)period);
-		if (!held) {
-			want = lock_setpoint(phase, period);
+		/* no look-ahead: the early place; the look-ahead coming back
+		 * holds the phase where that left it */
+		if (held && early != hold_none())
+			held = false;
+		early = hold_none();
+		if (early) {
+			want = lock_setpoint_early(READ_ONCE(lock_lead_us), period);
 			held = true;
+			err = lock_err_early(phase, want);
+		} else {
+			if (!held) {
+				want = lock_setpoint(phase, period);
+				held = true;
+			}
+			err = lock_wrap((s32)phase - (s32)want, period);
 		}
-		err = lock_wrap((s32)phase - (s32)want, period);
 		trim = lock_trim(trim, err, dt);
 		/* a start found near an end is pulled to its place at the most
-		 * trim for a minute or so: that is the lock at work */
-		at_most = trim >= LOCK_MAX_PPB || trim <= -LOCK_MAX_PPB ? at_most + 1 : 0;
+		 * trim for a minute or so: that is the lock at work (the early
+		 * place may be most of a period away: minutes at 24 Hz) */
+		at_most = (trim >= LOCK_MAX_PPB || trim <= -LOCK_MAX_PPB) &&
+			  !(early && err > 1000) ? at_most + 1 : 0;
 		state = at_most > LOCK_LIMIT_TICKS ? "limit" : "locked";
 	}
 	if (!held)
@@ -208,8 +227,8 @@ static void lock_tick(struct work_struct *w)
 	if (!fits && held)
 		state = "limit";
 	scnprintf(lock_state, sizeof(lock_state),
-		  "%s phase %u want %u period %u trim %d ppb frac %#x base %#x steps %u last %d us gap %u us held %u",
-		  state, phase, held ? want : 0, period, trim, wrote, base, steps, step, gap, sheld);
+		  "%s phase %u want %u period %u trim %d ppb frac %#x base %#x steps %u last %d us gap %u us held %u early %u",
+		  state, phase, held ? want : 0, period, trim, wrote, base, steps, step, gap, sheld, held && early);
 	schedule_delayed_work(&lock_work, msecs_to_jiffies(LOCK_TICK_MS));
 }
 

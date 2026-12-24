@@ -66,6 +66,12 @@ LOOKAHEAD_MS = (0, 50, 100, 150, 200, 250, 300)
 # part of one, the output's phase to the input, new at every start: 3.0 to
 # 4.0 frames measured (139-164 ms at 23.976 without look-ahead).
 PICTURE_BOX_FRAMES = 3.5
+# With no look-ahead (Low Latency, Bypass) every frame is shown as it arrives
+# (vpin: vdin's skip_vf_num 0, tonemap.ko's early): 2 frames, the capture and
+# the display, and the 4 ms the output's clock is held behind the input's
+# (lock_lead_us). Measured 2026-12-24 at 60 Hz: 37.3 ms, 56.4 ms before.
+PICTURE_BOX_FRAMES_NONE = 2.0
+PICTURE_BOX_LEAD_MS = 4
 # the measured delay is taken up when it moves this much (it wavers by 1 ms)
 PICTURE_LIVE_STEP_MS = 2
 LOOKAHEAD_RATE = 24                    # the rate assumed before any input is seen
@@ -940,7 +946,10 @@ class Store:
                 rate is None or not self.rate or abs(rate - self.rate) < 0.05):
             return self.picture_live
         rate = rate or self.rate or LOOKAHEAD_RATE
-        return round((self.lookahead_frames(rate) + PICTURE_BOX_FRAMES) * 1000 / rate)
+        held = self.lookahead_frames(rate)
+        if not held:
+            return round(PICTURE_BOX_FRAMES_NONE * 1000 / rate + min(PICTURE_BOX_LEAD_MS, 250 / rate))
+        return round((held + PICTURE_BOX_FRAMES) * 1000 / rate)
 
     def audio_delay_ms(self, rate=None):
         """What the sound is held: the picture's delay and the Audio Offset,

@@ -639,5 +639,43 @@ int main(void)
 				}
 		CHECK("lock_holds_every_start", !bad && worst_rest < 3100, "%d bad, rests %.0f us off", bad, worst_rest);
 	}
+	CHECK("lock_setpoint_early", lock_setpoint_early(4000, 41708) == 4000 && lock_setpoint_early(4000, 16666) == 4000 &&
+	      lock_setpoint_early(4000, 8333) == 2083 && lock_setpoint_early(0, 16666) == 0, "%u", lock_setpoint_early(4000, 8333));
+	CHECK("lock_err_early", lock_err_early(15000, 4000) == 11000 && lock_err_early(1000, 4000) == -3000, "");
+	{
+		/* No look-ahead: from any phase found and a source up to 60 ppm
+		 * either way, the phase comes down to the early place and never
+		 * passes an end of the period on the way or after (no frame left
+		 * out or shown twice), at 24 Hz within 8 minutes. */
+		static const int drifts[] = { -60, -10, 0, 7, 60 };
+		static const u32 periods[] = { 41708, 16683 };
+		int bad = 0, di, pi, start, slowest = 0;
+		double worst_rest = 0;
+
+		for (pi = 0; pi < 2; pi++)
+			for (di = 0; di < 5; di++)
+				for (start = 0; start < 20; start++) {
+					u32 T = periods[pi], want = lock_setpoint_early(LOCK_LEAD_US, T);
+					double phase = T * (start + 0.5) / 20.0;
+					s32 trim = 0;
+					int t, there = -1;
+
+					for (t = 0; t < 2 * 3600; t++) {
+						trim = lock_trim(trim, lock_err_early((u32)phase, want), 500);
+						phase += (drifts[di] - trim / 1000.0) * 0.5;
+						if (phase < 0 || phase >= T)
+							bad++;
+						if (there < 0 && fabs(phase - want) < 3100)
+							there = t;
+					}
+					if (there < 0 || there > 2 * 480)
+						bad++;
+					if (there > slowest)
+						slowest = there;
+					if (fabs(phase - want) > worst_rest)
+						worst_rest = fabs(phase - want);
+				}
+		CHECK("lock_early_every_start", !bad && worst_rest < 3100, "%d bad, rests %.0f us off, slowest %d s", bad, worst_rest, slowest / 2);
+	}
 	return fails != 0;
 }

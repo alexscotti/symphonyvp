@@ -344,6 +344,37 @@ static inline int fp422_step(struct fp422 *f, int started, int frame_packed, int
 	return 0;
 }
 
+/* The picture as early as it can be, while nothing is looked ahead (Low
+ * Latency, Bypass: tonemap.ko's lookahead 0). vdin calls a frame good only
+ * once the next has arrived (skip_vf_num 1) and the video layer waits for
+ * that, a frame's time; with skip_vf_num 0 it does not, and tonemap.ko's
+ * `early` then hands out the newest frame. vdin sets skip_vf_num again at
+ * every capture start, so it is off (early_stop) before a start or a stop.
+ * +1: skip_vf_num 0, then early 1; -1: early 0, then skip_vf_num 1; 0:
+ * leave it. */
+struct early {
+	int on;
+};
+
+static inline int early_step(struct early *e, int started, int lookahead)
+{
+	int want = started && lookahead == 0;
+
+	if (want == e->on)
+		return 0;
+	e->on = want;
+	return want ? 1 : -1;
+}
+
+/* A capture start or stop is coming: 1 when `early` is to be cleared. */
+static inline int early_stop(struct early *e)
+{
+	int was = e->on;
+
+	e->on = 0;
+	return was;
+}
+
 /* The relock watchdog: a source driving the link (TMDS clock above
  * RELOCK_CLOCK_HZ) that the receiver will not lock while capture is off is
  * re-announced after relock_s, then every relock_s, every 60 s after 3 tries

@@ -44,6 +44,9 @@
 static uint lookahead;
 module_param(lookahead, uint, 0644);
 MODULE_PARM_DESC(lookahead, "frames held between capture and display (0-56)");
+static bool early;
+module_param(early, bool, 0644);
+MODULE_PARM_DESC(early, "with no look-ahead, hand out the newest frame at once (vpin: vdin's skip_vf_num is 0)");
 static char hold_state[96] = "idle";
 module_param_string(hold_state, hold_state, sizeof(hold_state), 0444);
 
@@ -75,6 +78,14 @@ static unsigned int depth(void)
 u32 hold_ahead(void)
 {
 	return depth() + 1;
+}
+
+/* No look-ahead, and vdin hands every frame over as it arrives (vpin sets
+ * `early` once it has told vdin so): the newest frame is shown, at the
+ * first refresh after it is in. */
+bool hold_none(void)
+{
+	return depth() == 0 && READ_ONCE(early);
 }
 
 /* Everything vdin has ready into the queue. Called with hold_lock held. */
@@ -119,15 +130,28 @@ static void state_locked(void)
  * depth + 1 before the hand-out it ran one shorter and every frame got the
  * fallback curve (curves_exact stood still, 2026-12-09). Called with
  * hold_lock held; the caller gives the frames to vdin (trim_put) after
- * unlocking. */
+ * unlocking.
+ *
+ * With no look-ahead (depth 0: Low Latency, Bypass) there is no curve made
+ * ahead to wait for, and that frame is only delay. It is there because vdin
+ * calls a frame from HDMI good only when the next one has arrived (its
+ * skip_vf_num, 1: frames around a break in the signal are left out), and the
+ * video layer waits for that: the queue ran 2 before a hand-out and 1
+ * after, every frame shown a period later than it could be (measured at
+ * 60 Hz, 2026-12-24: 56.4 ms, 3.38 periods; 34.9 ms without). So with no
+ * look-ahead vpin sets vdin's skip_vf_num to 0 and then `early` here, and
+ * the newest frame is the one handed out. Never `early` with skip_vf_num 1:
+ * the video layer then takes a frame only every 11th refresh (it gives up
+ * waiting after 10), and the rest are given back here. */
 #define HOLD_SLACK 2
+#define HOLD_SLACK_NONE 1
 static unsigned int trim_locked(struct vframe_s **back)
 {
-	unsigned int n = 0, d = depth();
+	unsigned int n = 0, d = depth(), most = hold_none() ? HOLD_SLACK_NONE : d + HOLD_SLACK;
 
 	if (stopping)
 		return 0;
-	while (q_count > d + HOLD_SLACK) {
+	while (q_count > most) {
 		back[n++] = q[q_head];
 		q_head = (q_head + 1) % HOLD_MAX;
 		q_count--;

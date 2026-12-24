@@ -62,6 +62,26 @@ static inline u32 lock_setpoint(u32 phase, u32 period)
 	return phase < lo ? lo : phase > hi ? hi : phase;
 }
 
+/* With no look-ahead the picture is to be as early as it can: the phase is
+ * the time a frame waits for the output's refresh after it has arrived, so
+ * the place to hold is the least that is safe, whatever was found: lead_us
+ * after the frame is in, a quarter period at the most. (The trim is in
+ * proportion to the error only: a source 50 ppm off rests 2.5 ms from the
+ * place, so the lead must be more than that.) */
+#define LOCK_LEAD_US 4000
+static inline u32 lock_setpoint_early(u32 lead_us, u32 period)
+{
+	return lead_us < period / 4 ? lead_us : period / 4;
+}
+
+/* The error to trim by on the way to the early place: never the short way
+ * round through the period's end (a frame left out, the delay a period
+ * less at once, the sound with it) but down from wherever the phase is. */
+static inline s32 lock_err_early(u32 phase, u32 want)
+{
+	return (s32)phase - (s32)want;
+}
+
 /* The periods of the input and the output are the same but for their clocks
  * (0.2 %: 24 and 23.976 are told apart by neither side's figures). */
 static inline bool lock_same_rate(u32 in_us, u32 out_us)

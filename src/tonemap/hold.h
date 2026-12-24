@@ -28,6 +28,9 @@ void hold_frames_gone(void);
 /* hold.c: the frames read before a frame is shown: the look-ahead depth and
  * the one the queue runs beyond it. */
 u32 hold_ahead(void);
+/* hold.c: no look-ahead, and frames come from vdin as they arrive: the
+ * picture is to be as early as it can. */
+bool hold_none(void);
 /* hold.c: is captured frame `seq` still in the hold (not given back)? */
 bool hold_is_queued(u32 seq);
 

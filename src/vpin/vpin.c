@@ -158,6 +158,9 @@ static int file_changed(const char *path, struct fstamp *last)
  * the picture a frame late for those 31 s, and two moves of the sound's
  * delay (seen 2026-12-22/23 in every film, 50 minutes apart; brought about
  * at will by lowering the threshold, and not with the switch on). */
+#define HOLD_LOOKAHEAD "/sys/module/tonemap/parameters/lookahead"
+#define HOLD_EARLY "/sys/module/tonemap/parameters/early"
+#define VDIN_ATTR "/sys/class/vdin/vdin0/attr"
 #define HDMI_IN_ONVIDEO "/sys/module/aml_media/parameters/hdmi_in_onvideo"
 static void route_to_video(void)
 {
@@ -1404,6 +1407,7 @@ int main(int argc, char **argv)
 	int start_fails = 0;		/* START_DEC refused in a row */
 	double next_start = 0, next_rate_read = 0;
 	struct rate_watch rw = { 0 };
+	struct early early = { 0 };
 	struct relock rl = { 0 };
 	struct fp422 f422 = { 0 };
 	int cap_fp = 0, cap_422 = 0;	/* the input being captured: frame packed, 4:2:2 */
@@ -1484,6 +1488,8 @@ int main(int argc, char **argv)
 		}
 		if (started && (!stable || changed || restart_capture)) {
 			describe(restart_capture && stable && !changed ? "restart" : "signal changed", &info);
+			if (early_stop(&early))
+				write_file(HOLD_EARLY, "0");
 			if (ioctl(fd, TVIN_IOC_STOP_DEC) < 0)
 				logf_("vpin: TVIN_IOC_STOP_DEC: %s", strerror(errno));
 			started = 0;
@@ -1586,6 +1592,8 @@ int main(int argc, char **argv)
 					logf_("vpin: 3D: the frame packed mode could not be set; 2D (left eye)");
 				}
 			}
+			if (early_stop(&early))
+				write_file(HOLD_EARLY, "0");
 			if (ioctl(fd, TVIN_IOC_START_DEC, &parm) < 0) {
 				logf_("vpin: TVIN_IOC_START_DEC: %s", strerror(errno));
 				/* Refused when the receiver lost the signal again just
@@ -1748,10 +1756,31 @@ int main(int argc, char **argv)
 		}
 		if (access(WB_REQUEST, F_OK) == 0)
 			writeback_capture();
+		{
+			char la[16];
+			/* no hold module, or its depth unread: as if frames were held */
+			int depth = read_file(HOLD_LOOKAHEAD, la, sizeof(la)) == 0 ? atoi(la) : 1;
+
+			switch (early_step(&early, started, depth)) {
+			case 1:
+				write_file(VDIN_ATTR, "skip_vf_num 0");
+				write_file(HOLD_EARLY, "1");
+				logf_("vpin: no look-ahead: every frame shown as it arrives");
+				break;
+			case -1:
+				write_file(HOLD_EARLY, "0");
+				if (started)
+					write_file(VDIN_ATTR, "skip_vf_num 1");
+				logf_("vpin: frames held again: vdin's check of each frame back");
+				break;
+			}
+		}
 		cur = info;
 		osd_wait(poll_ms);
 	}
 
+	if (early_stop(&early))
+		write_file(HOLD_EARLY, "0");
 	if (started && ioctl(fd, TVIN_IOC_STOP_DEC) < 0)
 		logf_("vpin: TVIN_IOC_STOP_DEC: %s", strerror(errno));
 	if (ipt_on == 1)

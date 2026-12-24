@@ -156,6 +156,19 @@ int main(void)
 	CHECK("out_height_interlaced", out_height(540, 1) == 1080 && out_height(240, 1) == 480 &&
 	      out_height(1080, 0) == 1080 && out_height(2160, 0) == 2160, "%d %d", out_height(540, 1), out_height(240, 1));
 	{	/* 3D arriving as 4:2:2: flag it, keep it through the re-announce, clear it after 5 s of 2D */
+		struct early e = { 0 };
+		int a = early_step(&e, 0, 0);			/* nothing captured */
+		int b = early_step(&e, 1, 0);			/* captured, no look-ahead: on */
+		int c = early_step(&e, 1, 0);
+		int d = early_step(&e, 1, 21);			/* a film's look-ahead: off */
+		int g = early_step(&e, 1, 0), h = early_stop(&e);	/* on, then a restart of the capture */
+		int i = early_stop(&e), j = early_step(&e, 1, 0);	/* nothing to clear twice; on again after the start */
+		int k = early_step(&e, 0, 0);			/* the input gone */
+
+		CHECK("early_step", a == 0 && b == 1 && c == 0 && d == -1 && g == 1 && h == 1 && i == 0 && j == 1 && k == -1,
+		      "%d %d %d %d %d %d %d %d %d", a, b, c, d, g, h, i, j, k);
+	}
+	{
 		struct fp422 f = { 0 };
 		int a = fp422_step(&f, 1, 1, 1, 100);		/* 3D 4:2:2 captured: set */
 		int b = fp422_step(&f, 0, 0, 0, 101);		/* the re-announce: capture restarts */

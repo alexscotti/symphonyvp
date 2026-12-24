@@ -17,9 +17,10 @@ out and the Cube starts Fire OS as before.
 - **Your source and display**: a disc or media player, and a TV or projector.
   Two HDMI cables: source to the Cube, Cube to the display (or to your AV
   receiver).
-- **Recommended for the unlock: a Raspberry Pi 3B with an SD card**, running
-  [dnsblock](https://github.com/alexscotti/dnsblock). It keeps Fire OS from
-  updating itself before you have unlocked it (section 2).
+- **Optional: a Raspberry Pi 3B with an SD card**, to run
+  [dnsblock](https://github.com/alexscotti/dnsblock). It is a simple way to
+  keep Fire OS from updating before the unlock. You do not need it if you can
+  block DNS lookups on your own network (section 2).
 
 ## 2. Unlock the Cube's bootloader (once)
 
@@ -49,20 +50,36 @@ directly; the tool is only a convenience.
 The unlock works only on firmware **PS7718 or earlier**, and a Cube that is
 online can update itself past that. Do not let it update before the unlock.
 
-We recommend [dnsblock](https://github.com/alexscotti/dnsblock) for this: an SD
-card image that turns a Raspberry Pi 3B into a Wi-Fi hotspot with Amazon's
-update servers already blocked.
+To stop the updates, block DNS lookups of Amazon's update servers. Do this
+before you connect the Cube to any network. These are the names to block:
 
-1. Set up dnsblock as its page describes, before you connect the Cube to any
-   network.
+    softwareupdates.amazon.com
+    updates.amazon.com
+    amzdigitaldownloads.edgesuite.net
+    amzdigital-a.akamaihd.net
+    d1s31zyz7dcc2d.cloudfront.net
+
+There are two ways to do it. You only need one.
+
+**On your own network.** If your router or a DNS server such as Pi-hole or
+AdGuard Home can block names, add the five names there and make sure the Cube
+uses that DNS server. Then connect the Cube to your network as normal, by
+Ethernet or Wi-Fi.
+
+**With dnsblock.** [dnsblock](https://github.com/alexscotti/dnsblock) is an
+optional utility that makes this simpler if you cannot, or would rather not,
+change your own network. It is an SD card image that turns a Raspberry Pi 3B
+into a Wi-Fi hotspot with these names already blocked.
+
+1. Set up dnsblock as its page describes.
 2. Leave the Cube's Ethernet unplugged. When Fire OS asks for a network, choose
    the dnsblock hotspot (**DNSBLOCK**, unless you renamed it) and no other
    Wi-Fi.
 3. Connect the computer you run the unlock from to the same hotspot. From your
    home network it cannot reach the Cube.
 
-dnsblock is only needed until the unlock is done: the unlock itself blocks
-updates. SymphonyVP then uses wired Ethernet to your normal network.
+The block is only needed until the unlock is done: the unlock itself stops
+Fire OS updates. SymphonyVP then uses wired Ethernet to your normal network.
 
 ### Set up Fire OS and run the unlock
 
@@ -205,8 +222,8 @@ hold Home for the full 10 seconds.
 |---|---|
 | Fire OS starts instead of SymphonyVP | Either the Cube did not find the stick or the unlock did not take. Plug the stick straight into the Cube's USB port with nothing else plugged in, and unplug the Cube's power and plug it back in. If it still starts Fire OS, write the stick again. If that does not help, the unlock did not take: get through Fire OS's setup (pair the remote as in section 2, resetting it first if it is not found), turn ADB on again and run the unlock again, watching for TWRP on the TV. |
 | The setup tool says the Cube's firmware is too new | Fire OS has updated past PS7718, the last version the unlock works on. |
-| The setup tool does not find the Cube | With dnsblock, the computer has to be on the same hotspot as the Cube, not on your home network. Check that ADB Debugging is on. |
-| Fire OS's setup stops at "Checking for updates" or "Unable to update your Fire TV Cube" | The unlock blocks updates, and so does dnsblock. At "Checking for updates", hold Back and Menu together for 5 seconds (VoiceView starts), then press Back: the setup goes on to sign-in. See section 2. |
+| The setup tool does not find the Cube | The computer has to be on the same network as the Cube. With dnsblock, that is the dnsblock hotspot, not your home network. Check that ADB Debugging is on. |
+| Fire OS's setup stops at "Checking for updates" or "Unable to update your Fire TV Cube" | The unlock blocks updates, and so does blocking the update servers. At "Checking for updates", hold Back and Menu together for 5 seconds (VoiceView starts), then press Back: the setup goes on to sign-in. See section 2. |
 | Fire OS's "Searching for remote" screen never finds the remote | The remote is still paired from before the unlock. Hold Left, Menu and Back together for 12 seconds, wait a minute, then hold Home for 10 seconds close to the Cube. Try fresh batteries if it still is not found. |
 | The Cube's logo keeps coming back, or the screen stays black after it | Switch off, write the stick again with Etcher (validation on), and start again. |
 | The remote does nothing, by infrared or Bluetooth | It still counts itself paired with a box that no longer has it. Reset it: hold Left, Menu and Back together for 12 seconds. It then works by infrared, and you can pair it again. |

@@ -253,7 +253,8 @@ on (see Audio) is held back by the same time. If your sound does not go
 through the box, set Audio to Off and set your AVR's audio delay (lip sync)
 to the picture's delay once (the Dashboard shows it), or the sound will lead
 the picture; a controller can set it for you from the box's `delay` event
-(see the API). Use Off for games.
+(see the API). Use Off for games: the picture then leaves the box about 4 ms
+after it arrives, when the output runs at the source's rate.
 
 In Frames the box looks further ahead (24 frames is 1 s at 24 fps), but
 the delay depends on the frame rate (24 frames is 400 ms at 60 fps). Films
@@ -433,9 +434,11 @@ Dolby Vision is 12-bit, from a player set to low latency or not: it is never
 stored that way, and is always resized by the chip with its 12 bits kept,
 whichever Scaler is chosen. The same goes for the other pictures the GPU
 cannot take: 3D, a 2160p picture above 25 frames a second, and any picture
-while Processing is Bypass or a controller has asked for low latency. GPU needs four frames of
-Look-ahead and holds that many when you have set fewer. Changing Scaler
-restarts the capture, so the picture blinks. GPU Sharpness (0 to 10, default
+while Processing is Bypass or a controller has asked for low latency. GPU
+needs a Look-ahead of at least 150 ms, or 4 frames. With a shorter one, or
+Off, your Look-ahead is kept as you set it and the chip resizes every
+picture, as with Hardware. Changing Scaler, or moving Look-ahead across that
+limit, restarts the capture, so the picture blinks. GPU Sharpness (0 to 10, default
 0) is its filter: 0 is the most accurate (it keeps detail as it is, within
 1 %, up to the finer detail and 98 % of that), 10 keeps a little more of the
 very finest and raises the rest slightly. The Dashboard's status shows how many frames came from the

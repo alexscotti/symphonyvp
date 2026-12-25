@@ -252,8 +252,9 @@ its readings.
 
 SCALING: `scaler`, what resizes a picture that is made taller: `gpu` (the
 default: the graphics processor makes the height from eight lines, the chip's
-scaler the width; the input is then stored at 10 bits and whole, and four
-frames of look-ahead are held at least) or `hardware` (the chip's scaler, four
+scaler the width; the input is then stored at 10 bits and whole. It needs a
+look-ahead of 150 ms or 4 frames at least; with a shorter one, which is held as
+set, everything is as with `hardware`) or `hardware` (the chip's scaler, four
 lines to a line). With `gpu`, Dolby Vision (low latency or standard) is still
 stored as with `hardware`, its 12 bits kept, and resized by the chip. So are
 the other pictures the GPU cannot take: 3D, interlaced, a 2160p picture above
@@ -262,7 +263,8 @@ no look-ahead (a `POST /api/lowlatency`). A change starts the capture again. `sc
 by default until the release that changed Scaling Filter's (below): a box set
 up before it takes `gpu` once, with those. `gpu_sharpness` (0 to
 10, default 0): its filter, Lanczos over eight lines at 0. `GET /api/status`
-`scaler`: `setting`, and with `gpu`: `daemon` (it is running), `given` (frames
+`scaler`: `setting`, and with `gpu`: `lookahead_short` (true: Look-ahead is
+too short for it, so the chip resizes), `daemon` (it is running), `given` (frames
 given to it), `made`, `shown` (shown from it), `late` (not ready when wanted:
 shown resized by the chip), `moved` (placed anew meanwhile: the same),
 `mean_ms` and `max_ms` (the time of a frame), `last` (what happened to the

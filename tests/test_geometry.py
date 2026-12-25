@@ -984,13 +984,24 @@ class KernelSettingsTest(unittest.TestCase):
         self.assertEqual(self.read(self.run, 'scale.conf'), 'sharpness=7')
         self.assertEqual(self.read(tm, 'gs'), '1')
         self.assertEqual(self.store.lookahead_frames(24), 12)
-        # less look-ahead than the GPU scaler needs: its four frames are held
-        self.store.change(lambda d: d['processor'].update(lookahead=0))
-        self.assertEqual(self.store.lookahead_frames(24), vpapi.GPU_SCALER_FRAMES)
-        self.assertEqual(self.read(tm, 'gs'), '1')
-        self.store.change(lambda d: d['processor'].update(lookahead_unit='time', lookahead_ms=50))
-        self.assertEqual(self.store.lookahead_frames(24), vpapi.GPU_SCALER_FRAMES, '50 ms is one frame at 24')
-        self.assertEqual(self.store.lookahead_frames(60), vpapi.GPU_SCALER_FRAMES, '... three at 60')
+        # less look-ahead than the GPU scaler needs: held as set, and the chip resizes
+        chip = lambda: (self.read(self.run, 'scaler'), self.read(tm, 'gs'))
+        for unit, value, frames in (('frames', 0, 0), ('frames', 2, 2), ('time', 0, 0), ('time', 50, 1), ('time', 100, 2)):
+            key = 'lookahead' if unit == 'frames' else 'lookahead_ms'
+            self.store.change(lambda d: d['processor'].update({'lookahead_unit': unit, key: value}))
+            self.assertEqual(self.store.lookahead_frames(24), frames, (unit, value))
+            self.assertEqual(chip(), ('hardware', '0'), (unit, value))
+        # the input's rate does not change how frames are stored
+        self.store.follow_rate(59.94)
+        self.assertEqual(self.store.lookahead_frames(), 6)
+        self.assertEqual(chip(), ('hardware', '0'))
+        for unit, value in (('frames', 4), ('time', 150)):
+            key = 'lookahead' if unit == 'frames' else 'lookahead_ms'
+            self.store.change(lambda d: d['processor'].update({'lookahead_unit': unit, key: value}))
+            for rate in (23.976, 24, 25, 50, 59.94, 60):
+                self.store.follow_rate(rate)
+                self.assertGreaterEqual(self.store.lookahead_frames(), vpapi.GPU_SCALER_FRAMES, (unit, rate))
+                self.assertEqual(chip(), ('gpu', '1'), (unit, rate))
         # Bypass and Low Latency: no look-ahead, so no GPU scaler
         self.store.change(lambda d: d['processor'].update(processing='bypass'))
         self.assertEqual(self.store.lookahead_frames(24), 0)
@@ -1000,7 +1011,7 @@ class KernelSettingsTest(unittest.TestCase):
         self.store.low_latency({'seconds': 30})
         self.assertEqual(self.store.lookahead_frames(24), 0)
         self.store.write_kernel(self.store.active())
-        self.assertEqual(self.read(tm, 'gs'), '0')
+        self.assertEqual(chip(), ('gpu', '0'), 'frames stay stored whole: the capture is not started again')
         self.store.low_latency({'seconds': 0})
         self.store.change(lambda d: d['processor'].update(scaler='hardware'))
         self.assertEqual((self.read(self.run, 'scaler'), self.read(tm, 'gs')), ('hardware', '0'))
@@ -1015,8 +1026,9 @@ class KernelSettingsTest(unittest.TestCase):
         with open(os.path.join(self.run, 'scale.json'), 'w') as f:
             f.write('{"frames": 424, "mean_ms": 6.39, "max_ms": 19.75, "sharpness": 0.0, "last": "x"}')
         self.assertEqual(vpapi.scaler_view('gpu', self.run, tm),
-                         {'setting': 'gpu', 'daemon': True, 'given': 7745, 'made': 7738, 'shown': 7734, 'late': 3,
+                         {'setting': 'gpu', 'lookahead_short': False, 'daemon': True, 'given': 7745, 'made': 7738, 'shown': 7734, 'late': 3,
                           'moved': 2, 'mean_ms': 10.2, 'last': 'given out', 'sharpness': 0.0, 'max_ms': 19.75})
+        self.assertTrue(vpapi.scaler_view('gpu', self.run, tm, short=True)['lookahead_short'])
 
     def test_edge_smoothing_bit(self):
         reg = os.path.join(self.tmp.name, 'pq_reg_rw')

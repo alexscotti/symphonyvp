@@ -283,7 +283,6 @@ class StoreTest(unittest.TestCase):
         with open(hold, 'w') as f:
             f.write('0\n')
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
-        s.change(lambda d: d['processor'].update(scaler='hardware'))     # the GPU scaler holds four frames at least
         s.change(lambda d: d['processor'].update(lookahead_ms=150))
         held = lambda: (open(hold).read().strip(), engine(self.run)['lookahead'])
         self.assertEqual(held(), ('4', '4'), 'no input seen yet: 24 Hz assumed')
@@ -302,7 +301,6 @@ class StoreTest(unittest.TestCase):
         with open(os.path.join(tm, 'lookahead'), 'w') as f:
             f.write('0\n')
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
-        s.change(lambda d: d['processor'].update(scaler='hardware'))     # the GPU scaler holds four frames at least
 
         def audio():
             with open(os.path.join(self.run, 'audio.conf')) as f:
@@ -340,7 +338,6 @@ class StoreTest(unittest.TestCase):
         with open(os.path.join(tm, 'lookahead'), 'w') as f:
             f.write('0\n')
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
-        s.change(lambda d: d['processor'].update(scaler='hardware'))     # the GPU scaler holds four frames at least
         s.change(lambda d: d['processor'].update(lookahead_ms=0))
         s.follow_rate(23.976)
 
@@ -690,7 +687,6 @@ class ApiTest(unittest.TestCase):
 
     def test_status_without_engine(self):
         self.srv.live.store = self.srv.store       # as main() joins them
-        self.srv.store.change(lambda d: d['processor'].update(scaler='hardware'))   # the GPU scaler holds four frames at least
         code, s = self.call('GET', '/api/status')
         self.assertEqual(code, 200)
         self.assertFalse(s['engine_running'])

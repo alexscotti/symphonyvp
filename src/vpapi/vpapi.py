@@ -86,7 +86,7 @@ LOOKAHEAD_RATE = 24                    # the rate assumed before any input is se
 # (user, later: "You need to measure"; 6 down and 5 across, 2026-12-24).
 NEW_DEFAULTS = {'scaling_custom': {'scaler': 'gpu', 'scaling': 'custom', 'scaling_sharpness_v': 6,
                                    'scaling_sharpness_h': 5}}
-GPU_SCALER_FRAMES = 4                  # the frames the hold keeps at least with Scaler set to GPU (tonemap.ko's GS_AHEAD + 1)
+GPU_SCALER_FRAMES = 4                  # the look-ahead the GPU scaler needs, in frames (tonemap.ko's GS_AHEAD + 1)
 # vpaudio never holds the sound for less (src/vpaudio/logic.h, VA_DELAY_MIN_MS)
 AUDIO_DELAY_MIN_MS = 20
 
@@ -348,7 +348,7 @@ PROCESSOR_SCHEMA = [
      'min': -200, 'max': 500, 'step': 5, 'default': 0, 'when': {'audio': 'on'},
      'help': "Added to the sound's delay, for what happens after the box: a display that is "
              'slower than the sound system needs more (a positive figure), one that is quicker '
-             'less. The sound is never held for less than 50 ms.'},
+             'less. The sound is never held for less than 20 ms.'},
     {'key': 'edid_mode', 'group': 'INPUT', 'label': 'Input EDID', 'type': 'choice',
      'choices': [['follow', 'Follow Display'], ['follow_strict', 'Follow Display (strict)'],
                  ['builtin', 'Built-in'], ['custom', 'Custom']],
@@ -439,8 +439,9 @@ PROCESSOR_SCHEMA = [
              'to line, with less overshoot. For that the input is stored at 10 bits. Dolby Vision, low '
              'latency or standard, is 12-bit: it is never stored that way and is always resized by the '
              'chip, as with Hardware. So are 3D, a 2160p picture above 25 frames a second and a picture '
-             'that is not made taller. GPU needs four frames of Look-ahead and holds that many when '
-             'less is set. Changing it starts the capture again: the picture blinks.'},
+             'that is not made taller. GPU needs a Look-ahead of 150 ms or 4 frames at least: with a '
+             'shorter one, or Off, the chip resizes every picture. Changing it starts the capture '
+             'again: the picture blinks.'},
     {'key': 'gpu_sharpness', 'group': 'SCALING', 'label': 'GPU Sharpness', 'type': 'number',
      'min': 0, 'max': 10, 'step': 1, 'default': 0, 'when': {'scaler': 'gpu'},
      'help': "The GPU scaler's filter from line to line. 0 is the most accurate (Lanczos over eight "
@@ -600,14 +601,26 @@ def lookahead_frames_of(proc, rate, buffers=None):
     return n
 
 
-def scaler_view(setting, run_dir, tonemap_params=None):
+def gpu_scaler_of(proc):
+    """Does the GPU make the height with these processor settings? With Scaler
+    GPU and a Look-ahead that holds the frames it needs. A shorter one, or none,
+    is held as it was set and the chip resizes: a delay chosen for games or for
+    an AVR's lip sync is never lengthened. Judged at LOOKAHEAD_RATE, whatever
+    the input: how frames are stored follows from it, and a new rate must not
+    start the capture again. A film's 150 ms are four frames."""
+    return proc.get('scaler', 'gpu') == 'gpu' and lookahead_frames_of(proc, LOOKAHEAD_RATE) >= GPU_SCALER_FRAMES
+
+
+def scaler_view(setting, run_dir, tonemap_params=None, short=False):
     """GET /api/status `scaler`: the setting, and with GPU what tonemap.ko's
     stage and the daemon report: frames given out, made in time (`shown`),
     late, placed anew meanwhile (`moved`), the mean time of one, and why the
-    last frame not taken was not."""
+    last frame not taken was not. `short`: Look-ahead is too short for it
+    (gpu_scaler_of), so the chip resizes."""
     out = {'setting': setting}
     if setting != 'gpu':
         return out
+    out['lookahead_short'] = short
     text = read_text(os.path.join(tonemap_params or TONEMAP_PARAMS, 'gs_state')) or ''
     m = re.match(r'client (\d+) jobs (\d+) done (\d+) shown (\d+) late (\d+) moved (\d+) full (\d+) mean_us (\d+) last: (.*)', text)
     if m:
@@ -1020,9 +1033,9 @@ class Store:
         for name in ('capture_luma', 'index_mode'):
             self._write_param(os.path.join(self.tonemap_params, name),
                               str(HIGHLIGHT[p['highlight_colour']][0]), 'highlight_colour')
-        # tonemap.ko's GPU scaler: frames handed to vpscale (not in Bypass, nor with no look-ahead)
+        # tonemap.ko's GPU scaler: frames handed to vpscale (not in Bypass, nor with too short a look-ahead)
         self._write_param(os.path.join(self.tonemap_params, 'gs'),
-                          '1' if proc.get('scaler') == 'gpu' and not bypass and self.lookahead_frames() else '0',
+                          '1' if gpu_scaler_of(proc) and not bypass and self.lookahead_frames() else '0',
                           'scaler')
         changed = self.write_scaler()
         sr = 'Y' if proc.get('super_resolution') == 'on' else 'N'
@@ -1051,7 +1064,7 @@ class Store:
                 with open(path + '.tmp', 'w') as f:
                     f.write(proc.get('stereo', 'auto') + '\n')
                 os.replace(path + '.tmp', path)
-            gpu = proc.get('scaler', 'gpu') == 'gpu'
+            gpu = gpu_scaler_of(proc)
             path = os.path.join(self.run_dir, 'scaler')            # vpin: frames stored whole for the GPU scaler
             if read_text(path) != ('gpu\n' if gpu else 'hardware\n'):
                 write_atomic(path, 'gpu\n' if gpu else 'hardware\n')
@@ -1130,12 +1143,7 @@ class Store:
         # tone mapped, but the bars are found ahead (aspect ratio switching).
         if self.data['processor'].get('processing') == 'bypass':
             return 0
-        n = lookahead_frames_of(self.data['processor'], rate or self.rate, self.buffers)
-        # the GPU scaler is given a frame three frames before it is shown
-        if self.data['processor'].get('scaler') == 'gpu':
-            n = max(n, GPU_SCALER_FRAMES if not self.buffers else
-                    min(GPU_SCALER_FRAMES, max(0, self.buffers - LOOKAHEAD_SPARE_BUFFERS)))
-        return n
+        return lookahead_frames_of(self.data['processor'], rate or self.rate, self.buffers)
 
     def aspect_hold(self):
         """tonemap.ko's aspect_hold: the frames a new ratio holds before it is
@@ -1520,7 +1528,8 @@ class Live:
             out['lookahead'] = {'frames': la, 'ms': round(la * 1000 / rate) if la and rate else 0}
             out['low_latency_s'] = round(self.store.low_latency_left(), 1)
             out['scaler'] = scaler_view(self.store.data['processor'].get('scaler', 'gpu'),
-                                        os.path.dirname(self.status_path))
+                                        os.path.dirname(self.status_path),
+                                        short=not gpu_scaler_of(self.store.data['processor']))
             # the sound: what vpaudio is doing (audio.json) and the delays it is given
             audio = {'setting': self.store.data['processor'].get('audio', 'on'),
                      'picture_ms': self.store.picture_delay_ms(rate),

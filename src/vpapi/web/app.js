@@ -284,6 +284,7 @@ function kv(dl, rows) {
 function scalerText(sc) {
   if (!sc) return null;
   if (sc.setting !== 'gpu') return 'Hardware';
+  if (sc.lookahead_short) return 'Hardware (GPU needs a Look-ahead of 150 ms or 4 frames at least)';
   if (sc.daemon === false) return 'GPU: its service is not running (resized by the chip)';
   if (sc.given === undefined) return 'GPU';
   const ms = sc.shown ? `, ${sc.mean_ms} ms a frame` : '';

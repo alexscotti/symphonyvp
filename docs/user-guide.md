@@ -253,8 +253,9 @@ on (see Audio) is held back by the same time. If your sound does not go
 through the box, set Audio to Off and set your AVR's audio delay (lip sync)
 to the picture's delay once (the Dashboard shows it), or the sound will lead
 the picture; a controller can set it for you from the box's `delay` event
-(see the API). Use Off for games: the picture then leaves the box about 4 ms
-after it arrives, when the output runs at the source's rate.
+(see the API). Use Off for games: the picture then leaves the box at most
+about a frame after it arrives, and the box brings that down to about 4 ms
+over the next few minutes, when the output runs at the source's rate.
 
 In Frames the box looks further ahead (24 frames is 1 s at 24 fps), but
 the delay depends on the frame rate (24 frames is 400 ms at 60 fps). Films

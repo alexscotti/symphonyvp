@@ -29,11 +29,13 @@
  * reads those frames instead.
  *
  * A frame packed 3D input (both eyes and the space between them in one frame,
- * taller than wide) is searched in its first eye (ib_eye_height: the windows
- * stay in the top of the frame) and reported at the eye's size, so its bars
- * make the film's ratio as a 2D picture's do. Until 2026-12-26 a frame taller
- * than wide was not searched at all: a 3D film had no ratio, and the Screen's
- * shift left it centred.
+ * taller than wide) is searched in its first eye (the windows stay in the top
+ * of the frame) and reported at the eye's size, so its bars make the film's
+ * ratio as a 2D picture's do. vpin says which input is one (in_eye: the eye's
+ * lines, from the receiver's signal format, written at each capture start);
+ * any other frame taller than wide is not searched. Until 2026-12-26 no frame
+ * taller than wide was: a 3D film had no ratio, and the Screen's shift left
+ * it centred.
  *
  * The includer provides inbars_window(hs, he, vs, ve) (programs the window,
  * ends exclusive) and calls inbars_frame() for every captured frame. */
@@ -48,6 +50,7 @@ enum ib_edge { IB_WHOLE, IB_TOP, IB_BOTTOM, IB_LEFT, IB_RIGHT, IB_EDGES };
 
 static uint in_search = 1;		/* 0: the window is left alone */
 static uint in_black_code = 28;
+static uint in_eye;			/* vpin: a frame packed input's eye height (0: not one) */
 static char in_bars[64] = "";		/* "top bottom left right WxH" (bar sizes, pixels) */
 static char in_state[64] = "off";	/* off / searching WxH / found WxH / black WxH */
 static uint in_cycles;			/* cycles completed */
@@ -67,17 +70,13 @@ static struct {
 	unsigned long writes, taken, stale;
 } ib;
 
-/* A frame packed input's eye height (HDMI 1.4 3D: two eyes and the active
- * space between them, 1080p, 720p, 576p, 480p), or 0: not one. */
-static u32 ib_eye_height(u32 h)
+/* The eye height to search a frame of h lines by: vpin's in_eye when the
+ * frame is two such eyes and the space between them (at most an eighth of an
+ * eye: 45 lines at 1080p and 480p, 30 at 720p, 49 at 576p), else 0: not a
+ * frame packed frame (in_eye left from another input, or not written yet). */
+static u32 ib_eye(u32 eye, u32 h)
 {
-	switch (h) {
-	case 2205: return 1080;
-	case 1470: return 720;
-	case 1201: return 576;
-	case 1005: return 480;
-	default: return 0;
-	}
+	return eye && h > 2 * eye && h - 2 * eye <= eye / 8 ? eye : 0;
 }
 
 static u32 ib_limit(enum ib_edge e)

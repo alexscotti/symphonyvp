@@ -317,6 +317,7 @@ static void route_dv_to_video(void)
 #define SCREEN_MODE "/sys/class/video/screen_mode"
 #define TONEMAP_CROP "/sys/module/tonemap/parameters/crop"
 #define TONEMAP_WINDOW "/sys/module/tonemap/parameters/layer_window"	/* x0 y0 x1 y1 mode: for its GPU scaler */
+#define TONEMAP_EYE "/sys/module/tonemap/parameters/in_eye"	/* a frame packed input's eye height (0: not one) */
 #define TONEMAP_PLACE "/sys/module/tonemap/parameters/aspect_place"
 #define PLACEMENTS "/run/symphonyvp/placements"
 #define STEREO "/run/symphonyvp/stereo"
@@ -1626,6 +1627,13 @@ int main(int argc, char **argv)
 			cap_fp = eye != 0;
 			cap_422 = strstr(rx, "YUV422") != NULL;
 			pic_h = eye ? eye : src_h;
+			/* tonemap.ko's bar search: a frame packed frame in its first eye */
+			if (access(TONEMAP_EYE, W_OK) == 0) {
+				char es[16];
+
+				snprintf(es, sizeof(es), "%d", eye);
+				write_file(TONEMAP_EYE, es);
+			}
 			/* A frame packed input is stored 8 bits a component (it is 8 bits:
 			 * HDMI 1.4 3D). Left automatic, vdin sometimes stored it 10 bit
 			 * full pack with the values wrapped (posterised, false colours;

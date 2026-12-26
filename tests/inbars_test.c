@@ -131,7 +131,7 @@ int main(void)
 	/* frame packed 3D, 1080p: 2.40 in each eye (138 rows a side), the second
 	 * eye after the 45-line space. Searched in the first eye, at its size. */
 	{
-		u32 eye = ib_eye_height(2205);
+		u32 eye = ib_eye(1080, 2205);
 
 		W = 1920; H = eye;
 		picture(0, 1920, 138, 942);
@@ -139,8 +139,12 @@ int main(void)
 		run(600);
 		CHECK("frame_packed_first_eye", eye == 1080 && bars_are(138, 137, 0, 0) && !strncmp(in_state, "found 1920x1080", 15),
 		      "eye %u bars \"%s\" state \"%s\"", eye, in_bars, in_state);
-		CHECK("frame_packed_sizes", ib_eye_height(1470) == 720 && ib_eye_height(1201) == 576 &&
-		      ib_eye_height(1005) == 480 && !ib_eye_height(1080) && !ib_eye_height(2160), "eye heights");
+		CHECK("frame_packed_sizes", ib_eye(720, 1470) == 720 && ib_eye(576, 1201) == 576 && ib_eye(480, 1005) == 480,
+		      "eye heights");
+		/* not told (0), a 2D frame with an eye left from the input before, a
+		 * frame of the packed height nobody called packed */
+		CHECK("frame_packed_only_when_told", !ib_eye(0, 2205) && !ib_eye(1080, 1080) && !ib_eye(480, 1080) &&
+		      !ib_eye(1080, 2160) && !ib_eye(720, 2205), "ib_eye");
 		sub_on = false;
 	}
 

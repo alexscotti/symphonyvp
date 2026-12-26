@@ -132,6 +132,8 @@ module_param(in_search, uint, 0644);
 MODULE_PARM_DESC(in_search, "find the input's black bars: 1 on, 0 off");
 module_param(in_black_code, uint, 0644);
 MODULE_PARM_DESC(in_black_code, "8-bit luma at or above which a pixel is not black");
+module_param(in_eye, uint, 0644);
+MODULE_PARM_DESC(in_eye, "a frame packed 3D input's eye height in lines, from vpin (0: not frame packed)");
 module_param_string(in_bars, in_bars, sizeof(in_bars), 0444);
 MODULE_PARM_DESC(in_bars, "the input's black bars: top bottom left right WxH");
 module_param_string(in_state, in_state, sizeof(in_state), 0444);
@@ -144,8 +146,8 @@ static unsigned int in_n;
 static void in_bars_frame(const struct vframe_s *vf, u32 seq)
 {
 	const struct vframe_hist_s *h = &vf->prop.hist;
-	/* frame packed 3D: the first eye (inbars.h) */
-	u32 eye = ib_eye_height(vf->height), ih = eye ? eye : vf->height;
+	/* frame packed 3D (vpin's in_eye): the first eye (inbars.h) */
+	u32 eye = ib_eye(READ_ONCE(in_eye), vf->height), ih = eye ? eye : vf->height;
 	bool usable = !(vf->type & VIDTYPE_INTERLACE) && ih <= vf->width;
 
 	if (dvmeta_takes((struct vframe_s *)vf)) {

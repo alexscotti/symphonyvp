@@ -245,6 +245,37 @@ class LookaheadTest(unittest.TestCase):
             got = self.replay(la, frames)
             self.assertEqual([i for i in sorted(got) if got[i]['cut']], [30, 60], f'lookahead {la}')
 
+    def test_dolby_highlights_from_the_picture(self):
+        # Standard Dolby Vision, two shots with a level 1 max of code 2650 (bin 82). In the first, 0.5 % of the
+        # picture is brighter (bin 90), brighter still (bin 94) in frames 30 to 44; in the second none is.
+        # Dolby Vision Highlights, From the Picture (dv_top): the first shot's curve is made for the
+        # picture's level, risen to from the frames ahead and falling slowly after the brighter frames
+        # (never under the picture's own); the second shot's curve is the film's. Off: the film's for both.
+        def frame(i):
+            if i < 60:
+                h = self.hist(b40=1000000, b80=20000, **{f'b{94 if 30 <= i < 45 else 90}': 5000})
+            else:
+                h = self.hist(b45=1000000, b80=20000)
+            return {'f': i, 't': i / 24, 'h': h, 'dvmin': 10, 'dvmax': 2650, 'dvavg': 1300 if i < 60 else 1450}
+        frames = [frame(i) for i in range(120)]
+        on, off = self.replay(10, frames, dv_top=1), self.replay(10, frames, dv_top=0)
+        self.assertTrue(all('dvo' not in off[i] for i in off))
+        film = 2650 / 4096
+        self.assertAlmostEqual(on[0]['dvo'], 91 / 128 - 0.004, delta=0.006)       # the picture's level, 99.9 %
+        self.assertGreater(on[0]['dvo'], film + 0.04)
+        self.assertGreater(on[25]['dvo'], on[0]['dvo'] + 0.02)                    # the brighter frames, 10 ahead
+        levels = [on[i]['dvo'] for i in range(60)]
+        self.assertTrue(all(b >= a for a, b in zip(levels[:45], levels[1:45])), 'rises only, to the brighter frames')
+        fall = [a - b for a, b in zip(levels[45:], levels[46:])]
+        self.assertTrue(all(0 <= f < 0.002 for f in fall) and sum(fall) > 0.008, 'then falls slowly')
+        self.assertGreater(levels[59], levels[0])                                 # not yet back at the picture's own
+        self.assertLess(on[10]['c50'], off[10]['c50'])                            # room made below white
+        self.assertGreater(on[10]['c50'], 0.8 * off[10]['c50'])
+        self.assertEqual(on[60]['cut'], 1)
+        for i in (60, 90):                                                        # the second shot: the film's
+            self.assertLess(on[i].get('dvo', 0), film)
+            self.assertEqual(on[i]['c50'], off[i]['c50'])
+
     def test_peak_from_the_picture_shown(self):
         # The capture reads a shot's peak short (bin 80 where the whole picture's is bin 86). The chip's
         # count of each frame comes with the frame shown two after it ("k": 0): the curve's peak goes up

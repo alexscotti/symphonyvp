@@ -137,6 +137,16 @@ PROFILE_SCHEMA = [
              "own mapping makes from those levels for this display, in place of Curve above "
              '(Scene Adaptation, Contrast and the Curve Shape settings do nothing there). '
              'As Curve: Curve for everything.'},
+    {'key': 'dv_highlights', 'group': 'PICTURE', 'label': 'Dolby Vision Highlights', 'type': 'choice',
+     'choices': [['film', 'As the Film Says'], ['picture', 'From the Picture']], 'default': 'film',
+     'when': {'mode': 'dynamic', 'dv_curve': 'dolby'},
+     'help': "Dolby's Own curve brings each shot's brightest level, as the film names it, to Display "
+             'Peak. Some shots have parts brighter than that level (thin lines of light, fine '
+             'sparkle), and those come out white. From the Picture: where a thousandth of the '
+             "picture or more is brighter than the film's level, the curve reaches Display Peak at "
+             "the picture's own level instead, so those parts keep their detail. Such a shot is "
+             'then a little darker between its average and its brightest level; its average does '
+             'not move. Needs Look-ahead.'},
     {'key': 'brightness', 'group': 'PICTURE', 'label': 'Brightness', 'type': 'number',
      'unit': 'EV', 'min': -2, 'max': 2, 'step': 0.25, 'default': 0,
      'help': 'Exposure before the curve, in stops.'},
@@ -926,6 +936,7 @@ class Store:
                  f"dv_trim={1 if p.get('dv_trims') == 'on' else 0}",
                  f"hp_curve={HP_CURVE[p.get('hdr10plus_curve', 'hdr10plus')]}",
                  f"dv_curve={1 if p.get('dv_curve', 'dolby') == 'dolby' else 0}",
+                 f"dv_top={1 if p.get('dv_highlights', 'film') == 'picture' else 0}",
                  f"light_min={self.data['processor'].get('light_min', 0) / 100}",
                  f"light={1 if self.data['processor'].get('light_mode') == 'on' else 0}",
                  f"light_max_area={self.data['processor'].get('light_max_area', 1)}",

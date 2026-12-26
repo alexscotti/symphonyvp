@@ -269,6 +269,28 @@ class CurveTest(unittest.TestCase):
             self.assertAlmostEqual(self.at(pts, 5000), 200, delta=2, msg=f'own {own}')
             self.assertGreater(self.at(pts, 940), self.at(pts, 312) + 20, msg=f'own {own}')
 
+    def test_dolby_highlights_from_the_picture(self):
+        # Dolby's curve for a shot whose max (code 2650, about 380 nits) the picture goes above, to PQ 0.70
+        # (about 620 nits): with that level given, white is reached there and not at the film's max; the
+        # shot's average and below stay where they were, what lies between comes down. A level under
+        # the film's max changes nothing.
+        shot = dict(display_peak=140, display_black=0.005, dv_curve=1, dvc_min=0, dvc_max=2650, dvc_avg=1400)
+        _, film = self.dump(1000, 10, **shot)
+        _, pic = self.dump(1000, 10, dv_over=0.70, **shot)
+        self.assertAlmostEqual(self.at(film, 391), 140, delta=1)            # white from the film's max
+        self.assertLess(self.at(pic, 391), 120)
+        self.assertLess(self.at(pic, 469), 130)
+        self.assertGreater(self.at(pic, 469), self.at(pic, 391) + 5)        # detail above the film's max
+        self.assertAlmostEqual(self.at(pic, 625), 140, delta=1.5)
+        for x in (1, 5, 16):
+            self.assertAlmostEqual(self.at(pic, x), self.at(film, x), delta=0.01 * self.at(film, x), msg=f'{x} nits')
+        self.assertLess(self.at(pic, 98), self.at(film, 98))
+        self.assertGreater(self.at(pic, 98), 0.85 * self.at(film, 98))
+        light = [p['nits'] for p in pic]
+        self.assertTrue(all(b >= a - 1e-6 for a, b in zip(light, light[1:])), 'rises throughout')
+        _, under = self.dump(1000, 10, dv_over=0.60, **shot)
+        self.assertEqual([p['gain'] for p in under], [p['gain'] for p in film])
+
     def test_white_is_exact_on_a_dim_display(self):
         # white sits on a point of the output curve: the peak comes out at the display's peak
         for peak in (40, 60, 100, 140):

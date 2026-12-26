@@ -435,6 +435,10 @@ struct opts {
 	double dv_peak;		/* a standard Dolby Vision picture: 1 its own shot peak is the peak, 0 the measured one */
 	double dv_trim;		/* ... 1: its trims (level 2) are applied to the curve; 0 (default): not */
 	double dv_curve;	/* ... 1: it is mapped with Dolby's own curve (dv_curve), in place of `curve` */
+	double dv_top;		/* ... 1: that curve reaches white at the picture's own bright level where the
+				 * shot's max is below it (Dolby Vision Highlights: From the Picture); 0: at the shot's max */
+	double dv_over;		/* the shot's picture's bright level (la_pop), PQ; 0: none. Not a setting: set per
+				 * frame, or by hand for --dump-curve */
 	double dvc[3];		/* the frame's level 1 min, max, avg (12-bit PQ codes; max 0: none), set
 				 * per frame (not a setting; frame_dvc) */
 	double hp_peak;		/* an HDR10+ input: 1 its scene's own peak is the peak, 0 the measured one */
@@ -541,6 +545,8 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "hp_plain", &o->hp_plain, 0, 1 },
 		{ "hp_room", &o->hp_room_hand, 0, 2 },
 		{ "dv_curve", &o->dv_curve, 0, 1 },
+		{ "dv_top", &o->dv_top, 0, 1 },
+		{ "dv_over", &o->dv_over, 0, 1 },
 		/* a shot's level 1 by hand, for --dump-curve (the engine sets its own per frame) */
 		{ "dvc_min", &o->dvc[0], 0, 4095 }, { "dvc_max", &o->dvc[1], 0, 4095 },
 		{ "dvc_avg", &o->dvc[2], 0, 4095 },
@@ -937,6 +943,12 @@ static double hist_far(const uint32_t *a, const uint32_t *b)
  * average alone a cut any more: it needs the picture to move as far. */
 #define PICTURE_CUT 0.2
 
+#define DV_TOP_PCT 99.9		/* Dolby Vision Highlights: the picture's level that reaches white */
+/* ... less what the capture reads that level high by, for a standard Dolby
+ * Vision picture, against the chip's count of the same frames. Taken as
+ * read, shots whose max the picture does not pass were moved too. */
+#define DV_TOP_HIGH 0.004
+
 /* The engine's state across frames, and what one frame gave. */
 struct engine {
 	double s_peak, s_avg;		/* smoothed, PQ; s_peak < 0: no frame yet */
@@ -969,6 +981,7 @@ struct step {
 	double hpc[HPC_N];	/* the frame's own curve (frame_hpc; all 0: none) */
 	int hp_plain;		/* an HDR10+ scene without one, mapped with a curve of that form (hp_curve 2) */
 	double dvc[3];		/* the shot's level 1 for Dolby's curve (frame_dvc; all 0: none) */
+	double dv_pic;		/* ... and the level DV_TOP_PCT of this frame's picture is below, PQ (0: no such shot) */
 	int pic_cut;		/* PICTURE_CUT's test said cut (engine.defer: not acted on; the look-ahead's fallback) */
 	int meta_scenes;	/* the picture's metadata gives its scenes, none are detected (meta_detect 0) */
 	int gap;		/* a gap in the frames, or the picture's metadata changing scene: cut at once */
@@ -1464,6 +1477,13 @@ static int engine_frame(struct engine *e, const struct opts *o,
 	}
 	frame_trim(o, f, r->trim);
 	frame_dvc(o, f, r->dvc);
+	if (r->dvc[1] > 0) {
+		double pk, avg, act;
+
+		if (!measure(f->hist, DV_TOP_PCT, 0, &pk, &avg, &act, &r->dv_pic))
+			r->dv_pic = 0;
+		r->dv_pic = fmax(r->dv_pic - DV_TOP_HIGH, 0);
+	}
 	/* A gap in the frames (an HDMI re-sync, another stream; a pause still
 	 * delivers frames): nothing is carried over from before it. */
 	int gap = e->last_ns && f->time_ns > e->last_ns && f->time_ns - e->last_ns > GAP_NS;
@@ -1662,6 +1682,9 @@ static double dv_lift(double a, double u, double c)
  *   y1 = y2 - (x2 - x1), at least the display's black;
  *   slopes ((y2 - y1) / (x2 - x1))^2, 1 - (x2 - y2), ((y3 - y2) / (x3 - x2))^2.
  * A 4.0 film's mid contrast (trim_mid) is added to the middle slope.
+ * A film's max can be far below its picture's: lines of light a few pixels
+ * wide do not show in it, and all of the picture above it comes out white.
+ * DV_TOP_PCT of the picture is the level taken for it, below.
  * So a shot inside the display's range is shown as it is. Brightness and Dark
  * Scene Boost scale the anchors as they scale libplacebo's peak and average:
  * kx for the min and average, kmax for the max. */
@@ -1678,7 +1701,16 @@ static void dv_curve(const struct opts *o, double kx, double kmax, struct curve 
 	x[1] = fmin(fmax(x[1], 2e-4), x[2] - 1e-4);
 	x[0] = fmin(fmax(x[0], 0), x[1] - 1e-4);
 	cv->dv = 1;
-	y[1] = x[1] - dv_mid_offset((x[1] - black) * 4096, (x[2] - top) * 4096, (top - black) * 4096) / 4096
+	/* Dolby Vision Highlights, From the Picture (dv_over): the top anchor at the
+	 * picture's own bright level when that is above the shot's max. The
+	 * mid-tone offset is still from the film's figures, so the shot's average
+	 * stays where Dolby's mapping puts it; what comes down is the part
+	 * between the average and the max, to leave room below white for what
+	 * the film's figure left out. */
+	double xfilm = x[2];
+	if (o->dv_over > 0)
+		x[2] = fmax(x[2], nits_to_pq(fmin(pq_to_nits(o->dv_over) * kmax, 10000)));
+	y[1] = x[1] - dv_mid_offset((x[1] - black) * 4096, (xfilm - top) * 4096, (top - black) * 4096) / 4096
 		    + dv_lift((x[1] - black) * 4096, (black - x[0]) * 4096, (top - black) * 4096) / 4096;
 	y[2] = fmin(y[1] + (x[2] - x[1]), top);
 	y[0] = fmax(y[1] - (x[1] - x[0]), black);
@@ -2218,6 +2250,9 @@ struct la {
 	unsigned int under_scene;	/* ... the scene it was measured in */
 	int under_on;
 	double under_base;		/* ... and by what the film's frames so far have been, for a scene not yet counted */
+	double over;			/* a Dolby Vision shot's picture's bright level so far (step.dv_pic), PQ */
+	unsigned int over_scene;	/* ... the scene it is of */
+	int over_on;
 	double past_op, past_op_r;	/* the last frame out: its opened peak, not floored */	/* the fall after the scene's earlier peaks, at the last frame out (-1: none) */
 };
 
@@ -2544,7 +2579,7 @@ static void la_shown(struct la *la, const struct opts *o, const struct vp_tm_fra
 /* The oldest frame out of the window when more than `n` are queued (or any,
  * with flush): its peak (nits) and average (PQ) for the curve. */
 static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush,
-		  struct la_frame *out, double *peak_nits, double *avg_pq, double *raw_nits)
+		  struct la_frame *out, double *peak_nits, double *avg_pq, double *raw_nits, double *over_pq)
 {
 	if (!la->count || (!flush && la->count <= n))
 		return 0;
@@ -2555,7 +2590,7 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 	*out = la->w[la->head];
 	double slope = LA_RAMP_PQ / (o->smoothing * o->la_fall);
 	double own = la_opened(la, o, 0, out->scene, 0), own_r = la_opened(la, o, 0, out->scene, 1);
-	double pk = own, rk = own_r, sum = 0;
+	double pk = own, rk = own_r, sum = 0, over = 0;
 	unsigned int m = 0;
 	/* Risen to: the frames ahead whose opened peak is known, their whole runs
 	 * captured (la_open - 1 short of the window), weighted from 0 at the
@@ -2583,6 +2618,7 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 			break;
 		sum += x->st.curve_avg_pq;
 		m++;
+		over = fmax(over, x->st.dv_pic);
 		if (!d || d > reach)
 			continue;
 		double p = la_opened(la, o, (int)d, out->scene, 0);
@@ -2621,6 +2657,17 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 			rk = fmin(rk, out->st.cap_pq);
 		pk = fmax(pk, rk);
 	}
+	/* A Dolby Vision shot's picture's bright level (Dolby Vision Highlights):
+	 * the most of the frames known ahead, and after a brighter frame it falls
+	 * as the peak does (`slope`), so a long take does not keep one bright
+	 * moment's curve to its end (a film in one shot would for its whole
+	 * length). */
+	if (la->over_on && la->over_scene == out->scene)
+		over = fmax(over, la->over - slope);
+	la->over = over;
+	la->over_scene = out->scene;
+	la->over_on = 1;
+	*over_pq = over;
 	*avg_pq = sum / m;
 	*peak_nits = fixed_of(o) > 0 ? fixed_of(o) : pq_to_nits(pk);
 	*raw_nits = pq_to_nits(rk);
@@ -3047,14 +3094,15 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 		       double out_scale, unsigned int n, int flush, unsigned *frames)
 {
 	struct la_frame x;
-	double pk, avg, raw;
+	double pk, avg, raw, over;
 	double rs, ss;
 
-	while (la_pop(la, o, n, flush, &x, &pk, &avg, &raw)) {
+	while (la_pop(la, o, n, flush, &x, &pk, &avg, &raw, &over)) {
 		struct vp_tm_curve c;
 		struct opts ob = *o;
 		ob.boost_ev = dark_boost_ev(o, raw);
 		opts_trim(&ob, &x.st);
+		ob.dv_over = o->dv_top > 0 ? over : 0;
 		make_curve(&ob, fn, out_scale, pk, avg, x.f.frame, &c);
 		govern(&gov_replay, o, &c, x.st.la_break || x.st.cut, pq_to_nits(x.st.raw_peak_pq), out_scale, &rs, &ss);
 		printf("{\"f\":%u,\"t\":%.3f,\"pk\":%.1f,\"avg\":%.2f,\"sp\":%.1f,\"src\":%.1f,"
@@ -3064,6 +3112,8 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 		/* the curve itself, at 50 nits of input (share of white): a step in it
 		 * inside a shot is a step in the picture */
 		printf(",\"c50\":%.4f", curve_out(&ob, fn, pk, avg, 50));
+		if (ob.dv_over > 0 && x.st.dvc[1] > 0)	/* a Dolby Vision shot's picture's bright level, PQ */
+			printf(",\"dvo\":%.4f", ob.dv_over);
 		if (!x.st.peak_meta && (la->under_on || la->under_base > 0))	/* the capture's peak read short by this (la_shown), PQ */
 			printf(",\"un\":%.4f", la->under_on && x.scene == la->under_scene ? la->under : la->under_base);
 		/* the curve sent (governed): at 50 nits, and its largest change at a
@@ -4102,15 +4152,18 @@ static void la_drain(int fd, struct la *la, const struct hpr *held, const struct
 		     double out_scale, unsigned int n, int flush, double mono, FILE *rec)
 {
 	struct la_frame x;
-	double pk, avg, raw;
+	double pk, avg, raw, over;
 
-	while (la_pop(la, o, n, flush, &x, &pk, &avg, &raw)) {
+	while (la_pop(la, o, n, flush, &x, &pk, &avg, &raw, &over)) {
 		struct vp_tm_curve tc;
 		double boost = dark_boost_ev(o, raw);
+		if (o->dv_top <= 0)
+			over = 0;
 		if (light.on) {		/* the frame shown: its level with its own curve */
 			struct opts ob = *o;
 			ob.boost_ev = boost;
 			opts_trim(&ob, &x.st);
+			ob.dv_over = over;
 			x.lvl = light_need(&ob, fn, pk, avg, &x.f,
 					   curve_out(&ob, fn, pk, avg, pq_to_nits(x.st.raw_peak_pq)));
 		}
@@ -4130,6 +4183,7 @@ static void la_drain(int fd, struct la *la, const struct hpr *held, const struct
 		struct opts oc = light_opts(o, now_real() + la_shown_in(o, la->count + held->count) * light.frame_s);
 		oc.boost_ev = boost;
 		opts_trim(&oc, &x.st);
+		oc.dv_over = over;
 		make_curve(&oc, fn, out_scale, pk, avg, x.f.frame, &tc);
 		govern(&gov_live, o, &tc, x.st.la_break || x.st.cut, pq_to_nits(x.st.raw_peak_pq),
 		       out_scale * oc.display_peak / o->display_peak, NULL, NULL);

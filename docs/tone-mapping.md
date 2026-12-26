@@ -90,6 +90,7 @@ So a shot that fits between Display Black and Display Peak is shown as it is, an
 
 Limits:
 
+- **A shot's max below its picture.** The film's figure for a shot's brightest level can be well under what the picture reaches where the bright parts are thin (lines of light, fine sparkle). The curve reaches Display Peak at the film's figure, so those parts come out white. **Dolby Vision Highlights** on From the Picture (default As the Film Says) changes that for the shots it applies to: where a thousandth of the picture or more is brighter than the film's figure, the curve's top is put at the level 99.9 % of the picture stays below, found from the shot's frames in the Look-ahead; after a brighter moment it comes back down as slowly as the look-ahead's peak does, so a long take does not keep one bright moment's mapping to its end. The mid point stays as the film's figures place it, so the shot's average does not move; the part between the average and the brightest level is shown a little darker to make the room. Other shots are mapped exactly as before. It needs Look-ahead.
 - **Dim displays.** For a Display Peak below about 94 nits the curve is an extension of the brighter displays', down to about 25 nits, and a straight line on from there. It has no reference to be checked against.
 - **Display Black** above 0.1 nits is treated as 0.1 for the lift.
 - **Content mapping version 4.0.** A film made with it sends offsets to the shot's figures (L3) and its own trims (L8) beside the 2.9 ones. The box counts the offsets into the shot's min, average and max, without which such a film's average is often a placeholder and the picture far too dark. With **Dolby Vision Trims** on it applies the 4.0 trims and leaves the 2.9 ones alone: slope, offset and power (within the display's own range), mid contrast (the curve's slope at the average), clip trim (moves the shot's max), saturation gain and chroma weight, mixed between the displays the film has trims for. Mid contrast and clip trim need Dolby Vision Curve on Dolby's Own. Trims for a display the box does not know by its number, and the hue and saturation adjustments some films carry for six colours, are not applied.
@@ -277,6 +278,7 @@ These fine-tune libplacebo's constants. Each appears only for the curves it affe
 ### Per-format additions
 
 - **Dolby Vision Curve** (standard Dolby Vision, default Dolby's Own): Dolby's own curve for each shot replaces Curve. See Input paths.
+- **Dolby Vision Highlights** (standard Dolby Vision with Dolby's Own curve, default As the Film Says): From the Picture keeps detail in parts of a shot brighter than the film's own figure for it. See Dolby's own curve, Limits.
 - **Dolby Vision Trims** (standard Dolby Vision, default On): the colourist's slope, offset and power applied to the curve's output; saturation gain and chroma weight applied to colour. See Input paths.
 - **HDR10+ Curve** (default HDR10+ Throughout): the film's own per-scene curve, adapted to Display Peak, replaces Curve for scenes that carry one; a curve of the same form replaces it for the film's other scenes.
 
@@ -348,6 +350,7 @@ Every setting that changes the tone mapping, in pipeline order. Profile settings
 | Highlight Slope, Slope Offset | Profile | 1.5, 0.2 | Curve (Spline) | all |
 | BT.2390 Knee, Mobius Knee | Profile | 1.0, 0.3 | Curve | all |
 | Dolby Vision Curve | Profile | Dolby's Own | Curve | standard Dolby Vision |
+| Dolby Vision Highlights | Profile | As the Film Says | Curve | standard Dolby Vision |
 | Dolby Vision Trims | Profile | On | Curve | standard Dolby Vision |
 | Target Colour Space | Profile | BT.2020 | Output | all |
 | Display Gamma | Profile | 2.2 | Output | all |

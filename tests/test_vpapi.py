@@ -165,6 +165,9 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(engine(self.run)['dv_curve'], '1', "Dolby's Own by default")
         s.change(lambda d: d['profiles'][0].update(dv_curve='curve'))
         self.assertEqual(engine(self.run)['dv_curve'], '0')
+        self.assertEqual(engine(self.run)['dv_top'], '0', "Dolby Vision Highlights: As the Film Says by default")
+        s.change(lambda d: d['profiles'][0].update(dv_highlights='picture'))
+        self.assertEqual(engine(self.run)['dv_top'], '1')
 
     def test_hdr10plus_curve_reaches_the_engine(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)

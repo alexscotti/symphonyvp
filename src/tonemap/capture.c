@@ -79,6 +79,14 @@ MODULE_PARM_DESC(capture_luma, "the luminance histogram too: 1 on, 0 off (defaul
 static uint capture_hist = 1;
 module_param(capture_hist, uint, 0644);
 MODULE_PARM_DESC(capture_hist, "measure frames when captured (look-ahead): 1 on, 0 off");
+/* A whole frame's samples (capture_math.h, p10_block): 0, a block's mean, as
+ * vdin's small copy has it (the default); 1, a pixel pair of the frame
+ * itself, from the middle of each block: thin bright detail at its own
+ * level, as a standard Dolby Vision frame is read (capture_dv). For
+ * measuring the one against the other on the box. */
+static uint capture_whole;
+module_param(capture_whole, uint, 0644);
+MODULE_PARM_DESC(capture_whole, "a whole frame's samples: 0 each block's mean (default), 1 a pixel pair of the frame itself");
 static uint dw_order = 2;
 module_param(dw_order, uint, 0644);
 MODULE_PARM_DESC(dw_order, "the 4:2:2 copy's byte order: 0 YUYV, 1 UYVY, 2 VYUY, 3 YVYU");
@@ -233,6 +241,7 @@ static void measure(const struct pend *p)
 	const u8 *ln = lanes_of[min_t(uint, READ_ONCE(dw_order), 3)];
 	int yi = ln[0], ui = ln[1], y2 = ln[2], vi = ln[3];
 	bool cr_first = READ_ONCE(tun_cr_first);
+	bool own = READ_ONCE(capture_whole) == 1;
 	/* a whole frame is read in blocks, a pair of the small copy's pixels each
 	 * (capture_math.h, p10_block): 3 pixel pairs by 4 lines for 2160p, 2 by 2
 	 * for 1080p, the pair itself below */
@@ -297,7 +306,12 @@ static void measure(const struct pend *p)
 				tun_rgb(tun[0], c0, c1, tun[2], cp, yp, cr_first, &cr, &cg, &cb);
 			} else {
 				if (p->p10) {	/* a pair of the copy's pixels, as Y0 Cb Y1 Cr */
-					p10_block(row, p->stride, x, bp, min_t(u32, k, y1 - y), tun);
+					u32 kk = min_t(u32, k, y1 - y);
+
+					if (own)	/* the pair in the middle of the block, as it is */
+						p10_block(row + (size_t)(kk / 2) * p->stride, p->stride, x + 2 * (bp / 2), 1, 1, tun);
+					else
+						p10_block(row, p->stride, x, bp, kk, tun);
 					m = tun;
 				}
 				rgb_of(m[yi], m[ui], m[vi], &cr, &cg, &cb);

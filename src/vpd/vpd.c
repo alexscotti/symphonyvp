@@ -3080,6 +3080,11 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 			printf(",\"curve\":[");
 			for (int i = 1; i < VP_TM_POINTS; i++)
 				printf("%s%.6f", i > 1 ? "," : "", curve_out(&ob, fn, pk, avg, x_nits[i]));
+			printf("],\"sent\":[");	/* ... and what the gains sent make of it */
+			for (int i = 1; i < VP_TM_POINTS; i++)
+				printf("%s%.6f", i > 1 ? "," : "", gov_out(&c, out_scale, x_nits[i]));
+			printf("],\"os\":%.4f,\"room\":%.3f", out_scale, trim_room);
+			printf(",\"tr\":[%.4f,%.4f,%.4f", x.st.trim[0], x.st.trim[1], x.st.trim[2]);
 			printf("]");
 		}
 		frame_bins(stdout, &ob, fn, pk, avg, &x.f);
@@ -3090,6 +3095,7 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 
 /* --replay: a recording's histograms through the engine with these settings,
  * one JSON line per frame on stdout (no histogram). */
+static double light_out_scale(const struct opts *o);
 static int replay(const char *path, const struct opts *o)
 {
 	FILE *in = strcmp(path, "-") ? fopen(path, "r") : stdin;
@@ -3106,6 +3112,7 @@ static int replay(const char *path, const struct opts *o)
 	static struct la la;
 	static struct hpr hpr;
 	unsigned int la_n = (unsigned int)o->lookahead;
+	double osx_by = 1;
 	la_reset(&la);
 	hpr_init(&hpr);
 
@@ -3122,7 +3129,7 @@ static int replay(const char *path, const struct opts *o)
 		 * has it) */
 		char *osx = json_val(line, "osx");
 		if (osx && strtod(osx, NULL) > 0)
-			out_scale = scale0 * strtod(osx, NULL);
+			out_scale = scale0 * (osx_by = strtod(osx, NULL));
 		f.time_ns = (uint64_t)(t * 1e9);
 		char *q = h + 1;
 		int i;
@@ -3225,6 +3232,15 @@ static int replay(const char *path, const struct opts *o)
 				while (*q == ',' || *q == ' ')
 					q++;
 			}
+		}
+		/* The room a standard Dolby Vision picture holds in the shadows, for
+		 * its own curve and for its trims, as the live loop holds it: the
+		 * gains are made for the output scale with it (make_curve). Without
+		 * this a replay never had a trim's room, and showed none of what
+		 * the gains do with one. */
+		if (dv_room_frame(o, &f) | trim_room_frame(o, &f)) {
+			scale0 = light_out_scale(o);
+			out_scale = scale0 * osx_by;
 		}
 		{
 			/* a recording made with the look-ahead holds both kinds: the

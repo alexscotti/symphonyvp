@@ -286,6 +286,7 @@ static void measure(const struct pend *p)
 		for (x = x0; x + 1 < x1; x += 2 * step * bp) {	/* a pixel pair: Y0 Y1 with one Cb Cr */
 			const u8 *m = row + x * 2;
 			u8 tun[4];
+			u16 blk[4] = { 0, 0, 0, 0 };
 			int cr, cg, cb;
 
 			u8 c0 = 0, c1 = 0, cp = 0, cn = 0, yp = 0, yn = 0;
@@ -305,16 +306,17 @@ static void measure(const struct pend *p)
 				m = tun; yi = 0; ui = 1; y2 = 2; vi = 3;
 				tun_rgb(tun[0], c0, c1, tun[2], cp, yp, cr_first, &cr, &cg, &cb);
 			} else {
-				if (p->p10) {	/* a pair of the copy's pixels, as Y0 Cb Y1 Cr */
+				if (p->p10) {	/* a pair of the copy's pixels, as Y0 Cb Y1 Cr, 10 bits */
 					u32 kk = min_t(u32, k, y1 - y);
 
 					if (own)	/* the pair in the middle of the block, as it is */
-						p10_block(row + (size_t)(kk / 2) * p->stride, p->stride, x + 2 * (bp / 2), 1, 1, tun);
+						p10_block(row + (size_t)(kk / 2) * p->stride, p->stride, x + 2 * (bp / 2), 1, 1, blk);
 					else
-						p10_block(row, p->stride, x, bp, kk, tun);
-					m = tun;
+						p10_block(row, p->stride, x, bp, kk, blk);
+					rgb_fine(2 * blk[0], 2 * blk[1], 2 * blk[3], &cr, &cg, &cb);
+				} else {
+					rgb_of(m[yi], m[ui], m[vi], &cr, &cg, &cb);
 				}
-				rgb_of(m[yi], m[ui], m[vi], &cr, &cg, &cb);
 			}
 			{
 				unsigned int b = bin_of(cr, cg, cb);
@@ -326,6 +328,8 @@ static void measure(const struct pend *p)
 				r->lhist[lbin_of(cr, cg, cb)]++;
 			if (p->tunnel)
 				tun_rgb(tun[2], c1, c0, tun[0], cn, yn, !cr_first, &cr, &cg, &cb);
+			else if (p->p10)
+				rgb_fine(2 * blk[2], 2 * blk[1], 2 * blk[3], &cr, &cg, &cb);
 			else
 				rgb_of(m[y2], m[ui], m[vi], &cr, &cg, &cb);
 			{

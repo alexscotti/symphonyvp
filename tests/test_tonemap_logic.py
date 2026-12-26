@@ -58,7 +58,7 @@ class TonemapLogicTest(unittest.TestCase):
                 self.check(n)
 
     def test_colour_conversion_does_not_overflow(self):
-        for n in ('rgb_every_legal_code', 'rgb_saturated_blue', 'rgb_yellow', 'rgb_red'):
+        for n in ('rgb_every_legal_code', 'rgb_fine_grey_exact', 'rgb_cut_is_the_middle', 'rgb_saturated_blue', 'rgb_yellow', 'rgb_red'):
             with self.subTest(n):
                 self.check(n)
 

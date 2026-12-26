@@ -87,6 +87,26 @@ int main(void)
 			}
 	CHECK("rgb_every_legal_code", off == 0, "%ld of %ld codes more than 1 bin off (worst %d at %d,%d,%d)",
 	      off, n, worst, wy, wu, wv);
+	{	/* 10-bit codes: grey changes bin at the exact code, as the HDR2 block's histogram does
+		 * (bin b from luma 64 + 876 b / 128), where the code's top 8 bits alone came 2 codes late */
+		int r, g, b, c, bad = 0, late = 0;
+
+		for (c = 64; c <= 940; c++) {
+			rgb_fine(2 * c, 1024, 1024, &r, &g, &b);
+			bad += (int)bin_of(r, g, b) != min((c - 64) * 128 / 876, 127);
+			rgb_of(c >> 2, 128, 128, &r, &g, &b);
+			late += (int)bin_of(r, g, b) < min((c - 64) * 128 / 876, 127);
+		}
+		CHECK("rgb_fine_grey_exact", !bad && late > 200, "%d codes in another bin; 8 bits late on %d", bad, late);
+		/* 8 bits cut from a finer code: the middle of what they can be */
+		rgb_cut(150, 100, 160, &r, &g, &b);
+		{
+			int r2, g2, b2;
+
+			rgb_fine(2 * 601 + 1, 2 * 401 + 1, 2 * 641 + 1, &r2, &g2, &b2);
+			CHECK("rgb_cut_is_the_middle", r == r2 && g == g2 && b == b2, "%d %d %d", r, g, b);
+		}
+	}
 	{
 		int r, g, b;
 		rgb_of(200, 60, 128, &r, &g, &b);
@@ -106,7 +126,7 @@ int main(void)
 		CHECK("tun_copy quarter", !tun_copy_ok(4096, 1024, 3072) && !tun_copy_ok(3840, 960, 2880), "a quarter taken");
 		/* the AM9's LLDV menu (2026-12-19), copy bytes: blue Y 78 Cb 164, white text Y 150 Cb 128, Cr 128 */
 		int r, g, b, r2, g2, b2;
-		rgb_of(150, 128, 128, &r2, &g2, &b2);
+		rgb_cut(150, 128, 128, &r2, &g2, &b2);
 		tun_rgb(150, 128, 164, 78, 128, 151, 1, &r, &g, &b);	/* Cr its own; blue one side, white the other */
 		CHECK("tun_edge_takes_the_same_surface", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, white %u",
 		      bin_of(r, g, b), bin_of(r2, g2, b2));
@@ -116,15 +136,15 @@ int main(void)
 		CHECK("tun_thin_stroke_no_colour_borrowed", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, white %u",
 		      bin_of(r, g, b), bin_of(r2, g2, b2));
 		tun_rgb(78, 164, 128, 79, 128, 77, 0, &r, &g, &b);	/* the blue itself: Cb its own */
-		rgb_of(78, 164, 128, &r2, &g2, &b2);
+		rgb_cut(78, 164, 128, &r2, &g2, &b2);
 		CHECK("tun_own_sample_kept", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, blue %u",
 		      bin_of(r, g, b), bin_of(r2, g2, b2));
 		tun_rgb(150, 128, 160, 146, 160, 155, 0, &r, &g, &b);	/* inside a red area: its Cr */
-		rgb_of(150, 128, 160, &r2, &g2, &b2);
+		rgb_cut(150, 128, 160, &r2, &g2, &b2);
 		CHECK("tun_area_colour_kept", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, red %u",
 		      bin_of(r, g, b), bin_of(r2, g2, b2));
 		tun_rgb(150, 128, 160, 150, 120, 150, 0, &r, &g, &b);	/* two surfaces alike in luma: the smaller */
-		rgb_of(150, 128, 120, &r2, &g2, &b2);
+		rgb_cut(150, 128, 120, &r2, &g2, &b2);
 		CHECK("tun_smaller_of_two", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, %u", bin_of(r, g, b),
 		      bin_of(r2, g2, b2));
 		CHECK("tun_copy shape", !tun_copy_ok(3840, 1280, 3832) && !tun_copy_ok(3840, 1280, 3844) &&
@@ -516,7 +536,7 @@ int main(void)
 			/* a pair at a time gives what a pixel at a time gives, wherever the pair sits in its words */
 			static u8 line[4 * 160];
 			u32 v[4], y, cb, cr, i, bad = 0;
-			u8 f[4];
+			u16 f[4];
 
 			for (i = 0; i < sizeof(line); i++)
 				line[i] = (u8)(i * 151 + 3);
@@ -528,10 +548,10 @@ int main(void)
 				bad += y != v[2];
 			}
 			CHECK("p10_pair_is_p10_px", !bad, "%u differ", bad);
-			/* a block of one pair is the pair's top 8 bits */
+			/* a block of one pair is the pair */
 			p10_pair(line, 5, v);
 			p10_block(line, 160, 10, 1, 1, f);
-			CHECK("p10_block_of_one", f[0] == v[0] >> 2 && f[1] == v[1] >> 2 && f[2] == v[2] >> 2 && f[3] == v[3] >> 2, "");
+			CHECK("p10_block_of_one", f[0] == v[0] && f[1] == v[1] && f[2] == v[2] && f[3] == v[3], "");
 			/* 6 pixels by 4 lines (2160p): the left three pixels' mean luma, the right three's, every pair's chroma */
 			{
 				u32 sl = 0, sr = 0, sb = 0, sc = 0, j;
@@ -551,8 +571,8 @@ int main(void)
 						sc += v[3];
 					}
 				p10_block(line, 160, 8, 3, 4, f);
-				CHECK("p10_block_means", f[0] == (sl + 6) / 12 >> 2 && f[2] == (sr + 6) / 12 >> 2 &&
-				      f[1] == (sb + 6) / 12 >> 2 && f[3] == (sc + 6) / 12 >> 2, "%u %u %u %u", f[0], f[1], f[2], f[3]);
+				CHECK("p10_block_means", f[0] == (sl + 6) / 12 && f[2] == (sr + 6) / 12 &&
+				      f[1] == (sb + 6) / 12 && f[3] == (sc + 6) / 12, "%u %u %u %u", f[0], f[1], f[2], f[3]);
 			}
 		}
 		CHECK("p10_odd_shapes", !p10_frame_ok(0x2a02, 0, 4800) && !p10_frame_ok(0x2a02, 1919, 4800) &&

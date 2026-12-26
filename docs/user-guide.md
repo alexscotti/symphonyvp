@@ -461,7 +461,9 @@ otherwise the box shows it in 2D (the left eye). Choose 2D to always watch in
 does not apply (3D is SDR), and of the Screen settings only the vertical
 shift is used while the output is 3D: both eyes move together, the picture
 shown line for line with its lower (or upper) edge on the screen's as Image
-Shift says. The on-screen
+Shift says. A 3D film's aspect ratio is found from the black bars of the
+left eye, a few seconds after the picture starts (Aspect Ratio Switching on
+the frame is for 2D). The on-screen
 menu and messages appear in both eyes.
 
 A player sends 3D only when it is told the display takes it. The built-in

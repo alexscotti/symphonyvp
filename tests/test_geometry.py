@@ -447,6 +447,26 @@ class PanelTest(unittest.TestCase):
         self.assertAlmostEqual(self.win(2.76)['shift3d'], (1 + hb) / 2 - (1 - bar), places=4)
         self.assertIn('shift3d', self.run_line())
 
+    def test_3d_film_found_by_its_bars_is_shifted(self):
+        # A frame packed 3D film (issue 2026-12-26): a 1.78 screen, Image
+        # Shift Bottom, no controller. tonemap.ko reports the first eye's bars
+        # at the eye's size; no look-ahead ratio for 3D frames (aspect_now 0).
+        self.set(screen_mode='ratio', screen_ratio=1.78, screen_shift='bottom')
+        self.tm = os.path.join(self.tmp.name, 'tm')
+        os.makedirs(self.tm, exist_ok=True)
+        aspect = vpapi.Aspect(tonemap_params=self.tm)
+        for k, v in (('aspect_hold', '24'), ('aspect_now', '0 0 0'), ('in_state', 'found 1920x1080'),
+                     ('in_bars', '138 137 0 0 1920x1080')):
+            with open(os.path.join(self.tm, k), 'w') as f:
+                f.write(v + '\n')
+        for t in range(8):
+            with open(os.path.join(self.tm, 'in_cycles'), 'w') as f:
+                f.write(f'{t + 1}\n')
+            self.screen.follow_aspect(aspect.update(now=100 + t))
+        st = self.screen.state()
+        self.assertEqual((st['source'], st['picture_ratio']), ('detected', 2.39))
+        self.assertAlmostEqual(st['placement']['shift3d'], (1 - (16 / 9) / 2.39) / 2, places=4)
+
     def test_follow_wider_for_a_mixed_film(self):
         # a film mixing 1.78 and scope: the controller says 1.78 (Balanced), and
         # the frames found wider are placed as their own ratio: the ones as wide

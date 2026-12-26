@@ -128,6 +128,22 @@ int main(void)
 	run(600);
 	CHECK("new_size", bars_are(280, 279, 0, 0), "bars \"%s\"", in_bars);
 
+	/* frame packed 3D, 1080p: 2.40 in each eye (138 rows a side), the second
+	 * eye after the 45-line space. Searched in the first eye, at its size. */
+	{
+		u32 eye = ib_eye_height(2205);
+
+		W = 1920; H = eye;
+		picture(0, 1920, 138, 942);
+		sub_on = true; sub[0] = 0; sub[1] = 1920; sub[2] = 1125 + 138; sub[3] = 1125 + 942;
+		run(600);
+		CHECK("frame_packed_first_eye", eye == 1080 && bars_are(138, 137, 0, 0) && !strncmp(in_state, "found 1920x1080", 15),
+		      "eye %u bars \"%s\" state \"%s\"", eye, in_bars, in_state);
+		CHECK("frame_packed_sizes", ib_eye_height(1470) == 720 && ib_eye_height(1201) == 576 &&
+		      ib_eye_height(1005) == 480 && !ib_eye_height(1080) && !ib_eye_height(2160), "eye heights");
+		sub_on = false;
+	}
+
 	/* a window never counted: written again, nothing taken from it */
 	{
 		unsigned long st = ib.stale, tk = ib.taken;

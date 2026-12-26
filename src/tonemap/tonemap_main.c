@@ -144,7 +144,9 @@ static unsigned int in_n;
 static void in_bars_frame(const struct vframe_s *vf, u32 seq)
 {
 	const struct vframe_hist_s *h = &vf->prop.hist;
-	bool usable = !(vf->type & VIDTYPE_INTERLACE) && vf->height <= vf->width;
+	/* frame packed 3D: the first eye (inbars.h) */
+	u32 eye = ib_eye_height(vf->height), ih = eye ? eye : vf->height;
+	bool usable = !(vf->type & VIDTYPE_INTERLACE) && ih <= vf->width;
 
 	if (dvmeta_takes((struct vframe_s *)vf)) {
 		/* standard Dolby Vision: nothing for the histogram to count as
@@ -160,7 +162,7 @@ static void in_bars_frame(const struct vframe_s *vf, u32 seq)
 	}
 	if (fbars_frame((struct vframe_s *)vf, seq, false))		/* a tunnel frame: read from memory */
 		usable = false;
-	inbars_frame(vf->width, vf->height, usable, h->pixel_sum, h->gamma);
+	inbars_frame(vf->width, ih, usable, h->pixel_sum, h->gamma);
 	if (++in_n % 24 == 0)
 		scnprintf(in_stats, sizeof(in_stats),
 			  "histogram: probes %lu taken %lu rewritten %lu; frames read %lu black %lu skipped %lu avg %llu us",

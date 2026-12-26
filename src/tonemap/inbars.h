@@ -28,6 +28,13 @@
  * luma (measured on the Cube 2026-12-13: a film's bars read 128): fbars.h
  * reads those frames instead.
  *
+ * A frame packed 3D input (both eyes and the space between them in one frame,
+ * taller than wide) is searched in its first eye (ib_eye_height: the windows
+ * stay in the top of the frame) and reported at the eye's size, so its bars
+ * make the film's ratio as a 2D picture's do. Until 2026-12-26 a frame taller
+ * than wide was not searched at all: a 3D film had no ratio, and the Screen's
+ * shift left it centred.
+ *
  * The includer provides inbars_window(hs, he, vs, ve) (programs the window,
  * ends exclusive) and calls inbars_frame() for every captured frame. */
 #ifndef VP_INBARS_H
@@ -59,6 +66,19 @@ static struct {
 	bool in_flight;
 	unsigned long writes, taken, stale;
 } ib;
+
+/* A frame packed input's eye height (HDMI 1.4 3D: two eyes and the active
+ * space between them, 1080p, 720p, 576p, 480p), or 0: not one. */
+static u32 ib_eye_height(u32 h)
+{
+	switch (h) {
+	case 2205: return 1080;
+	case 1470: return 720;
+	case 1201: return 576;
+	case 1005: return 480;
+	default: return 0;
+	}
+}
 
 static u32 ib_limit(enum ib_edge e)
 {

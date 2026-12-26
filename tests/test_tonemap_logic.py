@@ -142,7 +142,8 @@ class TonemapLogicTest(unittest.TestCase):
 
     def test_input_bars(self):
         for n in ('letterbox', 'held_bars_cheap', 'subtitle_bottom_only', 'opens_up', 'pillarbox',
-                  'black_frame', 'after_black', 'new_size', 'never_counted', 'off'):
+                  'black_frame', 'after_black', 'new_size', 'frame_packed_first_eye', 'frame_packed_sizes',
+                  'never_counted', 'off'):
             with self.subTest(n):
                 self.check(n)
 

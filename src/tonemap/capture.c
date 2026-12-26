@@ -289,22 +289,24 @@ static void measure(const struct pend *p)
 			u16 blk[4] = { 0, 0, 0, 0 };
 			int cr, cg, cb;
 
-			u8 c0 = 0, c1 = 0, cp = 0, cn = 0, yp = 0, yn = 0;
+			int c0 = 0, c1 = 0, cp = 0, cn = 0, yp = 0, yn = 0, ty0 = 0, ty1 = 0;
 
-			if (p->tunnel) {	/* the pair as Y0 Cb Y1 Cr */
-				c0 = row[tun_at(x * 3)];
-				c1 = row[tun_at(x * 3 + 3)];
+			if (p->tunnel) {	/* the pair as Y0 Cb Y1 Cr, 12 bits */
+				tun_px(row, x, &c0, &ty0);
+				tun_px(row, x + 1, &c1, &ty1);
 				/* the samples of the other kind either side (tun_rgb) */
-				tun[0] = row[tun_at(x * 3 + 1)];
-				tun[1] = cr_first ? c1 : c0;
-				tun[2] = row[tun_at(x * 3 + 4)];
-				tun[3] = cr_first ? c0 : c1;
-				cp = x ? row[tun_at(x * 3 - 3)] : c1;
-				yp = x ? row[tun_at(x * 3 - 2)] : tun[2];
-				cn = x + 2 < p->w ? row[tun_at(x * 3 + 6)] : c0;
-				yn = x + 2 < p->w ? row[tun_at(x * 3 + 7)] : tun[0];
+				cp = c1; yp = ty1; cn = c0; yn = ty0;
+				if (x)
+					tun_px(row, x - 1, &cp, &yp);
+				if (x + 2 < p->w)
+					tun_px(row, x + 2, &cn, &yn);
+				/* the lanes' means: the top 8 bits */
+				tun[0] = ty0 >> 4;
+				tun[1] = (cr_first ? c1 : c0) >> 4;
+				tun[2] = ty1 >> 4;
+				tun[3] = (cr_first ? c0 : c1) >> 4;
 				m = tun; yi = 0; ui = 1; y2 = 2; vi = 3;
-				tun_rgb(tun[0], c0, c1, tun[2], cp, yp, cr_first, &cr, &cg, &cb);
+				tun_rgb(ty0, c0, c1, ty1, cp, yp, cr_first, &cr, &cg, &cb);
 			} else {
 				if (p->p10) {	/* a pair of the copy's pixels, as Y0 Cb Y1 Cr, 10 bits */
 					u32 kk = min_t(u32, k, y1 - y);
@@ -327,7 +329,7 @@ static void measure(const struct pend *p)
 			if (luma_row && !(((x - x0) / bp) & 2))
 				r->lhist[lbin_of(cr, cg, cb)]++;
 			if (p->tunnel)
-				tun_rgb(tun[2], c1, c0, tun[0], cn, yn, !cr_first, &cr, &cg, &cb);
+				tun_rgb(ty1, c1, c0, ty0, cn, yn, !cr_first, &cr, &cg, &cb);
 			else if (p->p10)
 				rgb_fine(2 * blk[2], 2 * blk[1], 2 * blk[3], &cr, &cg, &cb);
 			else

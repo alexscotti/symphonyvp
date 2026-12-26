@@ -98,13 +98,12 @@ int main(void)
 			late += (int)bin_of(r, g, b) < min((c - 64) * 128 / 876, 127);
 		}
 		CHECK("rgb_fine_grey_exact", !bad && late > 200, "%d codes in another bin; 8 bits late on %d", bad, late);
-		/* 8 bits cut from a finer code: the middle of what they can be */
-		rgb_cut(150, 100, 160, &r, &g, &b);
-		{
-			int r2, g2, b2;
+		{	/* a pixel of the tunnel's copy: chroma's and luma's top 8 bits, then the low 4 of each */
+			u8 w[8] = { 0, 0, 0, 0, 0, 0xa7, 0x96, 0x80 };	/* bytes 0 1 2 are w[7] w[6] w[5] */
+			int cc, yy;
 
-			rgb_fine(2 * 601 + 1, 2 * 401 + 1, 2 * 641 + 1, &r2, &g2, &b2);
-			CHECK("rgb_cut_is_the_middle", r == r2 && g == g2 && b == b2, "%d %d %d", r, g, b);
+			tun_px(w, 0, &cc, &yy);
+			CHECK("tun_px_12_bits", cc == 0x80a && yy == 0x967, "%x %x", cc, yy);
 		}
 	}
 	{
@@ -126,25 +125,25 @@ int main(void)
 		CHECK("tun_copy quarter", !tun_copy_ok(4096, 1024, 3072) && !tun_copy_ok(3840, 960, 2880), "a quarter taken");
 		/* the AM9's LLDV menu (2026-12-19), copy bytes: blue Y 78 Cb 164, white text Y 150 Cb 128, Cr 128 */
 		int r, g, b, r2, g2, b2;
-		rgb_cut(150, 128, 128, &r2, &g2, &b2);
-		tun_rgb(150, 128, 164, 78, 128, 151, 1, &r, &g, &b);	/* Cr its own; blue one side, white the other */
+		rgb_fine(1200, 1024, 1024, &r2, &g2, &b2);
+		tun_rgb(2400, 2048, 2624, 1248, 2048, 2416, 1, &r, &g, &b);	/* Cr its own; blue one side, white the other */
 		CHECK("tun_edge_takes_the_same_surface", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, white %u",
 		      bin_of(r, g, b), bin_of(r2, g2, b2));
-		tun_rgb(150, 128, 128, 151, 164, 78, 1, &r, &g, &b);
+		tun_rgb(2400, 2048, 2048, 2416, 2624, 1248, 1, &r, &g, &b);
 		CHECK("tun_edge_either_order", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u", bin_of(r, g, b));
-		tun_rgb(150, 128, 150, 110, 154, 100, 1, &r, &g, &b);	/* a thin stroke: both sides edge pixels */
+		tun_rgb(2400, 2048, 2400, 1760, 2464, 1600, 1, &r, &g, &b);	/* a thin stroke: both sides edge pixels */
 		CHECK("tun_thin_stroke_no_colour_borrowed", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, white %u",
 		      bin_of(r, g, b), bin_of(r2, g2, b2));
-		tun_rgb(78, 164, 128, 79, 128, 77, 0, &r, &g, &b);	/* the blue itself: Cb its own */
-		rgb_cut(78, 164, 128, &r2, &g2, &b2);
+		tun_rgb(1248, 2624, 2048, 1264, 2048, 1232, 0, &r, &g, &b);	/* the blue itself: Cb its own */
+		rgb_fine(624, 1312, 1024, &r2, &g2, &b2);
 		CHECK("tun_own_sample_kept", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, blue %u",
 		      bin_of(r, g, b), bin_of(r2, g2, b2));
-		tun_rgb(150, 128, 160, 146, 160, 155, 0, &r, &g, &b);	/* inside a red area: its Cr */
-		rgb_cut(150, 128, 160, &r2, &g2, &b2);
+		tun_rgb(2400, 2048, 2560, 2336, 2560, 2480, 0, &r, &g, &b);	/* inside a red area: its Cr */
+		rgb_fine(1200, 1024, 1280, &r2, &g2, &b2);
 		CHECK("tun_area_colour_kept", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, red %u",
 		      bin_of(r, g, b), bin_of(r2, g2, b2));
-		tun_rgb(150, 128, 160, 150, 120, 150, 0, &r, &g, &b);	/* two surfaces alike in luma: the smaller */
-		rgb_cut(150, 128, 120, &r2, &g2, &b2);
+		tun_rgb(2400, 2048, 2560, 2400, 1920, 2400, 0, &r, &g, &b);	/* two surfaces alike in luma: the smaller */
+		rgb_fine(1200, 1024, 960, &r2, &g2, &b2);
 		CHECK("tun_smaller_of_two", bin_of(r, g, b) == bin_of(r2, g2, b2), "bin %u, %u", bin_of(r, g, b),
 		      bin_of(r2, g2, b2));
 		CHECK("tun_copy shape", !tun_copy_ok(3840, 1280, 3832) && !tun_copy_ok(3840, 1280, 3844) &&

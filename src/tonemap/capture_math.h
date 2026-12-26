@@ -21,7 +21,13 @@ static inline void rgb_of(int y, int u, int v, int *r, int *g, int *b)
 }
 
 /* The same from finer codes: `y2`, `cb2`, `cr2` in halves of a 10-bit code
- * (luma 128 to 1880, chroma about 1024). */
+ * (luma 128 to 1880, chroma about 1024). Until 2026-12-26 a frame stored
+ * with more bits was converted from their top 8, the rest cut off. Measured
+ * on the Cube that day (a flat grey HDR10 picture stepping one 10-bit code
+ * every 4 frames, each side's histogram bin by frame): the HDR2 block's
+ * histogram changes bin at the exact code (bin b from luma 64 + 6.84 b), and
+ * the capture came 2 codes later: its peak read 0.3 of a bin low on grey
+ * and, with both colour differences cut too, 0.68 on a film, 5 % in nits. */
 static inline void rgb_fine(int y2, int cb2, int cr2, int *r, int *g, int *b)
 {
 	/* 65536 / 876 a 10-bit luma code, 65536 / 896 a chroma code; here by half codes, in 1/256 */
@@ -31,20 +37,6 @@ static inline void rgb_fine(int y2, int cb2, int cr2, int *r, int *g, int *b)
 	*r = Y + (int)(((s64)Cr * 96639) >> 16);
 	*g = Y - (int)(((s64)Cb * 10784) >> 16) - (int)(((s64)Cr * 37444) >> 16);
 	*b = Y + (int)(((s64)Cb * 123299) >> 16);
-}
-
-/* ... and from 8-bit codes that are a finer code's top 8 bits, the rest cut
- * off (the 12-bit tunnel's copy): what was cut is 1.5 of a 10-bit code on
- * average, and is put back. Measured on the Cube 2026-12-26 (a flat grey
- * HDR10 picture stepping one 10-bit code every 4 frames, each side's
- * histogram bin by frame): the HDR2 block's histogram changes bin at the
- * exact code (bin b from luma 64 + 6.84 b), and the capture, converting the
- * cut 8 bits as they were, 2 codes later: its peak read 0.3 of a bin low on
- * grey and, with both colour differences cut too, 0.68 on a film, 5 % in
- * nits. */
-static inline void rgb_cut(int y, int u, int v, int *r, int *g, int *b)
-{
-	rgb_fine(8 * y + 3, 8 * u + 3, 8 * v + 3, r, g, b);
 }
 
 /* One pixel of the 12-bit tunnel's copy to R'G'B'. The copy keeps every third
@@ -60,18 +52,19 @@ static inline void rgb_cut(int y, int u, int v, int *r, int *g, int *b)
  * so each pixel still measures its own one exactly. On film (Bullet Train,
  * 10 frames) the share of pixels above 200-500 nits was the same with and
  * without the rule. */
-#define TUN_NEAR 8
+#define TUN_NEAR (8 * 16)
+/* ... all in 12-bit codes (tun_px). */
 static inline void tun_rgb(int y, int own, int a, int ya, int b, int yb, bool own_cr,
 			   int *r, int *g, int *bl)
 {
 	int r2, g2, b2, best = -1;
 
 	if (abs(ya - y) <= TUN_NEAR) {
-		rgb_cut(y, own_cr ? a : own, own_cr ? own : a, r, g, bl);
+		rgb_fine(y >> 1, (own_cr ? a : own) >> 1, (own_cr ? own : a) >> 1, r, g, bl);
 		best = max(*r, max(*g, *bl));
 	}
 	if (abs(yb - y) <= TUN_NEAR) {
-		rgb_cut(y, own_cr ? b : own, own_cr ? own : b, &r2, &g2, &b2);
+		rgb_fine(y >> 1, (own_cr ? b : own) >> 1, (own_cr ? own : b) >> 1, &r2, &g2, &b2);
 		if (best < 0 || max(r2, max(g2, b2)) < best) {
 			*r = r2;
 			*g = g2;
@@ -80,7 +73,7 @@ static inline void tun_rgb(int y, int own, int a, int ya, int b, int yb, bool ow
 		}
 	}
 	if (best < 0)
-		rgb_cut(y, own_cr ? 128 : own, own_cr ? own : 128, r, g, bl);
+		rgb_fine(y >> 1, own_cr ? 1024 : own >> 1, own_cr ? own >> 1 : 1024, r, g, bl);
 }
 
 /* The 12-bit tunnel's copy is stored in 8-byte words, last byte first: where
@@ -88,6 +81,18 @@ static inline void tun_rgb(int y, int own, int a, int ya, int b, int yb, bool ow
 static inline unsigned int tun_at(unsigned int p)
 {
 	return (p & ~7u) | (7 - (p & 7));
+}
+
+/* Pixel `px` of a line of the tunnel's copy: its chroma sample and its luma,
+ * 12-bit codes. Three bytes a pixel: the chroma sample's top 8 bits, luma's
+ * top 8, then the low 4 bits of each, chroma's in the high half (as a
+ * standard Dolby Vision frame is stored: capture_dv). */
+static inline void tun_px(const u8 *row, u32 px, int *c, int *y)
+{
+	u32 m = row[tun_at(px * 3 + 2)];
+
+	*c = row[tun_at(px * 3)] << 4 | m >> 4;
+	*y = row[tun_at(px * 3 + 1)] << 4 | (m & 15);
 }
 
 /* A whole 10-bit 4:2:2 frame (1080p and smaller, not compressed): a pixel
@@ -147,7 +152,7 @@ static inline void p10_pair(const u8 *row, u32 p, u32 *four)
  * tunnel has; 2 by 2 for 1080p), `x` its first pixel (even), `row` its
  * first line, `stride` bytes a line. Y0 is the mean luma of the block's left
  * half, Y1 of its right, Cb and Cr the means of all its pairs, as 10-bit
- * codes (until 2026-12-26 their top 8 bits: rgb_cut's note). */
+ * codes (until 2026-12-26 their top 8 bits: rgb_fine's note). */
 static inline void p10_block(const u8 *row, u32 stride, u32 x, u32 pairs, u32 lines, u16 *four)
 {
 	u32 s[4] = { 0, 0, 0, 0 }, v[4], i, j, half = pairs * lines, n = pairs * lines;

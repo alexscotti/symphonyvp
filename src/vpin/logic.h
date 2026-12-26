@@ -362,6 +362,37 @@ static inline int fp422_step(struct fp422 *f, int started, int frame_packed, int
 	return 0;
 }
 
+/* Is there a picture on the input? For vpapi's status (vpin's INPUT_PRESENT).
+ * The receiver's own report keeps the last picture's size, rate and kind
+ * after its signal has gone, and the status went on naming that picture as
+ * present with no signal at all. Said absent only once the
+ * signal has been out for PRESENT_LOST_S: a source changing its mode is out
+ * for a second or two, and that is not a picture gone. */
+#define PRESENT_LOST_S 3.0
+
+struct present {
+	int said;		/* 0 nothing yet, 1 present, 2 absent */
+	double out_since;	/* the signal not stable since (0: it is) */
+};
+
+/* 1: say present now; 0: say absent now; -1: nothing new */
+static inline int present_step(struct present *p, int stable, double t)
+{
+	if (stable) {
+		p->out_since = 0;
+		if (p->said == 1)
+			return -1;
+		p->said = 1;
+		return 1;
+	}
+	if (p->out_since == 0)
+		p->out_since = t;
+	if (p->said == 2 || t - p->out_since < PRESENT_LOST_S)
+		return -1;
+	p->said = 2;
+	return 0;
+}
+
 /* The picture as early as it can be, while nothing is looked ahead (Low
  * Latency, Bypass: tonemap.ko's lookahead 0). vdin calls a frame good only
  * once the next has arrived (skip_vf_num 1) and the video layer waits for

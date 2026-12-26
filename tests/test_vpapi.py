@@ -1031,6 +1031,11 @@ def test_input_depth_of_422_is_the_links_12_bits(monkeypatch):
     assert vpapi.input_signal()['depth'] == 10
     files['/sys/class/hdmirx/hdmirx0/info'] = info % ('0-RGB', '8')
     assert vpapi.input_signal()['depth'] == 8
+    # the receiver still names the last picture after its signal has gone: vpin's word decides
+    files['/run/symphonyvp/input_present'] = '0\n'
+    assert vpapi.input_signal() == {'present': False}
+    files['/run/symphonyvp/input_present'] = '1\n'
+    assert vpapi.input_signal()['present'] is True
 
 
 def test_an_sdr_input_has_no_hdr_metadata(monkeypatch):

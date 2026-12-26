@@ -308,6 +308,7 @@ static void route_dv_to_video(void)
 #define DV_META "/sys/module/tonemap/parameters/dv_meta"
 #define DV_META_STATE "/sys/module/tonemap/parameters/dv_meta_state"
 #define DV_DBG_MASK "/sys/module/aml_media/parameters/dv_dbg_mask"	/* vdin: bit 7 marks DV frames' CRC held (logic.h, dv_crc_mask) */
+#define INPUT_PRESENT "/run/symphonyvp/input_present"	/* to vpapi: "1" a picture on the input, "0" none (logic.h, present_step) */
 #define DV_PICTURE "/run/symphonyvp/dv_picture"	/* to vpapi: "ok", "damaged" or "no_metadata" (logic.h, dv_word) */
 #define GEOMETRY "/run/symphonyvp/geometry"
 #define VIDEO_AXIS "/sys/class/video/axis"
@@ -1420,6 +1421,7 @@ int main(int argc, char **argv)
 	route_to_video();
 	route_dv_to_video();
 	unlink(DV_PICTURE);	/* an earlier run's word on an earlier picture */
+	unlink(INPUT_PRESENT);
 	/* The console off first: blanking fb0 turns the graphics layer off, so
 	 * it comes before this process claims the layer (below, the fixed mode
 	 * too, and at every output mode set). */
@@ -1478,6 +1480,7 @@ int main(int argc, char **argv)
 	int cap_tvled = 0;		/* standard Dolby Vision, its metadata read (dvmeta.c) */
 	struct dvfix dvf = { 0 };
 	int dv_said = 0;		/* DV_PICTURE holds: 0 nothing, 1 ok, 2 damaged */
+	struct present present = { 0 };
 	f422.flagged = access(FP422_FLAG, F_OK) == 0;	/* a restart mid-3D: cleared at the next 2D */
 	double next_clock_read = 0;
 	int clock_hz = 0;
@@ -1494,6 +1497,20 @@ int main(int argc, char **argv)
 			continue;
 		}
 		int stable = info.status == TVIN_SIG_STATUS_STABLE && info.fmt != TVIN_SIG_FMT_NULL;
+		{
+			int say = present_step(&present, stable, now_s());
+
+			if (say >= 0) {
+				int pfd = open(INPUT_PRESENT, O_WRONLY | O_CREAT | O_TRUNC, 0644);	/* write_file is for sysfs: no create */
+
+				if (pfd < 0 || write(pfd, say ? "1\n" : "0\n", 2) != 2)
+					logf_("vpin: %s: %s", INPUT_PRESENT, strerror(errno));
+				if (pfd >= 0)
+					close(pfd);
+				if (!say)
+					logf_("vpin: no picture on the input for %.0f s: the status says none", PRESENT_LOST_S);
+			}
+		}
 		int changed = info.fmt != cur.fmt || info.status != cur.status ||
 			      info.cfmt != cur.cfmt || info.signal_type != cur.signal_type ||
 			      info.fps != cur.fps;

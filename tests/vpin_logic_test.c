@@ -194,6 +194,21 @@ int main(void)
 		      "%d %d %d %d %d %d %d", a, up, b, c, d, f, g);
 	}
 	{
+		struct present p = { 0 };
+		int a = present_step(&p, 1, 10);		/* a picture: said */
+		int b = present_step(&p, 1, 11);
+		int c = present_step(&p, 0, 12);		/* a mode change: out for 2 s, nothing said */
+		int d = present_step(&p, 0, 14), e = present_step(&p, 1, 14.1);
+		int f = present_step(&p, 0, 20), g = present_step(&p, 0, 22.9);	/* gone: said after 3 s, once */
+		int h = present_step(&p, 0, 23), i = present_step(&p, 0, 500);
+		int j = present_step(&p, 1, 501);		/* back */
+		struct present q = { 0 };			/* started with no signal */
+		int k = present_step(&q, 0, 5), l = present_step(&q, 0, 8.1);
+		CHECK("present_step", a == 1 && b == -1 && c == -1 && d == -1 && e == -1 && f == -1 && g == -1 &&
+		      h == 0 && i == -1 && j == 1 && k == -1 && l == 0,
+		      "%d %d %d %d %d %d %d %d %d %d %d %d", a, b, c, d, e, f, g, h, i, j, k, l);
+	}
+	{
 		struct fp422 f = { 0 };
 		int a = fp422_step(&f, 1, 1, 1, 100);		/* 3D 4:2:2 captured: set */
 		int b = fp422_step(&f, 0, 0, 0, 101);		/* the re-announce: capture restarts */

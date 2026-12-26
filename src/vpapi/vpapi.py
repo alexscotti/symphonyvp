@@ -1413,8 +1413,16 @@ def dv_picture():
     return {'dolby_vision_picture': word} if word in ('ok', 'damaged', 'no_metadata') else {}
 
 
+INPUT_PRESENT = '/run/symphonyvp/input_present'
+
+
 def input_signal():
     """The HDMI input as the receiver reports it (absent fields: unknown)."""
+    # The receiver keeps the last picture's size, rate and kind after its signal
+    # has gone: vpin says when there has been none for some seconds ("0"). No
+    # word from it yet: the receiver's report as it is.
+    if (read_text(INPUT_PRESENT) or '').strip() == '0':
+        return {'present': False}
     t = read_text('/sys/class/hdmirx/hdmirx0/info') or ''
     def field(name):
         m = re.search(r'^' + re.escape(name) + r':\s*(.+)$', t, re.M)

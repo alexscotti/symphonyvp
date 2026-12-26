@@ -17,7 +17,7 @@ out and the Cube starts Fire OS as before.
 - **Your source and display**: a disc or media player, and a TV or projector.
   Two HDMI cables: source to the Cube, Cube to the display (or to your AV
   receiver).
-- **Optional: a Raspberry Pi 3B with an SD card**, to run
+- **Optional: a Raspberry Pi 3B+ or 4 with an SD card**, to run
   [dnsblock](https://github.com/alexscotti/dnsblock). It is a simple way to
   keep Fire OS from updating before the unlock. You do not need it if you can
   block DNS lookups on your own network (section 2).
@@ -68,8 +68,10 @@ Ethernet or Wi-Fi.
 
 **With dnsblock.** [dnsblock](https://github.com/alexscotti/dnsblock) is an
 optional utility that makes this simpler if you cannot, or would rather not,
-change your own network. It is an SD card image that turns a Raspberry Pi 3B
-into a Wi-Fi hotspot with these names already blocked.
+change your own network. It is an SD card image that turns a Raspberry Pi into
+a Wi-Fi hotspot with these names already blocked. It has been tested on a
+Raspberry Pi 3B+ and a Raspberry Pi 4. Use version 1.1 or later: 1.0 can be very
+slow where Wi-Fi channel 6 is crowded.
 
 1. Set up dnsblock as its page describes.
 2. Leave the Cube's Ethernet unplugged. When Fire OS asks for a network, choose

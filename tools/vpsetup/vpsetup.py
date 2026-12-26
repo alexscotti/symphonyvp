@@ -469,7 +469,7 @@ class SetupApp:
              "you connect the Cube to a network, block these names in your "
              "router or DNS server:\n"
              + ", ".join(UPDATE_SERVERS) + "\n"
-             "Or use dnsblock, an optional Raspberry Pi 3B Wi-Fi hotspot that "
+             "Or use dnsblock, an optional Raspberry Pi 3B+ or 4 Wi-Fi hotspot that "
              f"already blocks them: {DNSBLOCK_URL}\n"
              "With dnsblock, leave the Cube's Ethernet unplugged, and join "
              "the Cube and this computer to its hotspot."),

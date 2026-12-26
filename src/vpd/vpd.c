@@ -944,7 +944,7 @@ struct engine {
 	double s_cavg;			/* the curve's average (curve_avg_pq), smoothed the same way */
 	uint64_t last_ns;		/* the last measured frame's time (a gap: start afresh) */
 	int lldv_quiet;			/* another engine counts these pictures for the LLDV target */
-	uint32_t dv_max;		/* the shot peak the last frame carried (0: none) */
+	uint32_t dv_shot;		/* the last frame's shot (dv_shot_of; 0: it carried none) */
 	uint32_t hp_scene;		/* an HDR10+ input: the last frame's scene (hp_scene_of; 0: none) */
 	double hp_top;			/* ... its scene's peak in force (PQ; 0: none), eased inside a shot */
 	double hpc[HPC_N];		/* ... and the film's curve in force (frame_hpc, eased inside a shot) */
@@ -972,6 +972,8 @@ struct step {
 	int pic_cut;		/* PICTURE_CUT's test said cut (engine.defer: not acted on; the look-ahead's fallback) */
 	int meta_scenes;	/* the picture's metadata gives its scenes, none are detected (meta_detect 0) */
 	int gap;		/* a gap in the frames, or the picture's metadata changing scene: cut at once */
+	int peak_meta;		/* the peak is the picture's metadata's (a Dolby Vision shot's, an HDR10+ scene's), not measured */
+	double cap_pq;		/* the most the measured peak may be (Source Peak Limit, an LLDV target; 0: no limit) */
 };
 
 static void make_curve(const struct opts *o, const struct pl_tone_map_function *fn, double out_scale,
@@ -1327,6 +1329,29 @@ static void opts_trim(struct opts *ob, const struct step *st)
 	ob->trim_own = st->trim[6];
 }
 
+/* A standard Dolby Vision frame's shot, as a number that changes when its
+ * figures or its trims do (never 0). The max alone does not tell two shots
+ * apart: a new shot can keep the last one's max and have other trims, and
+ * was then eased into at the governor's pace where it should have been taken
+ * at once. */
+static uint32_t dv_shot_of(const struct vp_tm_frame *f)
+{
+	uint32_t x = 2166136261u;
+
+#define DV_MIX(v) (x = (x ^ (uint32_t)(v)) * 16777619u)
+	DV_MIX(f->dv_min);
+	DV_MIX(f->dv_max);
+	DV_MIX(f->dv_avg);
+	for (unsigned i = 0; i < VP_TM_TRIMS && i < f->dv_trims; i++)
+		for (unsigned k = 0; k < 6; k++)
+			DV_MIX(f->dv_trim[i][k]);
+	for (unsigned i = 0; i < VP_TM_L8S; i++)
+		for (unsigned k = 0; k < 8; k++)
+			DV_MIX(f->dv_l8[i][k]);
+#undef DV_MIX
+	return x ? x : 1;
+}
+
 #define HP_SOFT 0x8000		/* vp_tm_hp.flags, set here only: these figures began inside a shot */
 #define HP_PEAK_STEP 16		/* nits: an HDR10+ figure's step */
 #define HP_PEAK_TOP (255 * HP_PEAK_STEP)
@@ -1379,14 +1404,16 @@ static int engine_frame(struct engine *e, const struct opts *o,
 		lim = o->lldv_target * LLDV_OVER;
 	if (lim >= META_MIN_NITS && lim <= 10000) {
 		double cap = nits_to_pq(lim);
+		r->cap_pq = cap;
 		r->peak_pq = fmin(r->peak_pq, fmax(cap, peak_floor(o)));
 		r->raw_peak_pq = fmin(r->raw_peak_pq, cap);
 	}
 	/* A standard Dolby Vision picture says how bright its shot gets (its
 	 * metadata's level 1 max, a 12-bit PQ code, the same for every frame of the
 	 * shot): that is the peak, known from the shot's first frame and steady
-	 * through it, where the measured peak moves with every frame. The figure
-	 * changing is a new shot: nothing is carried over. The average is still
+	 * through it, where the measured peak moves with every frame. The shot's
+	 * figures or trims changing is a new shot (dv_shot_of): nothing is carried
+	 * over. The average is still
 	 * the measured one (the picture's own does not follow the frames). */
 	int dv_cut = 0;
 	if (o->dv_peak > 0 && f->dv_max > 0 && f->dv_max <= 4095) {
@@ -1394,11 +1421,14 @@ static int engine_frame(struct engine *e, const struct opts *o,
 
 		r->peak_pq = fmax(shot, peak_floor(o));
 		r->raw_peak_pq = shot;
+		r->peak_meta = 1;
 		r->meta_scenes = o->meta_detect <= 0;
-		dv_cut = e->dv_max && e->dv_max != f->dv_max;
-		e->dv_max = f->dv_max;
+		uint32_t shot_now = dv_shot_of(f);
+
+		dv_cut = e->dv_shot && e->dv_shot != shot_now;
+		e->dv_shot = shot_now;
 	} else {
-		e->dv_max = 0;
+		e->dv_shot = 0;
 	}
 	/* An HDR10+ input says the same of its scene: the value 99.98 % of the
 	 * scene's pixels stay under (16 nits a step, rounded to the nearest: the
@@ -1422,6 +1452,7 @@ static int engine_frame(struct engine *e, const struct opts *o,
 				e->hp_top += (1 - exp(-1 / o->smoothing)) * (top - e->hp_top);
 			r->peak_pq = fmax(e->hp_top, peak_floor(o));
 			r->raw_peak_pq = e->hp_top;
+			r->peak_meta = 1;
 		} else {
 			e->hp_top = 0;
 		}
@@ -1748,7 +1779,8 @@ static void curve_params(const struct opts *o, const struct pl_tone_map_function
 /* A display's black above zero lifts the curve's shadows: the curve maps
  * into the display's range from its black up, and with black at 0.005 nits
  * bt2390 gives 1.5 times the input at 0.1 nits and 2.4 times at 0.014, for
- * any source peak, average and display peak (with black 0: none). The gains
+ * any source peak, average and display peak (with black 0: none; the spline's
+ * lift changes with the scene, below). The gains
  * never reached that (output_scale took the settings' own lifts alone;
  * measured on the Cube 2026-12-15: with room the picture came out 1.5 of
  * 255 code values brighter below code 16). The room for it: the curve
@@ -1775,10 +1807,23 @@ static void curve_room_set(const struct opts *o)
 	ob.hp_plain = 0;
 	memset(ob.dvc, 0, sizeof(ob.dvc));
 	/* (an HDR10+ scene's own curve has its own room: hp_room_frame) */
-	curve_params(&ob, fn, 1000, nits_to_pq(10), &p);
-	for (int i = 1; i < VP_TM_POINTS; i++)
-		if (x_nits[i] >= from && x_nits[i] <= o->display_peak / 4)
-			room = fmax(room, curve_sample(&ob, &p, x_nits[i]) / x_nits[i]);
+	/* The lift is not the same for every scene with every curve: the
+	 * spline's is largest for a scene that fits the display (1.5 times its
+	 * input at 0.1 nits on a 200-nit display, 1.1 for a scene of 1000 nits),
+	 * and room for the one scene left the other 14 % dark there (2026-12-25).
+	 * So the most over scenes that fit, of 1000 and of 4000 nits, dark and
+	 * mid-toned. */
+	{
+		static const double peaks[3] = { 0, 1000, 4000 }, avgs[2] = { 1, 10 };
+
+		for (int k = 0; k < 3; k++)
+			for (int a = 0; a < 2; a++) {
+				curve_params(&ob, fn, peaks[k] > 0 ? peaks[k] : o->display_peak, nits_to_pq(avgs[a]), &p);
+				for (int i = 1; i < VP_TM_POINTS; i++)
+					if (x_nits[i] >= from && x_nits[i] <= o->display_peak / 4)
+						room = fmax(room, curve_sample(&ob, &p, x_nits[i]) / x_nits[i]);
+			}
+	}
 	if (dv_input) {
 		/* The picture is mapped with Dolby's own curve (dv_room_frame): the
 		 * room is that curve's, so the settings' curve, which it replaces,
@@ -1888,7 +1933,11 @@ static double trim_need(const struct opts *o, const double t[TRIM_N])
 
 	if (t[0] == 1 && t[1] == 0 && t[2] == 1)
 		return 1;
-	for (double y = o->display_peak / 10000; y < o->display_peak; y *= 1.25)
+	/* (not below the display's black: trimmed() never gives less than that,
+	 * so an output under it read as lifted, by black over itself, and a
+	 * trim that only darkens asked for room: 2x on a 140-nit display with
+	 * black at 0.02, kept for the whole film) */
+	for (double y = fmax(o->display_peak / 10000, o->display_black); y < o->display_peak; y *= 1.25)
 		need = fmax(need, trimmed(o, t, y) / y);
 	/* in steps, so trims that differ a little share one output curve */
 	return fmin(TRIM_ROOM_MAX, pow(2, ceil(log2(need) * 4 - 1e-9) / 4));
@@ -1936,13 +1985,22 @@ static double lifted(const struct opts *o, double nits, double y)
 	return fmin(o->display_peak, o->display_black + (y - o->display_black) * pow(2, o->shadow_lift * w));
 }
 
-/* The curve `p` (curve_params) at `nits` of input: exposure, the tone curve,
- * Shadow Lift. Output in nits. */
-static double curve_sample(const struct opts *o, const struct curve *p, double nits)
+/* The curve `p` (curve_params) at `nits` of input before any trim: exposure,
+ * the tone curve, Shadow Lift. Output in nits; Dolby's curve may be above the
+ * display's peak here (dv_sample). */
+static double curve_untrimmed(const struct opts *o, const struct curve *p, double nits)
 {
 	double in = fmin(nits * expo_of(o), 10000);
-	double y = lifted(o, nits, p->dv ? pq_to_nits(dv_sample(p, nits_to_pq(in))) :
-				  pl_tone_map_sample((float)in, &p->p));
+
+	return lifted(o, nits, p->dv ? pq_to_nits(dv_sample(p, nits_to_pq(in))) :
+				 pl_tone_map_sample((float)in, &p->p));
+}
+
+/* The curve `p` (curve_params) at `nits` of input: exposure, the tone curve,
+ * Shadow Lift, the picture's trim. Output in nits. */
+static double curve_sample(const struct opts *o, const struct curve *p, double nits)
+{
+	double y = curve_untrimmed(o, p, nits);
 
 	if (o->trim_s != 1 || o->trim_o != 0 || o->trim_p != 1) {
 		/* The picture's trim (dv_trim): slope, offset and power on the
@@ -2073,15 +2131,20 @@ static void make_curve(const struct opts *o, const struct pl_tone_map_function *
 			 * that room, so the picture with the trim is the picture
 			 * without it, trimmed, and nothing else changes in the
 			 * shadows (where the curve asks for more than the gains reach
-			 * on any display: bt2390 at 0.01 nits, 2.8 times its input). */
-			struct opts on = *o;
+			 * on any display: bt2390 at 0.01 nits, 2.8 times its input).
+			 * The trim comes before the display's limit, as in curve_sample:
+			 * limited first, Dolby's curve above a shot's max (a clip trim
+			 * puts that below the picture's) stopped at the trimmed peak,
+			 * 116 nits of 200 for a slope of 0.9, where the same shot
+			 * without the room reached white. */
 			double t[TRIM_N] = { o->trim_s, o->trim_o, o->trim_p, 1, 0, 0, o->trim_own };
 
-			on.trim_s = 1; on.trim_o = 0; on.trim_p = 1;
-			y = fmin(curve_sample(&on, &p, x_nits[i]),
+			y = fmin(curve_untrimmed(o, &p, x_nits[i]),
 				 x_nits[i] * VP_TM_GAIN_MAX / VP_TM_GAIN_ONE * trim_base_scale * o->display_peak / 10000);
 			if (t[0] != 1 || t[1] != 0 || t[2] != 1)
 				y = trimmed(o, t, y);
+			else if (p.dv)
+				y = fmin(y, o->display_peak);
 		}
 		double g = y / o->display_peak / out_scale * 10000 / x_nits[i] * VP_TM_GAIN_ONE;
 		/* a whole number: at white, the next one up (the output curve stops at
@@ -2151,6 +2214,10 @@ struct la {
 	unsigned int seg;
 	unsigned int scene;
 	double fall_pk, fall_rk;
+	double under;			/* what the capture reads the scene's peak short by (la_shown), PQ */
+	unsigned int under_scene;	/* ... the scene it was measured in */
+	int under_on;
+	double under_base;		/* ... and by what the film's frames so far have been, for a scene not yet counted */
 	double past_op, past_op_r;	/* the last frame out: its opened peak, not floored */	/* the fall after the scene's earlier peaks, at the last frame out (-1: none) */
 };
 
@@ -2409,6 +2476,71 @@ static double la_opened(const struct la *la, const struct opts *o, int d, unsign
 	return best >= 0 ? best : own;
 }
 
+/* ---- the capture's peak against the picture shown ----------------------------
+ *
+ * A captured frame is measured on a small copy of it (capture.c: 960 x 540,
+ * some 100000 samples), which reads the peak short where the bright parts
+ * are thin: lines of light a few pixels wide are averaged with the dark
+ * beside them when the copy is made. The curve is then made for a peak
+ * under the picture's, and what is brighter comes out white.
+ *
+ * The chip's count comes with each frame shown, some frames after the frame
+ * it is of (two, as a rule; not relied on: the count is
+ * matched to the captured frame it is most like, of the LA_UNDER_LAG before
+ * the frame shown, and to none when it is like none of them). What the
+ * capture read short on that frame, in PQ, is taken for its scene: at once
+ * when it is the scene's first, then with the Smoothing setting's filter. A
+ * frame leaving the window in that scene has it added to its peak (la_pop),
+ * within the frame's own limit (Source Peak Limit, an LLDV target). A
+ * scene's first frames leave before any count of it has come: they get what
+ * the film's frames so far have been short by (under_base). Not for a peak
+ * that is the picture's metadata's own. */
+#define LA_UNDER_LAG 4		/* frames a count may be behind the frame shown */
+#define LA_UNDER_FAR 0.2	/* hist_far: a count this far from every candidate is of none of them */
+#define LA_UNDER_MAX 0.08	/* PQ: the most believed (about 2x at 400 nits) */
+#define LA_UNDER_BASE 0.02	/* the film's own figure moves this share toward each frame's */
+
+static void la_shown(struct la *la, const struct opts *o, const struct vp_tm_frame *f)
+{
+	const struct la_frame *best = NULL;
+	double bd = LA_UNDER_FAR, pk, avg, act, shown, cap;
+
+	if (!f->seq)
+		return;
+	for (int d = -(int)la->past_count; d < (int)la->count; d++) {
+		const struct la_frame *x = la_at(la, d);
+
+		if (!x || !x->f.seq || f->seq - x->f.seq > LA_UNDER_LAG)	/* (a later frame: far above) */
+			continue;
+		double far = hist_far(f->hist, x->f.hist);
+
+		if (far < bd) {
+			bd = far;
+			best = x;
+		}
+	}
+	if (!best || best->st.peak_meta)
+		return;
+	if (!measure(f->hist, o->percentile, 0, &pk, &avg, &act, &shown) ||
+	    !measure(best->f.hist, o->percentile, 0, &pk, &avg, &act, &cap))
+		return;
+	double obs = fmin(fmax(shown - cap, 0), LA_UNDER_MAX);
+
+	la->under_base += LA_UNDER_BASE * (obs - la->under_base);
+	if (!la->under_on || best->scene != la->under_scene) {
+		if (la->under_on && (int)(best->scene - la->under_scene) < 0)
+			return;			/* an earlier scene's frame */
+		la->under_on = 1;
+		la->under_scene = best->scene;
+		la->under = obs;
+		return;
+	}
+	/* (the counts differ from frame to frame: a figure that rose half the way
+	 * to each moved the curve more inside shots and kept no more highlights
+	 * than this) */
+	la->under += (1 - exp(-1 / o->smoothing)) * (obs - la->under);
+}
+
 /* The oldest frame out of the window when more than `n` are queued (or any,
  * with flush): its peak (nits) and average (PQ) for the curve. */
 static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush,
@@ -2479,6 +2611,16 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 	la->past_op_r = own_r;
 	pk = fmax(pk, g);
 	rk = fmax(rk, gr);
+	/* what the capture reads this scene's peak short by (la_shown), within
+	 * the frame's own limit */
+	double under = la->under_on && out->scene == la->under_scene ? la->under : la->under_base;
+
+	if (under > 0 && !out->st.peak_meta) {
+		rk += under;
+		if (out->st.cap_pq > 0)
+			rk = fmin(rk, out->st.cap_pq);
+		pk = fmax(pk, rk);
+	}
 	*avg_pq = sum / m;
 	*peak_nits = fixed_of(o) > 0 ? fixed_of(o) : pq_to_nits(pk);
 	*raw_nits = pq_to_nits(rk);
@@ -2922,6 +3064,8 @@ static void replay_out(struct la *la, const struct opts *o, const struct pl_tone
 		/* the curve itself, at 50 nits of input (share of white): a step in it
 		 * inside a shot is a step in the picture */
 		printf(",\"c50\":%.4f", curve_out(&ob, fn, pk, avg, 50));
+		if (!x.st.peak_meta && (la->under_on || la->under_base > 0))	/* the capture's peak read short by this (la_shown), PQ */
+			printf(",\"un\":%.4f", la->under_on && x.scene == la->under_scene ? la->under : la->under_base);
 		/* the curve sent (governed): at 50 nits, and its largest change at a
 		 * level shown (asked for / sent), ln */
 		printf(",\"g50\":%.4f,\"graw\":%.4f,\"gstep\":%.4f", gov_out(&c, out_scale, 50), rs, ss);
@@ -3080,6 +3224,19 @@ static int replay(const char *path, const struct opts *o)
 				q = end;
 				while (*q == ',' || *q == ' ')
 					q++;
+			}
+		}
+		{
+			/* a recording made with the look-ahead holds both kinds: the
+			 * shown ones are the chip's counts (la_shown), not frames of
+			 * their own */
+			char *kp = json_val(line, "k"), *sq = json_val(line, "s");
+
+			if (sq)
+				f.seq = (uint32_t)strtoul(sq, NULL, 10);
+			if (la_n && kp && strtoul(kp, NULL, 10) == VP_TM_SHOWN) {
+				la_shown(&la, o, &f);
+				continue;
 			}
 		}
 		if (la_n) {
@@ -4267,6 +4424,8 @@ int main(int argc, char **argv)
 		}
 		light.shown_at = mono;		/* a frame the curve is applied to */
 		int ahead = o.lookahead > 0 && mono - captured_at < 1.0;
+		if (ahead)
+			la_shown(&la, &o, &f);	/* the chip's count of a frame the look-ahead measured */
 		if (ahead != la_active) {
 			la_active = ahead;
 			/* on: the frames captured before the first one shown keep

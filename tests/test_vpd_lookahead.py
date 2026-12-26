@@ -235,6 +235,41 @@ class LookaheadTest(unittest.TestCase):
             self.assertEqual(cuts(meta_detect=1), [40, 80], f'lookahead {la}')
             self.assertEqual(cuts(dv_peak=0), [40], f'lookahead {la}')
 
+    def test_dolby_shot_with_the_same_max(self):
+        # a new Dolby Vision shot whose level 1 max is the last shot's is a cut too: another average at
+        # frame 30, other trims at frame 60 (the max alone told neither from the shot before)
+        frames = [{'f': i, 't': i / 24, 'h': self.hist(b40=1000000, b70=3000), 'dvmin': 10, 'dvmax': 2800,
+                   'dvavg': 1200 if i < 30 else 1500, 'dvsm': 3079,
+                   'dvtr': [2081, 2048 if i < 60 else 1900, 2048, 2048, 2048, 2048]} for i in range(90)]
+        for la in (0, 21):
+            got = self.replay(la, frames)
+            self.assertEqual([i for i in sorted(got) if got[i]['cut']], [30, 60], f'lookahead {la}')
+
+    def test_peak_from_the_picture_shown(self):
+        # The capture reads a shot's peak short (bin 80 where the whole picture's is bin 86). The chip's
+        # count of each frame comes with the frame shown two after it ("k": 0): the curve's peak goes up
+        # to the picture's. The next shot, read right, is counted afresh: back to its own peak.
+        def nits(e):
+            m1, m2, c1, c2, c3 = 2610 / 16384, 2523 / 4096 * 128, 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+            x = e ** (1 / m2)
+            return 10000 * (max(x - c1, 0) / (c2 - c3 * x)) ** (1 / m1)
+        cap = lambda i: self.hist(b30=1000000, b80=3000) if i < 80 else self.hist(b50=1000000, b84=3000)
+        full = lambda i: self.hist(b30=1000000, b86=3000) if i < 80 else self.hist(b50=1000000, b84=3000)
+        frames = []
+        for i in range(160):
+            frames.append({'f': i, 't': i / 24, 'k': 1, 's': 1000 + i, 'h': cap(i)})
+            if i >= 12:         # frame i - 10 is shown, with the count of frame i - 12
+                frames.append({'f': i, 't': i / 24, 'k': 0, 's': 990 + i, 'h': full(i - 12)})
+        got = self.replay(10, frames)
+        self.assertEqual(sorted(got), list(range(160)), 'the shown records are not frames of their own')
+        self.assertAlmostEqual(got[0]['sp'], nits(81 / 128), delta=0.02 * nits(81 / 128))   # no count yet
+        self.assertAlmostEqual(got[60]['sp'], nits(87 / 128), delta=0.02 * nits(87 / 128))
+        self.assertEqual(got[80]['cut'], 1)
+        self.assertAlmostEqual(got[100]['sp'], nits(85 / 128), delta=0.02 * nits(85 / 128))
+        # the captured frames alone, as before: the capture's peak
+        alone = self.replay(10, [x for x in frames if x['k'] == 1])
+        self.assertAlmostEqual(alone[60]['sp'], nits(81 / 128), delta=0.02 * nits(81 / 128))
+
     def test_black_is_measured(self):
         # a shot fades to black, holds, and fades back in: black frames' zones are all 0 and measured;
         # no cut (taken as not measured, the fade-in fell back to PICTURE_CUT, a cut out of black)

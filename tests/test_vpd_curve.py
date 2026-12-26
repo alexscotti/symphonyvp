@@ -237,9 +237,38 @@ class CurveTest(unittest.TestCase):
         _, old = self.dump(4000, 50, display_peak=100, light=1, gain_min=64, display_black=0)
         self.assertEqual(self.at(old, 1500), self.at(old, 2500))
         # a display above 157 nits without light modulation never needed them: the same curve
-        _, a = self.dump(4000, 50, display_peak=200)
-        _, b = self.dump(4000, 50, display_peak=200, gain_min=64)
+        # (with no black: a display's black brings room for the curve's lift, and gains below 64 with it)
+        _, a = self.dump(4000, 50, display_peak=200, display_black=0)
+        _, b = self.dump(4000, 50, display_peak=200, gain_min=64, display_black=0)
         self.assertEqual([p['gain'] for p in a], [p['gain'] for p in b])
+    def test_room_for_the_curves_lift_in_any_scene(self):
+        # the spline lifts the shadows most in a scene that fits the display: the gains reach it there
+        # too (they did for a scene of 1000 nits alone, and this one came out 14 % dark at 0.1 nits)
+        for peak in (150, 1000, 4000):
+            _, pts = self.dump(peak, 10, display_peak=200, display_black=0.005, curve='spline')
+            for x in (0.06, 0.1, 0.2):
+                p = self.point(pts, x)
+                self.assertAlmostEqual(p['nits'], p['want'], delta=0.03 * p['want'], msg=f'scene {peak}, {x} nits')
+
+    def test_a_darkening_trim_needs_no_room(self):
+        # a trim that only darkens asks for no room in the shadows, whatever the display's black
+        for black in (0.005, 0.02, 0.05):
+            plain, _ = self.dump(1000, 10, display_peak=140, display_black=black)
+            trim, _ = self.dump(1000, 10, display_peak=140, display_black=black, trim_s=0.95)
+            self.assertEqual(trim['out_scale'], plain['out_scale'], f'black {black}')
+
+    def test_trim_before_the_limit_with_room(self):
+        # Dolby's curve above the shot's max, with a trim that needs room in the shadows (an offset) and
+        # darkens the top (a slope): the trim comes before the display's limit, so the curve goes on to
+        # white as it does without the room (it stopped at the trimmed peak, 153 nits of 200)
+        shot = dict(display_peak=200, display_black=0.005, dv_curve=1, dvc_min=0, dvc_max=2600, dvc_avg=1500)
+        for own in (0, 1):
+            head, pts = self.dump(1000, 10, trim_s=0.9, trim_o=0.03, trim_own=own, **shot)
+            plain, _ = self.dump(1000, 10, **shot)
+            self.assertGreater(head['out_scale'], plain['out_scale'] * 1.5, 'the trim holds room')
+            self.assertAlmostEqual(self.at(pts, 5000), 200, delta=2, msg=f'own {own}')
+            self.assertGreater(self.at(pts, 940), self.at(pts, 312) + 20, msg=f'own {own}')
+
     def test_white_is_exact_on_a_dim_display(self):
         # white sits on a point of the output curve: the peak comes out at the display's peak
         for peak in (40, 60, 100, 140):

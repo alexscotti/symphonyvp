@@ -37,7 +37,7 @@ The player sends whichever HDR form the box's EDID offers and the player prefers
 | Offered by | Any HDR EDID | HDR10+: Offered (default) | Dolby Vision: Standard and LLDV (default) | Dolby Vision: Standard and LLDV (default) or LLDV only |
 | Who maps first | Nobody | Nobody | Nobody: the box gets the unmapped master | The player, down to the LLDV target |
 | Peak used | Measured | The scene's own figure | The shot's L1 max | Measured, capped at the LLDV target |
-| Exact scene cuts | No (detected) | Yes, when the figures change | Yes, when L1 max changes | No (detected) |
+| Exact scene cuts | No (detected) | Yes, when the figures change | Yes, when the shot's figures or trims change | No (detected) |
 | Extra | Source Peak Limit can cap the peak at MaxCLL or mastering peak | The film's own curve, or one of its form (HDR10+ Curve) | Dolby's own curve (Dolby Vision Curve), trims (L2), letterbox (L5) | Shared, Player maps or Processor maps |
 | Needs Look-ahead | No | Yes, about a third of a second or more | No | No |
 
@@ -64,7 +64,7 @@ The player delivers the figures a few frames after the picture they describe (ab
 The player sends the unmapped 12-bit master picture (I/P/T, packed in an 8-bit container) with Dolby Vision metadata hidden in the lowest chroma bit of every frame. No Dolby software runs on the box. The box reads the metadata from each frame: the colour matrices, L1 (shot min, max, average), L2 (trims), L3 (a 4.0 film's offsets to L1), L5 (letterbox) and L6 (mastering). Hardware converts the picture to linear BT.2020 RGB with those matrices, and from there the HDR10 engine runs, with these differences:
 
 - **Peak:** the shot's L1 max, steady through the shot. The average is still measured.
-- **Cuts:** a change of L1 max is a scene cut. These are the colourist's own shot boundaries.
+- **Cuts:** a change of the shot's figures (L1) or of its trims is a scene cut. These are the colourist's own shot boundaries.
 - **Bars:** L5 names them; they are left out of the measurement.
 - **Curve:** with **Dolby Vision Curve** on Dolby's Own (default, Dynamic mode), each shot is mapped with the curve Dolby's own mapping makes from its L1 figures for this display, instead of **Curve** (below).
 - **Trims:** with **Dolby Vision Trims** on (default), the colourist's slope, offset and power for a display of a given peak are applied to the curve's output, fully for a display at the trim's peak and less for a brighter one. In a film with black bars (L5) an offset that would raise black is not applied, as in Dolby's own mapping. Saturation gain and chroma weight are applied too. The trims are meant for Dolby's own mapping, which Dolby's Own follows; with Dolby Vision Curve on As Curve they land on a different curve: judge them by eye there.
@@ -118,7 +118,7 @@ Every frame yields two numbers: a peak and an average, both in PQ. They come fro
 Where the histogram comes from depends on Look-ahead:
 
 - **Look-ahead off:** the SoC's HDR block measures the frame as it is shown. The curve made from it applies from the next frame, so the picture always reacts one frame late.
-- **Look-ahead on:** each frame is measured as it is captured, from a 960x540 copy. The curve is ready before the frame is shown.
+- **Look-ahead on:** each frame is measured as it is captured, from a 960x540 copy. The curve is ready before the frame is shown. The copy reads the peak short where the bright parts are thin (lines of light, fine sparkle), so the box compares it with the SoC's own measurement of each frame once it has been shown, and adds what the copy missed to the peak for the rest of that scene. A scene's first few frames are shown before any such measurement of it exists; they get what the film has been short by so far.
 
 **Peak.** The **Peak Percentile** of the histogram (default 99.995%: the brightest 0.005% of pixels are ignored), interpolated inside its bin. It is never taken below a floor of about 92 nits (PQ 0.5) or the display's peak, whichever is lower, so a scene that already fits the display is not compressed.
 
@@ -165,7 +165,7 @@ A frame measured over another part of the picture than the frame before it (the 
 
 **Cuts that are always made,** whatever Scene Cut says:
 
-- A change of the Dolby Vision L1 max (standard Dolby Vision).
+- A change of a Dolby Vision shot's figures or trims (standard Dolby Vision).
 - A change of the HDR10+ scene figures, or HDR10+ figures starting or stopping. Changes the box knows to be inside one shot are not cuts.
 - A gap in the frames: an HDMI re-sync or a new stream. Nothing carries over from before it.
 

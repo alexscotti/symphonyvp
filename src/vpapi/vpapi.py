@@ -40,6 +40,7 @@ import edidedit
 import fonts
 import remote
 import scalefilter
+import tvpower
 import vpupdate
 from http.server import BaseHTTPRequestHandler
 
@@ -3677,6 +3678,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(self.server.remotes.view())
         if path == '/api/screen':
             return self.send_json(self.server.screen.view())
+        if path == '/api/tv':
+            try:
+                return self.send_json(self.server.tv.view())
+            except tvpower.CecError as e:
+                return self.fail(500, str(e))
         if path == '/api/aspect':
             return self.send_json(self.server.aspect.view())
         m = re.fullmatch(r'/api/edid/(advertised|display|custom|builtin)\.json', path)
@@ -3772,6 +3778,13 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as e:
                 return self.fail(500, f'The input could not be re-announced: {e}')
             return self.send_json({'hotplug': True})
+        if path == '/api/tv':
+            try:
+                return self.send_json(self.server.tv.set(self.body()))
+            except ValueError as e:
+                return self.fail(400, str(e))
+            except tvpower.CecError as e:
+                return self.fail(500, str(e))
         if path == '/api/reboot':
             self.send_json({'rebooting': True}, 202)
             threading.Timer(1.0, lambda: subprocess.run(['systemctl', 'reboot'])).start()
@@ -4273,6 +4286,7 @@ def main():
     srv.restarts = Restarts(a.crash_dir)
     srv.live.restarts = srv.restarts
     srv.remotes = remote.Remotes()
+    srv.tv = tvpower.TvPower()
     srv.pattern = Pattern(a.run_dir)
     srv.osd = Osd(os.path.dirname(a.settings), a.run_dir)
     srv.menus = Menus(a.run_dir)

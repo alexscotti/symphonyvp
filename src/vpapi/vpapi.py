@@ -146,7 +146,10 @@ PROFILE_SCHEMA = [
              "picture or more is brighter than the film's level, the curve reaches Display Peak at "
              "the picture's own level instead, so those parts keep their detail. Such a shot is "
              'then a little darker between its average and its brightest level; its average does '
-             'not move. Needs Look-ahead.'},
+             "not move. The level is found in the shot's first frames, as far as the Look-ahead "
+             'reaches, and kept for the whole shot, so nothing changes brightness inside a shot; '
+             'parts that only become that bright later in the shot still come out white. Needs '
+             'Look-ahead; a longer one sees more of each shot.'},
     {'key': 'brightness', 'group': 'PICTURE', 'label': 'Brightness', 'type': 'number',
      'unit': 'EV', 'min': -2, 'max': 2, 'step': 0.25, 'default': 0,
      'help': 'Exposure before the curve, in stops.'},

@@ -2250,7 +2250,7 @@ struct la {
 	unsigned int under_scene;	/* ... the scene it was measured in */
 	int under_on;
 	double under_base;		/* ... and by what the film's frames so far have been, for a scene not yet counted */
-	double over;			/* a Dolby Vision shot's picture's bright level so far (step.dv_pic), PQ */
+	double over;			/* a Dolby Vision shot's picture's bright level (step.dv_pic), as found at its first frame, PQ */
 	unsigned int over_scene;	/* ... the scene it is of */
 	int over_on;
 	double past_op, past_op_r;	/* the last frame out: its opened peak, not floored */	/* the fall after the scene's earlier peaks, at the last frame out (-1: none) */
@@ -2658,12 +2658,17 @@ static int la_pop(struct la *la, const struct opts *o, unsigned int n, int flush
 		pk = fmax(pk, rk);
 	}
 	/* A Dolby Vision shot's picture's bright level (Dolby Vision Highlights):
-	 * the most of the frames known ahead, and after a brighter frame it falls
-	 * as the peak does (`slope`), so a long take does not keep one bright
-	 * moment's curve to its end (a film in one shot would for its whole
-	 * length). */
+	 * the most of the frames known ahead at the shot's first frame, kept to
+	 * the shot's end. Followed through the shot (risen to as brighter frames
+	 * came into the window, falling after them as the peak does), the curve
+	 * moved inside the shot with nothing in the film to account for it: the
+	 * picture between the shot's average and its max changed brightness,
+	 * by a quarter in the worst shots. The film's own figures hold for the
+	 * whole shot, and so does this. What is brighter than those first
+	 * frames' level later in the shot comes out white, as with the setting
+	 * off. */
 	if (la->over_on && la->over_scene == out->scene)
-		over = fmax(over, la->over - slope);
+		over = la->over;
 	la->over = over;
 	la->over_scene = out->scene;
 	la->over_on = 1;

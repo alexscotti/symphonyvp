@@ -246,35 +246,38 @@ class LookaheadTest(unittest.TestCase):
             self.assertEqual([i for i in sorted(got) if got[i]['cut']], [30, 60], f'lookahead {la}')
 
     def test_dolby_highlights_from_the_picture(self):
-        # Standard Dolby Vision, two shots with a level 1 max of code 2650 (bin 82). In the first, 0.5 % of the
-        # picture is brighter (bin 90), brighter still (bin 94) in frames 30 to 44; in the second none is.
-        # Dolby Vision Highlights, From the Picture (dv_top): the first shot's curve is made for the
-        # picture's level, risen to from the frames ahead and falling slowly after the brighter frames
-        # (never under the picture's own); the second shot's curve is the film's. Off: the film's for both.
+        # Standard Dolby Vision, three shots with a level 1 max of code 2650 (bin 82). In the first, 0.5 % of the
+        # picture is brighter (bin 90), brighter still (bin 94) in frames 30 to 44; in the second none is; the
+        # third is as the first with the brighter frames 5 to 9 after its cut, inside the look-ahead of 10.
+        # Dolby Vision Highlights, From the Picture (dv_top): a shot's curve is made for the picture's level
+        # as the look-ahead has it at the shot's first frame, the same to the shot's end: brighter frames later
+        # in the first shot do not move it (the curve would change inside the shot), the third shot's is the
+        # brighter frames' from its first frame. The second shot's curve is the film's. Off: the film's for all.
         def frame(i):
-            if i < 60:
-                h = self.hist(b40=1000000, b80=20000, **{f'b{94 if 30 <= i < 45 else 90}': 5000})
+            if i < 60 or i >= 120:
+                bright = 30 <= i < 45 or 125 <= i < 130
+                h = self.hist(b40=1000000, b80=20000, **{f'b{94 if bright else 90}': 5000})
             else:
                 h = self.hist(b45=1000000, b80=20000)
-            return {'f': i, 't': i / 24, 'h': h, 'dvmin': 10, 'dvmax': 2650, 'dvavg': 1300 if i < 60 else 1450}
-        frames = [frame(i) for i in range(120)]
+            return {'f': i, 't': i / 24, 'h': h, 'dvmin': 10, 'dvmax': 2650, 'dvavg': 1450 if 60 <= i < 120 else 1300}
+        frames = [frame(i) for i in range(180)]
         on, off = self.replay(10, frames, dv_top=1), self.replay(10, frames, dv_top=0)
         self.assertTrue(all('dvo' not in off[i] for i in off))
         film = 2650 / 4096
         self.assertAlmostEqual(on[0]['dvo'], 91 / 128 - 0.004, delta=0.006)       # the picture's level, 99.9 %
         self.assertGreater(on[0]['dvo'], film + 0.04)
-        self.assertGreater(on[25]['dvo'], on[0]['dvo'] + 0.02)                    # the brighter frames, 10 ahead
-        levels = [on[i]['dvo'] for i in range(60)]
-        self.assertTrue(all(b >= a for a, b in zip(levels[:45], levels[1:45])), 'rises only, to the brighter frames')
-        fall = [a - b for a, b in zip(levels[45:], levels[46:])]
-        self.assertTrue(all(0 <= f < 0.002 for f in fall) and sum(fall) > 0.008, 'then falls slowly')
-        self.assertGreater(levels[59], levels[0])                                 # not yet back at the picture's own
+        self.assertEqual({on[i]['dvo'] for i in range(60)}, {on[0]['dvo']}, 'one level for the whole shot')
+        self.assertEqual({on[i]['c50'] for i in range(60)}, {on[0]['c50']}, 'and one curve')
         self.assertLess(on[10]['c50'], off[10]['c50'])                            # room made below white
         self.assertGreater(on[10]['c50'], 0.8 * off[10]['c50'])
         self.assertEqual(on[60]['cut'], 1)
         for i in (60, 90):                                                        # the second shot: the film's
             self.assertLess(on[i].get('dvo', 0), film)
             self.assertEqual(on[i]['c50'], off[i]['c50'])
+        self.assertEqual(on[120]['cut'], 1)
+        self.assertGreater(on[120]['dvo'], on[0]['dvo'] + 0.02)                   # the brighter frames, in reach at the cut
+        self.assertEqual({on[i]['dvo'] for i in range(120, 180)}, {on[120]['dvo']})
+        self.assertEqual({on[i]['c50'] for i in range(120, 180)}, {on[120]['c50']})
 
     def test_peak_from_the_picture_shown(self):
         # The capture reads a shot's peak short (bin 80 where the whole picture's is bin 86). The chip's

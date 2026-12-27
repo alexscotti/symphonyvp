@@ -276,7 +276,7 @@ PROFILE_SCHEMA = [
             'subtitles inside the picture appear.'},
     {'key': 'output_mode', 'group': 'OUTPUT', 'label': 'Target Colour Space', 'type': 'choice',
      'choices': [['sdr2020', 'BT.2020'], ['sdr2020_p3', 'DCI-P3 (BT.2020 signal)'], ['sdr709', 'BT.709'],
-                 ['hdr10', 'HDR10 (BT.2020)']],
+                 ['hdr10', 'HDR10 (BT.2020)'], ['source', 'Source Direct']],
      'default': 'sdr2020',
      'help': "What the display is sent. The first three are SDR, at the display's gamma. BT.2020: HDR video's "
              'colours as they are, in a signal labelled BT.2020 (for a display with a BT.2020 SDR mode '
@@ -286,7 +286,14 @@ PROFILE_SCHEMA = [
              'SDR mode. HDR10: the picture is still tone mapped to Display Peak, and sent as HDR10 (PQ, '
              'BT.2020) with Display Peak and Display Black as its mastering display and Display Peak as '
              'MaxCLL, for a display in its HDR mode: set Display Peak to what that mode really reaches, '
-             'so the display has nothing left to tone map. The display must take HDR10.'},
+             'so the display has nothing left to tone map. The display must take HDR10. Source Direct: '
+             'nothing is tone mapped. The picture is resized and placed by the box and sent on in the '
+             "format it came in, with the film's own metadata, for a display that maps it itself: HDR10 "
+             'as HDR10, HDR10+ as HDR10+ (each frame with its own packet), standard Dolby Vision as '
+             'Dolby Vision (8 bits 4:4:4 on the link, whatever Colour Depth says), SDR and HLG as they '
+             'are. The display must take each format the sources send: the box does not check. The '
+             'tone mapping settings do nothing then, the GPU scaler is not used, and the on-screen '
+             'menu has wrong colours over a Dolby Vision picture.'},
     {'key': 'output_depth', 'group': 'OUTPUT', 'label': 'Colour Depth', 'type': 'choice', 'unit': 'bit',
      'choices': [[0, 'Automatic'], [8, '8'], [10, '10'], [12, '12']], 'default': 0,
      'help': "The output's bits a colour. Automatic: the transmitter's own choice for the display and "
@@ -671,6 +678,8 @@ KERNEL_PARAMS = '/sys/module/aml_media/parameters'
 # aml_media force_sdr_out: 1 BT.2020 signal; 2 the kernel's matrix to BT.709; 3 BT.2020 processing labelled
 # BT.709 (kernel patch 0009), the 3D table making it BT.709
 def force_sdr_out_of(p):
+    if p['output_mode'] == 'source':
+        return 0                    # Source Direct: the kernel's own handling, nothing forced to SDR
     if p['output_mode'] == 'hdr10':
         return 4                    # the same processing labelled HDR10 (kernel patch 0010)
     if p['output_mode'] != 'sdr709':
@@ -682,7 +691,7 @@ def gamut_of(p):
     """vpd's gamut and gamut_map: what its 3D table maps the colours into, and how."""
     table = p['gamut_mapping'] != 'matrix'
     gamut = {'sdr2020': 'bt2020', 'sdr2020_p3': 'p3', 'sdr709': 'bt709' if table else 'bt2020',
-             'hdr10': 'bt2020'}[p['output_mode']]
+             'hdr10': 'bt2020', 'source': 'bt2020'}[p['output_mode']]
     return gamut, (p['gamut_mapping'] if table else 'clip')
 # tonemap.ko window_mode; the whole frame is measured in mode 4, which still finds the
 # bars, for the aspect ratio report (Aspect)
@@ -1028,6 +1037,13 @@ class Store:
         signal change: the next frame is processed and labelled the new way."""
         proc = self.data['processor']
         bypass = self.bypassed()
+        # Source Direct (the output format): nothing tone mapped, as in Bypass,
+        # but the look-ahead is kept; an HDR10+ input's packets go out with
+        # its frames (tonemap.ko pass.c), and vpin has a standard Dolby Vision
+        # input passed on (run_dir/source_direct, written with the engine's files).
+        direct = p['output_mode'] == 'source'
+        self._write_param(os.path.join(self.tonemap_params, 'pass_hp'),
+                          '1' if direct and not bypass else '0', 'output_mode')
         # Bypass: the stock HDR handling (force_sdr_out 0) and the chip's own
         # curve (hdr10_tm_sel 1) instead of ours (2, the tonemap.ko hook).
         # HDR10 out: what the display is told the picture was made for (before the mode that uses it)
@@ -1037,7 +1053,7 @@ class Store:
         self._write_param(os.path.join(self.kernel_params, 'force_sdr_out'),
                           '0' if bypass else str(force_sdr_out_of(p)), 'output_mode')
         self._write_param(os.path.join(self.kernel_params, 'hdr10_tm_sel'),
-                          '1' if bypass else '2', 'processing')
+                          '1' if bypass or direct else '2', 'processing')
         self._write_param(os.path.join(self.tonemap_params, 'lookahead'),
                           str(self.lookahead_frames()), 'lookahead')
         self._write_param(os.path.join(self.tonemap_params, 'aspect_hold'),
@@ -1053,7 +1069,7 @@ class Store:
                               str(HIGHLIGHT[p['highlight_colour']][0]), 'highlight_colour')
         # tonemap.ko's GPU scaler: frames handed to vpscale (not in Bypass, nor with too short a look-ahead)
         self._write_param(os.path.join(self.tonemap_params, 'gs'),
-                          '1' if gpu_scaler_of(proc) and not bypass and self.lookahead_frames() else '0',
+                          '1' if gpu_scaler_of(proc) and not bypass and not direct and self.lookahead_frames() else '0',
                           'scaler')
         changed = self.write_scaler()
         sr = 'Y' if proc.get('super_resolution') == 'on' else 'N'
@@ -1095,6 +1111,10 @@ class Store:
                 with open(path + '.tmp', 'w') as f:
                     f.write(proc.get('screen_panel', '16:9') + '\n')
                 os.replace(path + '.tmp', path)
+            path = os.path.join(self.run_dir, 'source_direct')     # vpin: a standard Dolby Vision input passed on
+            want = '1\n' if p['output_mode'] == 'source' and not self.bypassed() else '0\n'
+            if read_text(path) != want:
+                write_atomic(path, want)
             path = os.path.join(self.run_dir, 'output_depth')      # vpin: the output's colour depth
             if read_text(path) != f"{p.get('output_depth', 0)}\n":
                 with open(path + '.tmp', 'w') as f:
@@ -1302,6 +1322,24 @@ class Store:
         return {'processing': 'bypass' if self.bypassed() else 'on',
                 'setting': self.data['processor'].get('processing', 'on'),
                 'compare_s': round(self.compare_left(), 1)}
+
+    def source_direct_view(self, inp):
+        """Source Direct now (GET /api/status source_direct): None when the
+        output format is another or Processing is bypassed; else what the
+        picture on the input is sent as: 'dolby_vision' (a standard Dolby
+        Vision picture passed on: vpin's run_dir/passing), 'hdr10plus' (an
+        HDR10+ input's packets sent on with its frames), 'as_input' (anything
+        else: the kernel's own handling, HDR10 as HDR10, SDR as SDR), 'none'
+        (no picture)."""
+        if self.active().get('output_mode') != 'source' or self.bypassed():
+            return None
+        if not inp.get('present'):
+            return 'none'
+        if (read_text(os.path.join(self.run_dir, 'passing')) or '').strip() == 'dolby_vision':
+            return 'dolby_vision'
+        if inp.get('dolby_vision') and not inp.get('lldv'):
+            return 'as_input'           # not passed on (a kernel or module without it): shown wrong
+        return 'hdr10plus' if inp.get('hdr10plus') else 'as_input'
 
     def factory_reset(self):
         """Every profile and processor setting back to its default (a new
@@ -1548,6 +1586,7 @@ class Live:
                'restart': self.restarts.current() if self.restarts else None}
         if self.store:
             out.update(self.store.processing_view())
+            out['source_direct'] = self.store.source_direct_view(inp)
             rate = inp.get('rate') or 0
             la = self.store.lookahead_frames(rate)
             # the picture's extra delay, for the AVR's lip sync

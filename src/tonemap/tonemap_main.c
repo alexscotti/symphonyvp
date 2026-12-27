@@ -221,6 +221,7 @@ void hold_reset(void)
 	asp_reset();
 	dvmeta_reset();
 	hp_reset();
+	pass_reset();
 	lock_reset();
 }
 
@@ -966,6 +967,7 @@ static int __init tonemap_init(void)
 	/* without it the output's clock runs free of the input's, as before */
 	if (lock_init())
 		pr_warn("tonemap: the output's clock is not held to the input's\n");
+	pass_init();
 	WRITE_ONCE(tmo->pre_hdr10_tmo_alg, vp_tone_curve);
 	schedule_delayed_work(&clip_work, 0);
 	pr_info("tonemap: hooked; " VP_TM_DEVICE " ready\n");
@@ -978,6 +980,7 @@ static void __exit tonemap_exit(void)
 	lock_exit();
 	lut3d_exit();
 	hold_exit();
+	pass_exit();		/* after the hold: no frame goes out any more */
 	gs_exit();
 	rec_exit();
 	fbars_exit();

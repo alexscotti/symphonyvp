@@ -235,6 +235,7 @@ static struct vframe_s *hold_get(void *arg)
 		}
 		WRITE_ONCE(shown_seq, qseq[q_head]);
 		hold_frame_out(vf, qseq[q_head]);
+		pass_frame_out(vf, qseq[q_head]);
 		vf = gs_pick(vf, qseq[q_head], true);	/* its picture from the GPU scaler, if that is ready */
 		WRITE_ONCE(shown_vf, vf);
 		q_head = (q_head + 1) % HOLD_MAX;

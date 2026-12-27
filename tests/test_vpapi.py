@@ -203,6 +203,43 @@ class StoreTest(unittest.TestCase):
         self.assertEqual((p['dark_boost'], p['knee_position'], p['knee_range'], p['highlight_slope']),
                          ('off', 0.4, 'normal', 1.5))
 
+    def test_source_direct_output_format(self):
+        """Source Direct: nothing forced to SDR, the chip's own curve, no GPU
+        scaler, HDR10+ packets sent on, vpin told (and not while bypassed);
+        the look-ahead stays."""
+        params = os.path.join(self.tmp.name, 'params')
+        tm = os.path.join(self.tmp.name, 'tm')
+        os.makedirs(params)
+        os.makedirs(tm)
+        for d, names in ((params, ('force_sdr_out', 'hdr10_tm_sel')), (tm, ('pass_hp', 'gs', 'lookahead'))):
+            for n in names:
+                with open(os.path.join(d, n), 'w') as f:
+                    f.write('9\n')
+        s = vpapi.Store(self.settings, self.run, kernel_params=params, tonemap_params=tm)
+        rd = lambda d, n: open(os.path.join(d, n)).read().strip()
+        self.assertEqual((rd(params, 'force_sdr_out'), rd(params, 'hdr10_tm_sel'), rd(tm, 'pass_hp')), ('1', '2', '0'))
+        self.assertEqual(rd(self.run, 'source_direct'), '0')
+        self.assertIsNone(s.source_direct_view({'present': True}))
+        s.change(lambda d: d['processor'].update(lookahead_unit='frames', lookahead=8))
+        s.change(lambda d: d['profiles'][0].update(output_mode='source'))
+        self.assertEqual((rd(params, 'force_sdr_out'), rd(params, 'hdr10_tm_sel'), rd(tm, 'pass_hp'), rd(tm, 'gs')),
+                         ('0', '1', '1', '0'))
+        self.assertEqual(rd(tm, 'lookahead'), '8')
+        self.assertEqual(rd(self.run, 'source_direct'), '1')
+        self.assertEqual(vpapi.gamut_of(s.active())[0], 'bt2020')
+        # what the picture is sent as
+        self.assertEqual(s.source_direct_view({'present': False}), 'none')
+        self.assertEqual(s.source_direct_view({'present': True}), 'as_input')
+        self.assertEqual(s.source_direct_view({'present': True, 'hdr10plus': True}), 'hdr10plus')
+        self.assertEqual(s.source_direct_view({'present': True, 'dolby_vision': True, 'lldv': False}), 'as_input')
+        with open(os.path.join(self.run, 'passing'), 'w') as f:
+            f.write('dolby_vision\n')
+        self.assertEqual(s.source_direct_view({'present': True, 'dolby_vision': True, 'lldv': False}), 'dolby_vision')
+        # Bypass wins: nothing of ours in the path
+        s.change(lambda d: d['processor'].update(processing='bypass'))
+        self.assertEqual((rd(tm, 'pass_hp'), rd(self.run, 'source_direct')), ('0', '0'))
+        self.assertIsNone(s.source_direct_view({'present': True}))
+
     def test_output_mode_sets_the_kernel_parameter(self):
         params = os.path.join(self.tmp.name, 'params')
         os.makedirs(params)

@@ -483,5 +483,10 @@ int main(void)
 	/* low latency Dolby Vision straight after standard: announced again; nothing else */
 	CHECK("lldv_after_standard", lldv_after_standard(1, 2) && !lldv_after_standard(1, 1) && !lldv_after_standard(1, 0) &&
 	      !lldv_after_standard(2, 1) && !lldv_after_standard(0, 2) && !lldv_after_standard(2, 2), "wrong");
+	/* Source Direct: a standard Dolby Vision input is passed on only when the
+	 * output format asks and the kernel and the module both can */
+	CHECK("pass_dv", pass_dv(1, 1, 1, 1) && !pass_dv(0, 1, 1, 1) && !pass_dv(1, 0, 1, 1) &&
+	      !pass_dv(1, 1, 0, 1) && !pass_dv(1, 1, 1, 0), "wrong");
+	CHECK("ipt_mode", ipt_mode(0, 0) == 0 && ipt_mode(0, 1) == 0 && ipt_mode(1, 0) == 1 && ipt_mode(1, 1) == 2, "wrong");
 	return fails != 0;
 }

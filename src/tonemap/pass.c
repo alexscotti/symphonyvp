@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * pass.c - Source Direct (part of tonemap.ko; the formats are in pass_math.h).
+ *
+ * The picture goes to the display in the format it came in, with the film's
+ * own metadata, resized and placed by the box but not tone mapped. What this
+ * file does of that, as each frame goes to the video layer (hold.c, the
+ * video layer's vsync, interrupt context):
+ *
+ * Standard ("TV-led") Dolby Vision (pass_dv, set by the capture's starter):
+ *   the chip's Dolby core 3 is put behind the video processing, in its
+ *   output mode 1: it packs the 12-bit I P T picture into the tunnel and
+ *   puts the frame's own metadata into it (dvmeta.c read it from the frame;
+ *   its level 5 is rewritten for the picture's place in the output). The
+ *   display is told with the Dolby packet (the transmitter's own function).
+ *   The kernel passes the picture through its HDR block untouched but for
+ *   one matrix (kernel patch 0029, vp_ipt 2).
+ *   Nothing of Dolby's is used: the core is a block of the chip, driven by
+ *   the registers the kernel's own driver writes, with values measured on
+ *   the Cube (2026-12-27: of its 26 colour registers the mode uses a scale
+ *   and three offsets). The core need not have the Dolby module loaded.
+ *
+ * HDR10+ (pass_hp, set with the output format):
+ *   the packet the source sent with a frame (the receiver hands it on with
+ *   the frame, kernel patch 0016) goes out with that frame, through the
+ *   transmitter's own function. The picture is HDR10 and is passed on by the
+ *   kernel's own handling.
+ *
+ *   /sys/module/tonemap/parameters/pass_dv     1: a standard Dolby Vision picture goes out as one
+ *   /sys/module/tonemap/parameters/pass_hp     1: an HDR10+ input's packets go out with its frames
+ *   /sys/module/tonemap/parameters/pass_state  what is being sent
+ */
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/moduleparam.h>
+#include <linux/string.h>
+#include <linux/amlogic/media/vfm/vframe.h>
+#include <linux/amlogic/media/vout/vinfo.h>
+#include <linux/amlogic/media/vout/vout_notify.h>
+
+#include "tonemap_uapi.h"
+#include "hold.h"
+#include "pass_math.h"
+
+static uint pass_dv;
+module_param(pass_dv, uint, 0644);
+MODULE_PARM_DESC(pass_dv, "Source Direct: a standard Dolby Vision picture goes out as one: 1 on, 0 off (default)");
+static uint pass_hp;
+module_param(pass_hp, uint, 0644);
+MODULE_PARM_DESC(pass_hp, "Source Direct: an HDR10+ input's packets go out with its frames: 1 on, 0 off (default)");
+static char pass_state[160] = "off";
+module_param_string(pass_state, pass_state, sizeof(pass_state), 0444);
+MODULE_PARM_DESC(pass_state, "Source Direct: what is being sent");
+
+int VSYNC_WR_MPEG_REG(u32 adr, u32 val);
+u32 VSYNC_RD_MPEG_REG(u32 adr);
+int aml_read_vcbus(unsigned int reg);
+void aml_write_vcbus(unsigned int reg, unsigned int val);
+
+/* Dolby core 3 on the T7 (the kernel's amdv_hw.c, dv_core3_set) */
+#define CORE3 0x3600
+#define CORE3_MODE (CORE3 + 0x01)		/* 1: I P T 12 bits, tunnelled */
+#define CORE3_DM (CORE3 + 0x06)			/* 26 colour registers */
+#define CORE3_DM_N 26
+#define CORE3_DM_SCALE 12			/* 0x1000 is one (0xfff takes a code off every sample) */
+#define CORE3_DM_OFF_I 13			/* the three samples' offsets */
+#define CORE3_MD (CORE3 + 0x24)			/* the metadata's words */
+#define CORE3_MD_DONE (CORE3 + 0x03)
+#define CORE3_CLKGATE (CORE3 + 0xf0)
+#define CORE3_SWAP0 (CORE3 + 0xf1)		/* bit 0: the core on */
+#define CORE3_DIAG (CORE3 + 0xf8)
+#define VPP_AMDV_CTRL 0x1d93			/* bit 3: core 3 in the output path */
+#define CORE3_HOLD 0x10				/* lines (the kernel's vsize_hold) */
+
+#define PASS_AGAIN 48				/* frames between two sendings of an unchanged packet */
+
+static bool dv_on;				/* core 3 is in the path */
+static u32 dv_words;				/* metadata words written last */
+static u32 dv_since;				/* frames since the Dolby packet was sent */
+static unsigned long dv_frames, dv_newest, dv_none, dv_big;
+static u32 dv_bars[4];
+static u8 dv_pay[DVM_MAX_PAYLOAD];
+static u32 dv_w[PASS_MD_WORDS];
+
+static bool hp_on;				/* an HDR10+ packet is being sent */
+static u8 hp_last[24];
+static u32 hp_since, hp_gone;
+static unsigned long hp_frames, hp_sent;
+
+static uint *pkt_again;				/* the kernel's vp_pkt_again (patch 0029), when it has one */
+
+static struct vout_device_s *tx(const struct vinfo_s **vi)
+{
+	const struct vinfo_s *v = get_current_vinfo();
+
+	if (vi)
+		*vi = v;
+	return v && v->mode == VMODE_HDMI ? v->vout_device : NULL;
+}
+
+/* The kernel sends its own packets for the picture again (the ones a Dolby or
+ * HDR10+ packet's end took away: the colorimetry, the HDR one). */
+static void kernel_packets_again(void)
+{
+	if (pkt_again)
+		WRITE_ONCE(*pkt_again, 1);
+}
+
+static void dv_packet(bool on)
+{
+	struct vout_device_s *dev = tx(NULL);
+	struct dv_vsif_para para;
+
+	if (!dev || !dev->fresh_tx_vsif_pkt)
+		return;
+	if (!on) {
+		dev->fresh_tx_vsif_pkt(EOTF_T_NULL, YUV422_BIT12, NULL, true);
+		kernel_packets_again();
+		return;
+	}
+	memset(&para, 0, sizeof(para));
+	para.vers.ver2.dobly_vision_signal = 1;	/* the display maps: not low latency */
+	dev->fresh_tx_vsif_pkt(EOTF_T_DOLBYVISION, RGB_8BIT, &para, false);
+}
+
+static void dv_stop(void)
+{
+	if (!dv_on)
+		return;
+	VSYNC_WR_MPEG_REG(VPP_AMDV_CTRL, VSYNC_RD_MPEG_REG(VPP_AMDV_CTRL) & ~8u);
+	VSYNC_WR_MPEG_REG(CORE3_SWAP0, 0);
+	dv_on = false;
+	dv_words = 0;
+	dv_packet(false);
+}
+
+/* Core 3 programmed for this frame: the kernel's own sequence, with our
+ * values. w x h: the output frame. */
+static void dv_core3(u32 w, u32 h, const u32 *md, u32 n)
+{
+	u32 i;
+
+	VSYNC_WR_MPEG_REG(CORE3_CLKGATE, 0);
+	VSYNC_WR_MPEG_REG(CORE3 + 0xf2, ((w + 0xc0) << 16) | (h + 0x40 + CORE3_HOLD * 2));
+	VSYNC_WR_MPEG_REG(CORE3 + 0xf3, (w << 16) | h);
+	VSYNC_WR_MPEG_REG(CORE3 + 0xf4, (0x80 << 16) | CORE3_HOLD);
+	VSYNC_WR_MPEG_REG(CORE3 + 0xf5, (0x04 << 16) | CORE3_HOLD);
+	VSYNC_WR_MPEG_REG(CORE3 + 0xf6, 0);
+	VSYNC_WR_MPEG_REG(CORE3 + 0xf7, 0x10000000);
+	VSYNC_WR_MPEG_REG(CORE3 + 5, 7);
+	VSYNC_WR_MPEG_REG(CORE3 + 4, 4);
+	VSYNC_WR_MPEG_REG(CORE3 + 4, 2);
+	VSYNC_WR_MPEG_REG(CORE3 + 2, 1);
+	VSYNC_WR_MPEG_REG(CORE3_MODE, 1);
+	VSYNC_WR_MPEG_REG(CORE3_MODE, 1);
+	if (!dv_on)
+		for (i = 0; i < CORE3_DM_N; i++)
+			VSYNC_WR_MPEG_REG(CORE3_DM + i, i == CORE3_DM_SCALE ? 0x1000 :
+					  i == CORE3_DM_OFF_I + 1 || i == CORE3_DM_OFF_I + 2 ? 0x800 : 0);
+	for (i = 0; i < n; i++)
+		VSYNC_WR_MPEG_REG(CORE3_MD + i, md[i]);
+	for (; i < dv_words || (!dv_on && i < PASS_MD_WORDS); i++)
+		VSYNC_WR_MPEG_REG(CORE3_MD + i, 0);
+	dv_words = n;
+	VSYNC_WR_MPEG_REG(CORE3_MD_DONE, 1);
+	VSYNC_WR_MPEG_REG(CORE3_DIAG, 0);
+	VSYNC_WR_MPEG_REG(CORE3_SWAP0, 1);
+	if (!dv_on)
+		VSYNC_WR_MPEG_REG(VPP_AMDV_CTRL, VSYNC_RD_MPEG_REG(VPP_AMDV_CTRL) | 8);
+}
+
+static void dv_frame(u32 seq)
+{
+	const struct vinfo_s *vi;
+	struct vout_device_s *dev = tx(&vi);
+	u32 size, sw = 0, sh = 0, src_bars[4] = { 0, 0, 0, 0 }, bars[4], n, mode = 0;
+	int crop[4] = { 0, 0, 0, 0 }, win[4];
+	bool exact;
+
+	if (!dev || !vi->width || !vi->height) {
+		dv_stop();
+		return;
+	}
+	size = dvmeta_payload_of(seq, dv_pay, sizeof(dv_pay), &sw, &sh, &exact);
+	if (!size) {			/* none read yet: the picture waits for its first */
+		dv_none++;
+		return;
+	}
+	if (!exact)
+		dv_newest++;
+	/* the picture's place in the output frame */
+	win[0] = 0;
+	win[1] = 0;
+	win[2] = vi->width;
+	win[3] = vi->height;
+	if (!tm_place_for(seq, crop, win, &mode)) {
+		memset(crop, 0, sizeof(crop));
+		win[0] = 0;
+		win[1] = 0;
+		win[2] = vi->width;
+		win[3] = vi->height;
+	}
+	dvm_level(dv_pay, size, 5, src_bars, 4);
+	if (sw && sh && pass_area(src_bars, sw, sh, crop, win, vi->width, vi->height, bars)) {
+		u32 s2 = pass_set_l5(dv_pay, size, sizeof(dv_pay), bars);
+
+		if (s2) {
+			size = s2;
+			memcpy(dv_bars, bars, sizeof(dv_bars));
+		}
+	}
+	n = pass_md_words(dv_pay, size, dv_w, PASS_MD_WORDS);
+	if (!n) {			/* more than the core holds: the frame before's stays */
+		dv_big++;
+		if (!dv_on)
+			return;
+	} else {
+		dv_core3(vi->width, vi->height, dv_w, n);
+	}
+	if (!dv_on || ++dv_since >= PASS_AGAIN) {
+		dv_packet(true);
+		dv_since = 0;
+	}
+	dv_on = true;
+	dv_frames++;
+}
+
+static void hp_stop(void)
+{
+	struct vout_device_s *dev = tx(NULL);
+
+	if (!hp_on)
+		return;
+	hp_on = false;
+	if (dev && dev->fresh_tx_hdr10plus_pkt)
+		dev->fresh_tx_hdr10plus_pkt(HDR10_PLUS_DISABLE_VSIF, NULL);
+	kernel_packets_again();
+}
+
+static void hp_frame_out(struct vframe_s *vf)
+{
+	struct vout_device_s *dev = tx(NULL);
+	struct hdr10plus_para para;
+	struct pass_hp f;
+	u8 now[24];
+	int i;
+
+	if (!dev || !dev->fresh_tx_hdr10plus_pkt) {
+		hp_on = false;
+		return;
+	}
+	if (!pass_hp_fields((const u8 *)&vf->prop.hdr10p_data, &f)) {
+		/* frames without one: the packet ends after half a second of them */
+		if (hp_on && ++hp_gone >= 12)
+			hp_stop();
+		return;
+	}
+	hp_gone = 0;
+	hp_frames++;
+	pass_hp_bytes(&f, now);
+	if (hp_on && !memcmp(now, hp_last, sizeof(now)) && ++hp_since < PASS_AGAIN)
+		return;
+	memset(&para, 0, sizeof(para));
+	para.application_version = f.version;
+	para.targeted_max_lum = f.target;
+	para.average_maxrgb = f.avg;
+	for (i = 0; i < 9; i++) {
+		para.distribution_values[i] = f.dist[i];
+		para.bezier_curve_anchors[i] = f.anchor[i];
+	}
+	para.num_bezier_curve_anchors = f.anchors;
+	para.knee_point_x = f.knee_x;
+	para.knee_point_y = f.knee_y;
+	para.graphics_overlay_flag = f.overlay;
+	para.no_delay_flag = f.no_delay;
+	dev->fresh_tx_hdr10plus_pkt(HDR10_PLUS_ENABLE_VSIF, &para);
+	memcpy(hp_last, now, sizeof(hp_last));
+	hp_since = 0;
+	hp_on = true;
+	hp_sent++;
+}
+
+/* hold.c, as frame `seq` goes to the video layer (interrupt context). */
+void pass_frame_out(struct vframe_s *vf, u32 seq)
+{
+	static u32 said;
+
+	if (READ_ONCE(pass_dv) && dvmeta_active())
+		dv_frame(seq);
+	else
+		dv_stop();
+	if (READ_ONCE(pass_hp) && !dv_on)
+		hp_frame_out(vf);
+	else
+		hp_stop();
+	if (said++ % 24)
+		return;
+	if (dv_on)
+		scnprintf(pass_state, sizeof(pass_state),
+			  "dolby vision: frames %lu newest %lu waited %lu too big %lu words %u bars %u %u %u %u",
+			  dv_frames, dv_newest, dv_none, dv_big, dv_words,
+			  dv_bars[0], dv_bars[1], dv_bars[2], dv_bars[3]);
+	else if (hp_on)
+		scnprintf(pass_state, sizeof(pass_state), "hdr10+: frames %lu sent %lu: %*phN",
+			  hp_frames, hp_sent, (int)sizeof(hp_last), hp_last);
+	else
+		scnprintf(pass_state, sizeof(pass_state), "off");
+}
+
+/* tonemap_main.c: the hold was emptied (a new signal): the counts start again.
+ * What is on stays until the next frame says otherwise. */
+void pass_reset(void)
+{
+	dv_frames = dv_newest = dv_none = dv_big = 0;
+	hp_frames = hp_sent = 0;
+	hp_gone = 0;
+}
+
+void pass_init(void)
+{
+	pkt_again = (uint *)__symbol_get("vp_pkt_again");
+}
+
+/* The module goes: core 3 out of the path and the packets ended, at once (no
+ * vsync of ours comes any more). */
+void pass_exit(void)
+{
+	if (dv_on) {
+		aml_write_vcbus(VPP_AMDV_CTRL, aml_read_vcbus(VPP_AMDV_CTRL) & ~8u);
+		aml_write_vcbus(CORE3_SWAP0, 0);
+		dv_on = false;
+		dv_packet(false);
+	}
+	hp_stop();
+	if (pkt_again)
+		__symbol_put("vp_pkt_again");
+	pkt_again = NULL;
+}

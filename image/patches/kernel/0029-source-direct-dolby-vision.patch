@@ -1,0 +1,163 @@
+SymphonyVP: Source Direct, a standard Dolby Vision picture passed on as one
+
+A standard ("TV-led") Dolby Vision input is a 12-bit I P T picture with the
+film's metadata in it (patch 0015 has the tone mapped path: vp_ipt 1). With
+vp_ipt 2 the picture is not tone mapped: it is resized and placed by the
+video layer as any picture is and sent to the display as the tunnel it came
+in, for a display that maps Dolby Vision itself. tonemap.ko (pass.c) puts
+the chip's Dolby core 3 behind the video processing in its output mode 1,
+which packs the picture and embeds the metadata, and sends the Dolby
+packet. What the kernel adds:
+
+- amcsc_pip.c: with vp_ipt 2 the VD1 HDR block is bypassed (whatever
+  force_sdr_out asks for the other inputs), and the kernel sends no packets
+  of its own for the picture (no HDR one: the display is told by the Dolby
+  packet alone).
+- set_hdr2_v0.c: the block's input matrix, which stays on in a bypass,
+  halves P and T about their middle. Core 3 in mode 1 doubles them.
+- vp_pkt_again (exported, tonemap.ko's): the kernel's packets for the
+  picture sent again at the next frame, after a client's own packet (the
+  Dolby one, an HDR10+ one) ended and took the colorimetry with it.
+
+Measured on the Cube 2026-12-27 with the same registers written by hand (a
+paused UHD Blu-ray frame from an AM9, the output pictured behind core 3 and
+compared with the input's own tunnel, same size): the metadata's packets
+whole with right CRCs and the payload the input's byte for byte; I equal on
+every pixel; P and T (11 bits: the twelfth carries the metadata) within one
+code on 99.5 % and 97.4 % of the pixels, 4 and 7 at most. Of core 3's 26
+colour registers mode 1 uses one scale (0x1000 is one) and three offsets;
+with all the others zero the output is the same.
+
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-27 16:07:45
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-27 16:12:06
+@@ -53,6 +53,17 @@
+ 
+ extern uint vp_hdr10_out[4];	/* amcsc.c */
+ extern uint vp_oe_seq;
++extern uint vp_ipt;		/* set_hdr2_v0.c */
++/* SymphonyVP: a client that sent the display a packet of its own and ended it
++ * (tonemap.ko: the Dolby Vision one, an HDR10+ one) sets this: ending such a
++ * packet takes the BT.2020 colorimetry and the HDR packet with it, and the
++ * packets for the picture are sent only when its format changes. With it set
++ * they are sent again at the next frame.
++ */
++uint vp_pkt_again;
++EXPORT_SYMBOL(vp_pkt_again);
++module_param(vp_pkt_again, uint, 0664);
++MODULE_PARM_DESC(vp_pkt_again, "\n 1: the display's packets for the picture are sent again at the next frame\n");
+ 
+ /* SymphonyVP (force_sdr_out 1, 3 or 4): the layer's output is in BT.2020,
+  * processed as HDR->SDR with the client's own output curve. 4 is 1 with the
+@@ -2332,6 +2343,21 @@
+ 		}
+ 	}
+ 
++	/* SymphonyVP (vp_ipt 2): a standard Dolby Vision picture passed on as it
++	 * is: nothing of the block but its input matrix (set_hdr2_v0.c), on any
++	 * display and whatever force_sdr_out asks for the other inputs.
++	 */
++	if (vp_ipt == 2 && !is_amdv_on() &&
++	    get_hdr_module_status(vd_path, vpp_index) == HDR_MODULE_ON &&
++	    vd_path == VD1_PATH) {
++		hdr_process_mode[vd_path] = PROC_BYPASS;
++		hlg_process_mode[vd_path] = PROC_BYPASS;
++		sdr_process_mode[vd_path] = PROC_BYPASS;
++		hdr10_plus_process_mode[vd_path] = PROC_BYPASS;
++		if (source_format[vd_path] == HDRTYPE_HDR10)
++			target_format[vd_path] = BT2020_PQ;
++	}
++
+ out:
+ 	pr_csc(4, "am_vecm: sdr_process_mode[vd_path]=%d, hdr_process_mode[vd_path]=%d, hlg_process_mode[vd_path]=%d, hdr10_plus_process_mode[vd_path]=%d, target_format[vd_path]=%d\n",
+ 		sdr_process_mode[vd_path], hdr_process_mode[vd_path], hlg_process_mode[vd_path], hdr10_plus_process_mode[vd_path], target_format[vd_path]);
+@@ -2557,6 +2583,21 @@
+ 	if (vinfo->mode == VMODE_LCD ||
+ 		vinfo->mode == VMODE_DUMMY_ENCP)
+ 		return;
++
++	/* SymphonyVP (vp_ipt 2): the output is the Dolby Vision tunnel, and its
++	 * packets are tonemap.ko's (the Dolby one; no HDR one). The format on
++	 * record is forgotten, so the first picture after it sends its own.
++	 */
++	if (vp_ipt == 2 && vd_path == VD1_PATH) {
++		output_format = UNKNOWN_FMT;
++		return;
++	}
++	if (vp_pkt_again) {
++		vp_pkt_again = 0;
++		output_format = UNKNOWN_FMT;
++		cur_output_format = UNKNOWN_FMT;
++		signal_change_flag |= SIG_FORCE_CHG;
++	}
+ 
+ 	if (is_meson_t7_cpu() && vinfo_lcd_support() &&
+ 					vd_path != VD2_PATH) {
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c	2026-12-27 16:07:45
++++ b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c	2026-12-27 16:07:45
+@@ -1340,9 +1340,9 @@
+  * defaults are the ones measured on the Cube on 2026-12-10 (a UHD Blu-ray).
+  * 0 (the default): off.
+  */
+-static uint vp_ipt;
++uint vp_ipt;	/* amcsc_pip.c reads it */
+ module_param(vp_ipt, uint, 0664);
+-MODULE_PARM_DESC(vp_ipt, "\n the VD1 picture is I P T (standard Dolby Vision): 1 on, 0 off\n");
++MODULE_PARM_DESC(vp_ipt, "\n the VD1 picture is I P T (standard Dolby Vision): 0 off, 1 tone mapped, 2 passed on as it is\n");
+ static int vp_ipt_in[9] = { 1024, 100, 210, 1024, -117, 136, 1024, 33, -693 };
+ static int num_vp_ipt_in = 9;
+ module_param_array(vp_ipt_in, int, &num_vp_ipt_in, 0664);
+@@ -1354,10 +1354,24 @@
+ 
+ static bool vp_ipt_now(enum hdr_module_sel module_sel, struct hdr_proc_mtx_param_s *p)
+ {
+-	return vp_ipt && module_sel == VD1_HDR && p && p->mtx_on &&
++	return vp_ipt == 1 && module_sel == VD1_HDR && p && p->mtx_on &&
+ 	       num_vp_ipt_in == 9 && num_vp_ipt_gmut == 9;
+ }
+ 
++/* SymphonyVP (vp_ipt 2): the I P T picture is passed on, not tone mapped: the
++ * block is bypassed (amcsc_pip.c) and its input matrix, which stays on in a
++ * bypass, halves P and T about their middle. The Dolby core that packs the
++ * picture for the display after the video processing (core 3, its output
++ * mode 1, programmed by tonemap.ko) doubles them: it takes them at half
++ * their size (measured on the Cube 2026-12-27: with this matrix I comes out
++ * bit for bit and P and T, which the display reads at 11 bits, within one
++ * code on 97 % of the pixels).
++ */
++static bool vp_pass_now(enum hdr_module_sel module_sel)
++{
++	return vp_ipt == 2 && module_sel == VD1_HDR;
++}
++
+ /*in/out matrix*/
+ void set_hdr_matrix(enum hdr_module_sel module_sel,
+ 		    enum hdr_matrix_sel mtx_sel,
+@@ -2006,6 +2020,15 @@
+ 			vp_pos[0] = 0;
+ 			vp_pos[1] = 0;
+ 			vp_pos[2] = 0;
++		} else if (vp_pass_now(module_sel)) {	/* SymphonyVP */
++			for (i = 0; i < 9; i++)
++				in_mtx[i] = i == 0 ? 1024 : i == 4 || i == 8 ? 512 : 0;
++			vp_pre[0] = 0;
++			vp_pre[1] = -512;
++			vp_pre[2] = -512;
++			vp_pos[0] = 0;
++			vp_pos[1] = 512;
++			vp_pos[2] = 512;
+ 		}
+ 
+ 		pr_csc(64, "hdr: in_mtx on %d only %d = %x,%x %x %x %x %x,%x\n",
+@@ -2024,8 +2047,8 @@
+ 			in_mtx[2 * 3 + 2],
+ 			(hdr_mtx_param->mtxi_pos_offset[0] << 16) |
+ 			(hdr_mtx_param->mtxi_pos_offset[1] & 0xFFF));
+-		if (hdr_mtx_param->mtx_only == MTX_ONLY &&
+-		    !hdr_mtx_param->mtx_on)
++		if ((hdr_mtx_param->mtx_only == MTX_ONLY &&
++		     !hdr_mtx_param->mtx_on) || vp_pass_now(module_sel))
+ 			VSYNC_WRITE_VPP_REG_VPP_SEL(MATRIXI_EN_CTRL, 1, vpp_sel);
+ 		else
+ 			VSYNC_WRITE_VPP_REG_VPP_SEL(MATRIXI_EN_CTRL,

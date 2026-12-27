@@ -113,6 +113,14 @@ class TonemapLogicTest(unittest.TestCase):
             with self.subTest(n):
                 self.check(n)
 
+    def test_source_direct(self):
+        for n in ('pass_words', 'pass_words_round_trip', 'pass_words_limits', 'pass_area_same',
+                  'pass_area_shrunk', 'pass_area_cropped', 'pass_area_clipped', 'pass_area_nothing',
+                  'pass_l5_rewritten', 'pass_l5_second_payload', 'pass_l5_not_a_payload',
+                  'pass_hp_fields', 'pass_hp_same_bytes', 'pass_hp_bad_sum'):
+            with self.subTest(n):
+                self.check(n)
+
     def test_tvled_metadata(self):
         for n in ('dvm_crc_check_value', 'dvm_lines', 'dvm_intact_packets', 'dvm_intact_payload',
                   'dvm_damaged_copy', 'dvm_no_first', 'dvm_too_few', 'dvm_short', 'dvm_bad_shape',

@@ -70,6 +70,16 @@ bool dvmeta_takes(struct vframe_s *vf);
  * known. */
 bool dvmeta_bars_of(u32 seq, u32 *four, u32 *w, u32 *h);
 bool dvmeta_active(void);	/* such an input is being read */
+/* dvmeta.c: captured frame `seq`'s metadata payload into `out` and the frame
+ * it was read from (w x h); its size, 0 when none is known. *exact: the
+ * frame's own; else the newest read. */
+u32 dvmeta_payload_of(u32 seq, u8 *out, u32 cap, u32 *w, u32 *h, bool *exact);
+/* pass.c: Source Direct. Frame `seq` goes to the video layer now (interrupt
+ * context); the hold was emptied. */
+void pass_frame_out(struct vframe_s *vf, u32 seq);
+void pass_reset(void);
+void pass_init(void);
+void pass_exit(void);
 /* capture.c: such a frame measured from the stored picture (dvmeta.c's thread). */
 struct dvm_info;
 void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,

@@ -104,6 +104,14 @@ static struct {
 	struct dvm_info d;
 } l1_of[DV_L1_RING];			/* what each read frame's metadata says, by its capture count */
 static struct dvm_info newest;		/* the last good frame's */
+/* each read frame's payload itself, by its capture count (pass.c sends it on) */
+#define DV_PAY_RING 64
+struct dv_pay {
+	u32 seq, size, w, h;
+	u8 b[DVM_MAX_PAYLOAD];
+};
+static struct dv_pay *pay_of;
+static u32 pay_newest;			/* the slot of the last good frame's, +1; 0 none */
 static DEFINE_SPINLOCK(m_lock);
 static DECLARE_WAIT_QUEUE_HEAD(m_wait);
 static DEFINE_MUTEX(job_lock);		/* held while a frame is read (dvmeta_flush) */
@@ -203,6 +211,9 @@ void dvmeta_reset(void)
 	p_head = p_count = 0;
 	memset(l1_of, 0, sizeof(l1_of));
 	memset(&newest, 0, sizeof(newest));
+	if (pay_of)
+		memset(pay_of, 0, DV_PAY_RING * sizeof(*pay_of));
+	pay_newest = 0;
 	spin_unlock_irqrestore(&m_lock, flags);
 	scnprintf(dv_meta_state, sizeof(dv_meta_state), "idle");
 }
@@ -277,6 +288,16 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq, in
 			l1_of[seq % DV_L1_RING].w = w;
 			l1_of[seq % DV_L1_RING].h = h;
 			l1_of[seq % DV_L1_RING].d = d;
+			if (pay_of) {
+				struct dv_pay *y = &pay_of[seq % DV_PAY_RING];
+
+				y->seq = seq;
+				y->size = r;
+				y->w = w;
+				y->h = h;
+				memcpy(y->b, payload, r);
+				pay_newest = seq % DV_PAY_RING + 1;
+			}
 			spin_unlock_irqrestore(&m_lock, flags);
 			/* the look-ahead's measurement of this frame, with its own figures */
 			if (dvm_matrices(payload, r, ma, mg) == 0)
@@ -361,6 +382,35 @@ bool dvmeta_active(void)
 	return READ_ONCE(dv_meta) != 0;
 }
 
+/* pass.c (the video layer's vsync): captured frame `seq`'s payload, or the
+ * newest read when that frame's is not known; nothing while the metadata is
+ * not read whole. */
+u32 dvmeta_payload_of(u32 seq, u8 *out, u32 cap, u32 *w, u32 *h, bool *exact)
+{
+	const struct dv_pay *y = NULL;
+	unsigned long flags;
+	u32 size = 0;
+
+	*exact = false;
+	if (!READ_ONCE(dv_meta) || !pay_of || n_run)
+		return 0;
+	spin_lock_irqsave(&m_lock, flags);
+	if (seq && pay_of[seq % DV_PAY_RING].seq == seq && pay_of[seq % DV_PAY_RING].size) {
+		y = &pay_of[seq % DV_PAY_RING];
+		*exact = true;
+	} else if (pay_newest) {
+		y = &pay_of[pay_newest - 1];
+	}
+	if (y && y->size && y->size <= cap) {
+		size = y->size;
+		*w = y->w;
+		*h = y->h;
+		memcpy(out, y->b, size);
+	}
+	spin_unlock_irqrestore(&m_lock, flags);
+	return size;
+}
+
 /* tonemap_main.c (the vsync path): the bars the shown frame names, and the
  * frame they are in (the source's, w x h pixels). */
 bool dvmeta_bars_of(u32 seq, u32 *four, u32 *w, u32 *h)
@@ -412,6 +462,7 @@ int dvmeta_init(void)
 	pkts = kmalloc(DVM_MAX_PKTS * DVM_PKT, GFP_KERNEL);
 	payload = kmalloc(DVM_MAX_PAYLOAD, GFP_KERNEL);
 	hw_now = kmalloc(DVM_MAX_PAYLOAD, GFP_KERNEL);
+	pay_of = vzalloc(DV_PAY_RING * sizeof(*pay_of));	/* without it nothing is passed on */
 	if (!pkts || !payload || !hw_now) {
 		/* the module does not load: its /proc entry must not stay */
 		grab_free();
@@ -419,6 +470,8 @@ int dvmeta_init(void)
 		kfree(payload);
 		kfree(hw_now);
 		pkts = payload = hw_now = NULL;
+		vfree(pay_of);
+		pay_of = NULL;
 		return -ENOMEM;
 	}
 	worker = kthread_run(dvmeta_thread, NULL, "vp_dvmeta");
@@ -431,6 +484,8 @@ int dvmeta_init(void)
 		kfree(payload);
 		kfree(hw_now);
 		pkts = payload = hw_now = NULL;
+		vfree(pay_of);
+		pay_of = NULL;
 		return e;
 	}
 	return 0;
@@ -446,4 +501,6 @@ void dvmeta_exit(void)
 	kfree(payload);
 	kfree(hw_now);
 	pkts = payload = hw_now = NULL;
+	vfree(pay_of);
+	pay_of = NULL;
 }

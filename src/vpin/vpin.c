@@ -224,7 +224,7 @@ static void route_to_video(void)
  * are read (ipt_from_picture). */
 static int ipt_in[9] = { 1024, 100, 210, 1024, -117, 136, 1024, 33, -693 };
 static int ipt_gmut[9] = { 6632, -4762, 178, -1473, 3846, -325, -6, -146, 2200 };
-static int ipt_on = -1;		/* what the kernel was last told (-1: nothing yet) */
+static int ipt_on = -1;		/* what the kernel was last told (-1: nothing yet; 2: passed on, Source Direct) */
 
 static void ipt_apply(int on)
 {
@@ -240,7 +240,7 @@ static void ipt_apply(int on)
 			 ipt_gmut[3], ipt_gmut[4], ipt_gmut[5], ipt_gmut[6], ipt_gmut[7], ipt_gmut[8]);
 		write_file(VP_IPT_GMUT, text);
 	}
-	write_file(VP_IPT, on ? "1" : "0");
+	write_file(VP_IPT, on == 2 ? "2" : on ? "1" : "0");
 	if (read_file(VP_OE_SEQ, seq, sizeof(seq)) == 0) {
 		snprintf(text, sizeof(text), "%u", (unsigned)strtoul(seq, NULL, 10) + 1);
 		write_file(VP_OE_SEQ, text);
@@ -272,7 +272,8 @@ static void ipt_from_picture(void)
 	      "L M S -> RGB %d %d %d / %d %d %d / %d %d %d (2048)",
 	      in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], in[8],
 	      gmut[0], gmut[1], gmut[2], gmut[3], gmut[4], gmut[5], gmut[6], gmut[7], gmut[8]);
-	ipt_apply(1);
+	if (ipt_on == 1)	/* a picture passed on (2) is not read through them */
+		ipt_apply(1);
 }
 
 /* The same for a standard Dolby Vision input, whose frames vdin offers under
@@ -339,6 +340,17 @@ static void route_dv_to_video(void)
 /* The output's colour format (from vpapi): "422" sends YCbCr 4:2:2 (12 bits
  * on the link) in every 2D mode; anything else, the rule the depth gives. */
 #define OUT_FORMAT "/run/symphonyvp/output_format"
+/* The output format Source Direct (from vpapi): "1" sends a picture on in the
+ * format it came in. Here: a standard Dolby Vision input goes out as one
+ * (the kernel's vp_ipt 2, patch 0029; tonemap.ko's pass_dv packs it and
+ * tells the display), over the 8-bit 4:4:4 link that format is carried in
+ * whatever Colour Depth asks. Read at each capture start; a change starts
+ * the capture again. */
+#define SOURCE_DIRECT "/run/symphonyvp/source_direct"
+#define PASS_DV "/sys/module/tonemap/parameters/pass_dv"
+#define VP_PKT_AGAIN "/sys/module/aml_media/parameters/vp_pkt_again"	/* a kernel with patch 0029 */
+#define PASSING "/run/symphonyvp/passing"	/* to vpapi: "dolby_vision" while such a picture is passed on, else "none" */
+static int cap_pass;		/* this capture's standard Dolby Vision picture is passed on */
 /* A YCbCr 4:2:2 input's 12 bits (HDMI carries 4:2:2 at 12 whatever the
  * source's depth): "1" has vdin, which stores 10 bits at most, carry it as
  * the receiver's 8-bit 4:4:4 tunnel, which a core in front of the video
@@ -607,6 +619,10 @@ static int set_tx_attr(const char *name, int clear)
 
 	read_file(OUT_DEPTH, d, sizeof(d));
 	read_file(OUT_FORMAT, f, sizeof(f));
+	if (cap_pass) {		/* the Dolby Vision tunnel: 8 bits, 4:4:4, and no other way */
+		write_file(TX_ATTR, "444,8bit");
+		return 0;
+	}
 	asked = tx_attr_string(clear ? 0 : atoi(d), !clear && !strncmp(f, "422", 3), name, a, sizeof(a));
 	write_file(TX_ATTR, a);
 	return asked;
@@ -1521,6 +1537,7 @@ int main(int argc, char **argv)
 		 * (its buffers released). */
 		{
 			static struct fstamp depth_stamp, format_stamp, stereo_stamp, panel_stamp, scaler_stamp;
+			static struct fstamp direct_stamp;
 			static int gpu_was = -1;
 			static int ask = -1;		/* what the two files asked for last (logic.h, tx_ask) */
 			static int wide_was = -1;	/* the Panel file last read (logic.h, panel_wide) */
@@ -1566,6 +1583,9 @@ int main(int argc, char **argv)
 				}
 				ask = now;
 			}
+			/* Source Direct on or off: what a capture's start decides */
+			if (file_changed(SOURCE_DIRECT, &direct_stamp) && !first)
+				restart_capture |= started;
 			/* 3D or 2D: only a packed input cares */
 			if (file_changed(STEREO, &stereo_stamp) && !first && started && pic_h > 0 && src_h > pic_h)
 				restart_capture = 1;
@@ -1721,14 +1741,33 @@ int main(int argc, char **argv)
 				cap_tvled = kind == 2 && !eye && !interlaced;
 				write_file(DV_META, cap_tvled ? "1" : "0");
 			}
-			if (cap_tvled != ipt_on) {
+			{
+				/* Source Direct: such a picture goes out as it came */
+				char sd[8] = "";
+				int pass_was = cap_pass;
+
+				read_file(SOURCE_DIRECT, sd, sizeof(sd));
+				cap_pass = pass_dv(cap_tvled, sd[0] == '1', access(VP_PKT_AGAIN, W_OK) == 0,
+						   access(PASS_DV, W_OK) == 0);
+				if (access(PASS_DV, W_OK) == 0)
+					write_file(PASS_DV, cap_pass ? "1" : "0");
+				write_file(PASSING, cap_pass ? "dolby_vision\n" : "none\n");
+				if (cap_pass != pass_was) {
+					pending_force = 1;	/* its link, or the settings' again */
+					logf_("vpin: Source Direct: %s", cap_pass ?
+					      "a standard Dolby Vision input goes out as one (8-bit 4:4:4 link)" :
+					      "no longer a Dolby Vision picture passed on");
+				}
+			}
+			if (ipt_mode(cap_tvled, cap_pass) != ipt_on) {
 				/* also at the first start (-1), whatever the input: a run
 				 * before this one that did not end by itself left it on */
 				int was = ipt_on;
 
-				ipt_apply(cap_tvled);
-				if (cap_tvled || was == 1)
-					logf_("vpin: Dolby Vision: %s", cap_tvled ?
+				ipt_apply(ipt_mode(cap_tvled, cap_pass));
+				if (cap_tvled || was >= 1)
+					logf_("vpin: Dolby Vision: %s", cap_pass ?
+					      "a standard (TV-led) input: its picture passed on as I P T" : cap_tvled ?
 					      "a standard (TV-led) input: its picture read as I P T" :
 					      "no longer a standard input: the HDR block's own matrices");
 			}

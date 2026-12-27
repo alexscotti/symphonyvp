@@ -14,6 +14,7 @@
 #include "fbars_math.h"
 #include "lut3d_math.h"
 #include "lock_math.h"
+#include "pass_math.h"
 
 static int fails;
 #define CHECK(name, cond, ...) do { if (cond) printf("ok %s\n", name); \
@@ -738,6 +739,113 @@ int main(void)
 						worst_rest = fabs(phase - want);
 				}
 		CHECK("lock_early_every_start", !bad && worst_rest < 3100, "%d bad, rests %.0f us off, slowest %d s", bad, worst_rest, slowest / 2);
+	}
+	/* Source Direct (pass_math.h) */
+#define load(name, buf, cap) ({ char pth[512]; const char *dd = getenv("VP_TEST_DATA"); size_t got = 0; FILE *lf; \
+	snprintf(pth, sizeof(pth), "%s/%s", dd ? dd : ".", name); lf = fopen(pth, "rb"); \
+	if (lf) { got = fread(buf, 1, cap, lf); fclose(lf); } got; })
+	{
+		static u8 pay[1024], want[1024];
+		u32 w[PASS_MD_WORDS], v[4], n, i, bars[4], src[4] = { 0, 0, 280, 280 };
+		int crop[4] = { 0, 0, 0, 0 }, win[4] = { 0, 0, 3840, 2160 };
+		size_t wn = load("tvled_payload.bin", want, sizeof(want));
+		u32 s2;
+
+		/* the words core 3 takes: measured on an AM9's own core 3 (2026-12-27), a 136-byte payload */
+		n = pass_md_words(want, 136, w, PASS_MD_WORDS);
+		CHECK("pass_words", wn == 136 && n == 35 && w[0] == (want[0] | 136 << 8) &&
+		      w[1] == (want[1] | want[2] << 8 | want[3] << 16 | (u32)want[4] << 24) &&
+		      w[34] == (want[133] | want[134] << 8 | want[135] << 16), "%u words, %08x %08x %08x", n, w[0], w[1], w[34]);
+		{
+			u8 back[136];
+
+			back[0] = w[0];
+			for (i = 1; i < 136; i++)
+				back[i] = w[1 + (i - 1) / 4] >> (8 * ((i - 1) % 4));
+			CHECK("pass_words_round_trip", !memcmp(back, want, 136) && (w[0] >> 8) == 136, "differs");
+		}
+		CHECK("pass_words_limits", pass_md_words(want, 0, w, PASS_MD_WORDS) == 0 &&
+		      pass_md_words(want, PASS_MD_BYTES + 1, w, PASS_MD_WORDS) == 0 &&
+		      pass_md_words(want, PASS_MD_BYTES, w, PASS_MD_WORDS) == PASS_MD_WORDS &&
+		      pass_md_words(want, 136, w, 34) == 0 && pass_md_words(want, 1, w, 1) == 1, "wrong");
+		/* the picture's place: untouched, shrunk and shifted, cropped, off the frame */
+		CHECK("pass_area_same", pass_area(src, 3840, 2160, crop, win, 3840, 2160, bars) &&
+		      bars[0] == 0 && bars[1] == 0 && bars[2] == 280 && bars[3] == 280, "%u %u %u %u", bars[0], bars[1], bars[2], bars[3]);
+		win[0] = 192; win[1] = 216; win[2] = 3456; win[3] = 1944;	/* 0.9, lower */
+		CHECK("pass_area_shrunk", pass_area(src, 3840, 2160, crop, win, 3840, 2160, bars) &&
+		      bars[0] == 192 && bars[1] == 192 && bars[2] == 216 + 252 && bars[3] == 2160 - (216 + 1944 - 252),
+		      "%u %u %u %u", bars[0], bars[1], bars[2], bars[3]);
+		crop[0] = crop[2] = 280; win[0] = 0; win[1] = 0; win[2] = 3840; win[3] = 1600;	/* the bars cut off, at the top */
+		CHECK("pass_area_cropped", pass_area(src, 3840, 2160, crop, win, 3840, 2160, bars) &&
+		      bars[0] == 0 && bars[1] == 0 && bars[2] == 0 && bars[3] == 560, "%u %u %u %u", bars[0], bars[1], bars[2], bars[3]);
+		win[1] = -200; win[3] = 2560;					/* enlarged past the frame */
+		CHECK("pass_area_clipped", pass_area(src, 3840, 2160, crop, win, 3840, 2160, bars) &&
+		      bars[2] == 0 && bars[3] == 0, "%u %u", bars[2], bars[3]);
+		crop[0] = crop[2] = 1080;
+		CHECK("pass_area_nothing", !pass_area(src, 3840, 2160, crop, win, 3840, 2160, bars) &&
+		      !pass_area(src, 0, 2160, crop, win, 3840, 2160, bars), "taken");
+		/* level 5 written over, the rest untouched */
+		memcpy(pay, want, 136);
+		bars[0] = 192; bars[1] = 193; bars[2] = 468; bars[3] = 469;
+		s2 = pass_set_l5(pay, 136, sizeof(pay), bars);
+		n = dvm_level(pay, 136, 5, v, 4);
+		for (i = 0, wn = 0; i < 136; i++)
+			wn += pay[i] != want[i];
+		CHECK("pass_l5_rewritten", s2 == 136 && n == 4 && v[0] == 192 && v[1] == 193 && v[2] == 468 && v[3] == 469 &&
+		      wn <= 8 && dvm_whole(pay, 136) && dvm_level(pay, 136, 1, v, 3) == 3 && v[1] == 3317,
+		      "size %u, %u values, %zu bytes changed", s2, n, wn);
+		/* none in the payload: added last when there is a bar, left alone when there is none */
+		{
+			static u8 cm40[1024], was[1024];
+			size_t cn = load("tvled_payload_cm40.bin", cm40, sizeof(cm40));
+			u32 zero[4] = { 0, 0, 0, 0 }, had = dvm_level(cm40, cn, 5, v, 4);
+
+			memcpy(was, cm40, cn);
+			if (had) {
+				CHECK("pass_l5_second_payload", pass_set_l5(cm40, cn, sizeof(cm40), bars) == cn &&
+				      dvm_level(cm40, cn, 5, v, 4) == 4 && v[3] == 469 && dvm_whole(cm40, cn), "wrong");
+			} else {
+				CHECK("pass_l5_none_needed", pass_set_l5(cm40, cn, sizeof(cm40), zero) == cn && !memcmp(was, cm40, cn), "changed");
+				s2 = pass_set_l5(cm40, cn, sizeof(cm40), bars);
+				CHECK("pass_l5_added", s2 == cn + PASS_L5_BLOCK && dvm_whole(cm40, s2) && cm40[70] == was[70] + 1 &&
+				      dvm_level(cm40, s2, 5, v, 4) == 4 && v[0] == 192 && v[3] == 469 && !memcmp(was, cm40, 70), "size %u", s2);
+				CHECK("pass_l5_no_room", pass_set_l5(was, cn, cn + PASS_L5_BLOCK - 1, bars) == 0, "taken");
+			}
+		}
+		memcpy(pay, want, 136);
+		CHECK("pass_l5_not_a_payload", pass_set_l5(pay, 135, sizeof(pay), bars) == 0 && pass_set_l5(pay, 60, sizeof(pay), bars) == 0 &&
+		      !memcmp(pay, want, 136), "taken or changed");
+	}
+	{
+		/* an HDR10+ packet: the bytes the transmitter makes of its fields are the source's */
+		u8 raw[HP_RAW], out[24], sum = 0;
+		struct pass_hp f;
+		int i;
+
+		memset(raw, 0, sizeof(raw));
+		raw[0] = 0x81; raw[1] = 0x01; raw[2] = 27;
+		raw[5] = 0x8b; raw[6] = 0x84; raw[7] = 0x90;
+		raw[8] = 1 << 6 | 13 << 1;		/* version 1, a 416-nit display */
+		raw[9] = 7;
+		for (i = 0; i < 9; i++)
+			raw[10 + i] = 3 + 11 * i;
+		raw[19] = 9 << 4 | 0xa;			/* 9 anchors, knee x 0x2b5 */
+		raw[20] = 0x35 << 2 | 2;		/* knee y 0x2c7 */
+		raw[21] = 0xc7;
+		for (i = 0; i < 9; i++)
+			raw[22 + i] = 20 + 25 * i;
+		raw[31] = 0x80 | 0x40;
+		for (i = 0; i < HP_RAW; i++)
+			if (i != 3 && i != 4)
+				sum += raw[i];
+		raw[4] = -sum;				/* the checksum (hp_math.h, hp_sum_ok) */
+		CHECK("pass_hp_fields", pass_hp_fields(raw, &f) && f.version == 1 && f.target == 13 && f.avg == 7 && f.dist[8] == 91 &&
+		      f.anchors == 9 && f.knee_x == 0x2b5 && f.knee_y == 0x2c7 && f.anchor[8] == 220 && f.overlay == 1 && f.no_delay == 1,
+		      "knee %x %x", f.knee_x, f.knee_y);
+		pass_hp_bytes(&f, out);
+		CHECK("pass_hp_same_bytes", !memcmp(out, raw + HP_BODY, 24), "differ");
+		raw[9] ^= 1;				/* its checksum no longer adds up */
+		CHECK("pass_hp_bad_sum", !pass_hp_fields(raw, &f), "taken");
 	}
 	return fails != 0;
 }

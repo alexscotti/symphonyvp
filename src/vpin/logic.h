@@ -79,6 +79,21 @@ static inline int tx_attr_string(int depth, int yuv422, const char *name, char *
 	return 1;
 }
 
+/* Source Direct: is this capture's standard Dolby Vision picture passed on
+ * as one? Only when the output format asks for it and both the kernel
+ * (patch 0029) and tonemap.ko (pass.c) can. */
+static inline int pass_dv(int tvled, int source_direct, int kernel_can, int module_can)
+{
+	return tvled && source_direct && kernel_can && module_can;
+}
+
+/* The kernel's vp_ipt for a capture: 0 not a standard Dolby Vision picture,
+ * 1 one read through the picture's matrices and tone mapped, 2 one passed on. */
+static inline int ipt_mode(int tvled, int pass)
+{
+	return !tvled ? 0 : pass ? 2 : 1;
+}
+
 /* The output mode's name for `height` lines at `rate`: "<h>p<rate>hz", or,
  * with `wide` (a 17:9 panel) at 2160 lines, the kernel's 4096 x 2160 one,
  * "smpte<rate>hz". */

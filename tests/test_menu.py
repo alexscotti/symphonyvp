@@ -246,6 +246,15 @@ class MenusTest(unittest.TestCase):
         self.assertEqual(self.m.events_since(6, boot, timeout=0.3)['events'], [])
         self.assertGreater(time.monotonic() - t, 0.25, 'waits for the timeout')
 
+    def test_a_visible_event_each_time_the_seen_part_of_the_frame_changes(self):
+        self.m.follow_visible({'x': 0.0, 'y': 0.1296, 'width': 1.0, 'height': 0.7407})
+        self.m.follow_visible(None)
+        evs = self.m.events_since(0)['events']
+        self.assertEqual([e['type'] for e in evs], ['visible', 'visible'])
+        self.assertEqual({k: evs[0][k] for k in ('x', 'y', 'width', 'height')},
+                         {'x': 0.0, 'y': 0.1296, 'width': 1.0, 'height': 0.7407})
+        self.assertEqual([evs[1][k] for k in ('x', 'y', 'width', 'height')], [None] * 4)
+
     def test_vposd_restart_closes_only_what_was_open(self):
         self.m.report({'type': 'closed', 'reason': 'restart'})
         self.assertEqual(self.m.events_since(0)['events'], [], 'nothing was open: no event')

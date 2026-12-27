@@ -691,6 +691,35 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(st['active_profile'], st['profiles'][0]['id'])
         self.assertFalse(st['can_undo'])
 
+    def test_the_source_names_itself_in_its_spd_infoframe(self):
+        pkt = bytes.fromhex('8301199342726f6164636f6d566964656f636f72650000000000000009000000')
+        self.assertEqual(vpapi.parse_spd(pkt), {'vendor': 'Broadcom', 'product': 'Videocore', 'type': 9})
+        own = bytes([0x83, 1, 25, 0]) + b'Symphony' + b'CE 0123456789abc' + bytes([1, 0, 0, 0])
+        self.assertEqual(vpapi.parse_spd(own), {'vendor': 'Symphony', 'product': 'CE 0123456789abc', 'type': 1})
+        self.assertIsNone(vpapi.parse_spd(bytes(32)), 'none received')
+        self.assertIsNone(vpapi.parse_spd(bytes([0x83, 1, 25, 0]) + bytes(28)), 'an empty one')
+        self.assertIsNone(vpapi.parse_spd(bytes([0x82]) + bytes(31)), 'another infoframe')
+        self.assertIsNone(vpapi.input_source(os.path.join(self.tmp.name, 'no-such-device')))
+
+    def test_source_hints(self):
+        code, h = self.call('GET', '/api/source_hints')
+        self.assertEqual(code, 200)
+        self.assertEqual(h, {'version': 1, 'scaling': 'none', 'conversion': 'none', 'picture_shift': 'none',
+                             'dolby_vision': 'standard', 'dolby_vision_direct': True,
+                             'stereo': 'frame_packing', 'processing': 'on'})
+        self.call('PATCH', '/api/processor', {'edid_dv': 'lldv'})
+        h = self.call('GET', '/api/source_hints')[1]
+        self.assertEqual((h['dolby_vision'], h['dolby_vision_direct']), ('lldv', False))
+        # an EDID the box adds nothing to: it cannot say which Dolby Vision is offered
+        self.call('PATCH', '/api/processor', {'edid_dv': 'standard', 'edid_mode': 'follow_strict'})
+        h = self.call('GET', '/api/source_hints')[1]
+        self.assertEqual((h['dolby_vision'], h['dolby_vision_direct']), (None, False))
+        # bypassed: the picture goes on as it arrives, so the metadata must be the usual kind
+        self.call('PATCH', '/api/processor', {'edid_mode': 'follow', 'processing': 'bypass', 'stereo': '2d'})
+        h = self.call('GET', '/api/source_hints')[1]
+        self.assertEqual((h['dolby_vision'], h['dolby_vision_direct'], h['processing'], h['stereo']),
+                         ('standard', False, 'bypass', '2d'))
+
     def test_patch_undo_and_errors(self):
         pid = self.call('GET', '/api/settings')[1]['profiles'][0]['id']
         code, st = self.call('PATCH', f'/api/profiles/{pid}', {'display_peak': 120, 'curve': 'bt2390'})

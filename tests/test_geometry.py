@@ -1106,5 +1106,96 @@ class PatternTest(unittest.TestCase):
             self.assertEqual(pat.clear(), {'kind': None})
 
 
+
+class VisibleTest(unittest.TestCase):
+    """Where the incoming frame lands: visible_rect, picture_rect, Visible."""
+
+    @staticmethod
+    def defaults():
+        with tempfile.TemporaryDirectory() as d:
+            return dict(vpapi.Store(os.path.join(d, 's', 'settings.json'), os.path.join(d, 'run')).data['processor'])
+
+    def test_the_whole_frame_when_nothing_is_cropped(self):
+        self.assertEqual(vpapi.visible_rect(vpapi.placement()),
+                         {'x': 0.0, 'y': 0.0, 'width': 1.0, 'height': 1.0})
+
+    def test_a_crop_is_not_seen(self):
+        pl = vpapi.placement(crop=(0.1, 0, 0.1, 0))
+        self.assertEqual(vpapi.visible_rect(pl), {'x': 0.0, 'y': 0.1, 'width': 1.0, 'height': 0.8})
+
+    def test_what_the_window_puts_past_the_output_is_not_seen(self):
+        # moved down by a tenth: the frame's last tenth is below the output
+        pl = vpapi.placement(window=(0, 0.1, 1, 1))
+        self.assertEqual(vpapi.visible_rect(pl), {'x': 0.0, 'y': 0.0, 'width': 1.0, 'height': 0.9})
+
+    def test_a_scope_screen_shows_the_band_a_16_9_frame_zoomed_puts_on_it(self):
+        proc = dict(self.defaults(), screen_mode='ratio', screen_ratio=2.4, screen_narrower='zoom')
+        rect, _ = vpapi.screen_rect('ratio', proc)
+        # a 2.40 film: its bars cropped, the picture on the whole screen
+        v = vpapi.visible_rect(vpapi.screen_placement('ratio', 2.4, proc), rect)
+        self.assertAlmostEqual(v['height'], vpapi.FRAME_RATIO / 2.4, places=2)
+        self.assertAlmostEqual(v['y'] + v['height'] / 2, 0.5, places=3)
+        self.assertEqual((v['x'], v['width']), (0.0, 1.0))
+        # a 16:9 frame zoomed to the screen's width: the same band of it is seen
+        z = vpapi.visible_rect(vpapi.screen_placement('ratio', vpapi.FRAME_RATIO, proc), rect)
+        self.assertAlmostEqual(z['height'], v['height'], places=2)
+        # pillarboxed: all of it
+        proc['screen_narrower'] = 'pillarbox'
+        p = vpapi.visible_rect(vpapi.screen_placement('ratio', vpapi.FRAME_RATIO, proc), rect)
+        self.assertEqual(p, {'x': 0.0, 'y': 0.0, 'width': 1.0, 'height': 1.0})
+
+    def test_a_16_9_screen_shows_a_scope_film_s_bars_too(self):
+        proc = dict(self.defaults(), screen_mode='ratio', screen_ratio=1.78)
+        rect, _ = vpapi.screen_rect('ratio', proc)
+        v = vpapi.visible_rect(vpapi.screen_placement('ratio', 2.4, proc), rect)
+        # the bars are cropped by the placement: what is seen is the picture
+        self.assertAlmostEqual(v['height'], vpapi.FRAME_RATIO / 2.4, places=2)
+
+    def test_a_16_9_output_on_a_17_9_panel_sends_its_middle_only(self):
+        pl = vpapi.placement(window=(0, 0, 1, 1), panel=4096 / 2160)
+        self.assertEqual(vpapi.visible_rect(pl)['width'], 1.0)
+        v = vpapi.visible_rect(pl, output_wide=False)
+        self.assertAlmostEqual(v['width'], 3840 / 4096, places=3)
+        self.assertAlmostEqual(v['x'], (1 - 3840 / 4096) / 2, places=3)
+
+    def test_frame_packing_moves_the_eye_by_the_3d_shift_only(self):
+        pl = vpapi.placement(crop=(0.1, 0, 0.1, 0), window=(0, 0.2, 1, 0.8), shift3d=0.1)
+        v = vpapi.visible_rect(pl, frame_packing=True)
+        self.assertEqual(v, {'x': 0.0, 'y': 0.0, 'width': 1.0, 'height': 0.9})
+        # on a scope screen: the band, moved against the shift
+        v = vpapi.visible_rect(pl, (0, 0.125, 1, 0.75), frame_packing=True)
+        self.assertEqual(v, {'x': 0.0, 'y': 0.025, 'width': 1.0, 'height': 0.75})
+
+    def test_nothing_seen(self):
+        self.assertIsNone(vpapi.visible_rect(vpapi.placement(window=(0, 0, 1, 1)), (0, 2, 1, 1)))
+
+    def test_the_picture_is_what_is_seen_less_the_measured_bars(self):
+        whole = {'x': 0.0, 'y': 0.0, 'width': 1.0, 'height': 1.0}
+        m = {'left': 0, 'right': 3839, 'top': 280, 'bottom': 1879,
+             'bars': {'top': 280, 'bottom': 280, 'left': 0, 'right': 0}}
+        p = vpapi.picture_rect(whole, m)
+        self.assertEqual(p, {'x': 0.0, 'y': round(280 / 2160, 4), 'width': 1.0, 'height': round(1600 / 2160, 4)})
+        self.assertIsNone(vpapi.picture_rect(whole, None))
+        self.assertIsNone(vpapi.picture_rect(whole, {'left': 0, 'right': 9, 'top': 0, 'bottom': 9}))
+        self.assertIsNone(vpapi.picture_rect(None, m))
+
+    def test_visible_follows_the_screen_and_tells_each_change_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = vpapi.Store(os.path.join(d, 's', 'settings.json'), os.path.join(d, 'run'))
+            geo = vpapi.Geometry(os.path.join(d, 's'), os.path.join(d, 'run'))
+            screen = vpapi.Screen(store, geo, os.path.join(d, 'run'))
+            out = {'frame_packing': False, 'mode': '2160p24hz'}
+            vis = vpapi.Visible(store, geo, screen, output=lambda: out, clock=lambda: 0.0)
+            self.assertEqual(vis.poll(), {'x': 0.0, 'y': 0.0, 'width': 1.0, 'height': 1.0})
+            self.assertIs(vis.poll(), vis.UNSET)
+            store.data['processor'].update(screen_mode='ratio', screen_ratio=2.4, screen_narrower='zoom')
+            screen.refresh()
+            v = vis.poll()
+            self.assertAlmostEqual(v['height'], vpapi.FRAME_RATIO / 2.4, places=2)
+            self.assertIs(vis.poll(), vis.UNSET)
+            # a controller's ratio: the picture of that ratio fills the screen
+            screen.set_client({'picture_ratio': 2.4})
+            self.assertAlmostEqual(vis.view()['height'], vpapi.FRAME_RATIO / 2.4, places=2)
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)

@@ -1546,7 +1546,52 @@ def input_signal():
             # have stopped coming; absent while not known or not such an input)
             **dv_picture(),
             # frame packed 3D: two eyes and the space between them (1080p, 720p, 576p, 480p)
-            'frame_packed': height in FRAME_PACKED_LINES}
+            'frame_packed': height in FRAME_PACKED_LINES,
+            # what the source says it is (its SPD InfoFrame), or None
+            'source': input_source()}
+
+
+# HDMI_IOC_GET_SPD_SRC_INFO: _IOR('H', 0x11, struct spd_infoframe_st), 32 bytes
+SPD_IOCTL = (2 << 30) | (32 << 16) | (ord('H') << 8) | 0x11
+SPD_TYPE = 0x83
+
+
+def spd_text(raw):
+    """An SPD InfoFrame's text field: ASCII up to the first NUL, spaces trimmed."""
+    return ''.join(chr(c) for c in raw.split(b'\0', 1)[0] if 32 <= c < 127).strip()
+
+
+def parse_spd(pkt):
+    """The Source Product Description InfoFrame as the receiver hands it over
+    (type, version, length, checksum, then the payload: 8 bytes of vendor
+    name, 16 of product description, 1 of source information): `vendor`,
+    `product`, `type` (CTA-861's source information code). None: not one, or
+    an empty one."""
+    if len(pkt) < 29 or pkt[0] != SPD_TYPE:
+        return None
+    vendor, product = spd_text(bytes(pkt[4:12])), spd_text(bytes(pkt[12:28]))
+    if not vendor and not product:
+        return None
+    return {'vendor': vendor, 'product': product, 'type': pkt[28]}
+
+
+def input_source(dev='/dev/hdmirx0'):
+    """What the source says it is (its SPD InfoFrame), or None: the receiver
+    keeps the last one of the signal it has. A player puts a name there for
+    the box it feeds to be told apart from any other on the network."""
+    try:
+        import fcntl
+        fd = os.open(dev, os.O_RDONLY)
+    except (ImportError, OSError):
+        return None
+    try:
+        buf = bytearray(32)
+        fcntl.ioctl(fd, SPD_IOCTL, buf)
+        return parse_spd(buf)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 # vpin: "dolby_vision" while a standard Dolby Vision picture is passed on (Source Direct)
@@ -1572,16 +1617,45 @@ def output_signal():
             'frame_packing': stereo == '8'}     # RENDER_STEREO_MODE_HARDWAREBASED: 3D frame packing
 
 
+UNREAD = object()
+
+
 class Live:
     edid = None                      # the InputEdid (for the LLDV target)
     geometry = None                  # the Geometry
     store = None                     # the Store (processing / compare)
     aspect = None                    # the Aspect (the ratio found from the bars)
     restarts = None                  # the Restarts (the box restarting by itself)
+    visible = None                   # the Visible (where the incoming frame lands)
 
     def __init__(self, run_dir, version):
         self.status_path = os.path.join(run_dir, 'status.json')
         self.version = version
+
+    def geometry_view(self, measured=UNREAD):
+        """Geometry's view, and with it `visible` (the part of the incoming
+        frame that lands on the screen) and `picture` (that less the black
+        bars measured), each in shares of the frame, or None."""
+        g = self.geometry.view()
+        if self.visible:
+            if measured is UNREAD:
+                measured = self.measured()
+            g['visible'] = self.visible.view()
+            g['picture'] = picture_rect(g['visible'], measured)
+        return g
+
+    @staticmethod
+    def measured():
+        """The picture tonemap.ko measures in the frame and its bars, or None."""
+        pic = (read_text(os.path.join(TONEMAP_PARAMS, 'picture')) or '').split()
+        bars = (read_text(os.path.join(TONEMAP_PARAMS, 'bars')) or '').split()
+        if len(pic) != 4 or not all(x.isdigit() for x in pic):
+            return None
+        hs, he, vs, ve = map(int, pic)
+        m = {'left': hs, 'right': he, 'top': vs, 'bottom': ve, 'width': he - hs + 1, 'height': ve - vs + 1}
+        if len(bars) == 4 and all(x.isdigit() for x in bars):
+            m['bars'] = dict(zip(('top', 'bottom', 'left', 'right'), map(int, bars)))
+        return m
 
     def status(self, full=True):
         eng = None
@@ -1634,14 +1708,11 @@ class Live:
         clock = clock_of(read_text(os.path.join(TONEMAP_PARAMS, 'lock_state')))
         if clock:
             out['clock'] = clock
-        pic = (read_text(os.path.join(TONEMAP_PARAMS, 'picture')) or '').split()
-        bars = (read_text(os.path.join(TONEMAP_PARAMS, 'bars')) or '').split()
-        if len(pic) == 4 and all(x.isdigit() for x in pic):
-            hs, he, vs, ve = map(int, pic)
-            out['measured'] = {'left': hs, 'right': he, 'top': vs, 'bottom': ve,
-                               'width': he - hs + 1, 'height': ve - vs + 1}
-            if len(bars) == 4 and all(x.isdigit() for x in bars):
-                out['measured']['bars'] = dict(zip(('top', 'bottom', 'left', 'right'), map(int, bars)))
+        measured = self.measured()
+        if measured:
+            out['measured'] = measured
+        if self.geometry:
+            out['geometry'] = self.geometry_view(measured)
         if out['engine_running']:
             if not full:
                 eng = {k: v for k, v in eng.items() if k not in ('hist', 'lut_in_nits', 'lut_out')}
@@ -2871,6 +2942,12 @@ class Menus:
                     self.placement = dict(ev)
                 self._event('placement', **ev)
 
+    def follow_visible(self, rect):
+        """Visible's view as it changes: a `visible` event at once (`x`, `y`,
+        `width`, `height`, each null when none of the frame is seen)."""
+        with self.cond:
+            self._event('visible', **(rect or dict.fromkeys(('x', 'y', 'width', 'height'))))
+
     def _settle(self, kind, cur, now):
         """A `kind` event (self.<kind>, self.<kind>_seen) once `cur` has held
         DELAY_SETTLE_S and differs from the last one sent."""
@@ -3648,6 +3725,149 @@ class Screen:
         return st
 
 
+# ---- what the source should know: where its frame lands, what to send -----------
+
+def _clip(lo, hi, a, b):
+    return max(lo, a), min(hi, b)
+
+
+def visible_rect(pl, screen=None, frame_packing=False, output_wide=True):
+    """The part of the incoming frame that lands on the screen, in shares of
+    the frame: {'x', 'y', 'width', 'height'}; None when none of it does.
+
+    `pl`: the placement in effect (crop, window, panel, shift3d). `screen`:
+    the screen on the panel (x, y, w, h; screen_rect's), None: the whole
+    panel. What the window puts past the screen's edges, or the panel's, is
+    not seen. `output_wide` false: the output is the panel's middle 16:9 (a
+    16:9 output on a 17:9 panel), and what goes past that is not sent.
+    `frame_packing`: 3D out, each eye shown line for line and moved by
+    `shift3d` only (as vpin does)."""
+    sx, sy, sw, sh = screen or (0.0, 0.0, 1.0, 1.0)
+    k = FRAME_RATIO / pl['panel'] if 'panel' in pl else 1.0
+    ox0, ox1 = (0.0, 1.0) if output_wide or k >= 1 - 1e-6 else ((1 - k) / 2, (1 + k) / 2)
+    X0, X1 = _clip(ox0, ox1, sx, sx + sw)
+    Y0, Y1 = _clip(0.0, 1.0, sy, sy + sh)
+    if frame_packing:
+        s = pl.get('shift3d') or 0.0
+        if abs(s) > 1 / 3:
+            s = 0.0
+        ex, ew = (1 - k) / 2, k             # the eye: the 16:9 frame centred on the panel
+        u0, u1 = _clip(0.0, 1.0, (X0 - ex) / ew, (X1 - ex) / ew)
+        v0, v1 = _clip(0.0, 1.0, Y0 - s, Y1 - s)
+    else:
+        ct, cl, cb, cr = pl['crop']
+        x, y, w, h = pl['window']
+        if w <= 0 or h <= 0:
+            return None
+        X0, X1 = _clip(X0, X1, x, x + w)
+        Y0, Y1 = _clip(Y0, Y1, y, y + h)
+        fw, fh = 1 - cl - cr, 1 - ct - cb
+        u0, u1 = cl + (X0 - x) / w * fw, cl + (X1 - x) / w * fw
+        v0, v1 = ct + (Y0 - y) / h * fh, ct + (Y1 - y) / h * fh
+    if u1 - u0 <= 1e-6 or v1 - v0 <= 1e-6:
+        return None
+    return {'x': round(u0, 4), 'y': round(v0, 4), 'width': round(u1 - u0, 4), 'height': round(v1 - v0, 4)}
+
+
+def picture_rect(visible, measured):
+    """`visible` less the black bars the box measured (status `measured`):
+    where the film's own picture is, in shares of the frame. None: no bars
+    measured, or nothing left."""
+    bars = (measured or {}).get('bars')
+    if not visible or not bars:
+        return None
+    fw = measured['right'] + 1 + bars['right']
+    fh = measured['bottom'] + 1 + bars['bottom']
+    if fw <= 1 or fh <= 1:
+        return None
+    u0, u1 = _clip(visible['x'], visible['x'] + visible['width'], bars['left'] / fw, 1 - bars['right'] / fw)
+    v0, v1 = _clip(visible['y'], visible['y'] + visible['height'], bars['top'] / fh, 1 - bars['bottom'] / fh)
+    if u1 - u0 <= 1e-6 or v1 - v0 <= 1e-6:
+        return None
+    return {'x': round(u0, 4), 'y': round(v0, 4), 'width': round(u1 - u0, 4), 'height': round(v1 - v0, 4)}
+
+
+class Visible:
+    """Where the incoming frame lands (visible_rect), for a source that draws
+    on its picture (subtitles, its own menus): GET /api/geometry `visible`,
+    and a `visible` event when it changes.
+
+    The placement is the one the frame shown has: its own ratio's while the
+    box switches placements frame by frame (Placement's last `shown`), else
+    the one in effect (Geometry)."""
+    OUTPUT_S = 1.0                      # how often the output's mode is read
+    UNSET = object()
+
+    def __init__(self, store, geometry, screen, placement=None, output=output_signal, clock=time.monotonic):
+        self.store, self.geometry, self.screen, self.placement = store, geometry, screen, placement
+        self.output, self.clock = output, clock
+        self.out, self.out_at = None, None
+        self.last = self.UNSET
+
+    def _output(self):
+        now = self.clock()
+        if self.out_at is None or now - self.out_at >= self.OUTPUT_S:
+            try:
+                o = self.output() or {}
+            except Exception:
+                o = {}
+            self.out = (bool(o.get('frame_packing')), str(o.get('mode') or '').startswith('4096'))
+            self.out_at = now
+        return self.out
+
+    def view(self):
+        proc = self.store.data['processor']
+        mode = proc.get('screen_mode', 'off')
+        pl = self.geometry.effective()
+        shown = (self.placement.last or {}).get('placed_ratio') if self.placement else None
+        if shown:
+            for r, p in self.screen.placements():
+                if round(r * 100) == round(shown * 100):
+                    pl = p
+                    break
+        sr = screen_rect(mode, proc)
+        packing, wide = self._output()
+        return visible_rect(pl, sr[0] if sr else None, frame_packing=packing, output_wide=wide)
+
+    def poll(self):
+        """The view when it is not the last one polled, else the UNSET mark."""
+        v = self.view()
+        if v == self.last:
+            return self.UNSET
+        self.last = v
+        return v
+
+
+SOURCE_HINTS_VERSION = 1
+
+
+def source_hints(store):
+    """What a source feeding this box should send (GET /api/source_hints), in
+    words a player turns into its own settings. The box does the scaling, the
+    tone mapping and the placement, so the source sends each film as it is."""
+    proc = store.data['processor']
+    bypass = store.bypassed()
+    if proc.get('edid_mode', 'follow') not in EDID_ADDS or proc.get('edid_dv', 'standard') == 'edid':
+        dv = None                           # the EDID is not ours to speak for
+    else:
+        dv = 'lldv' if proc.get('edid_dv') == 'lldv' else 'standard'
+    return {'version': SOURCE_HINTS_VERSION,
+            # every film at its own resolution and frame rate
+            'scaling': 'none',
+            # no SDR / HDR / Dolby Vision conversion and no tone mapping in the source
+            'conversion': 'none',
+            # the box places the picture: the source moves nothing
+            'picture_shift': 'none',
+            # the Dolby Vision to send: 'standard' (TV-led), 'lldv', or None (as the EDID says)
+            'dolby_vision': dv,
+            # standard Dolby Vision with the source's last stage converting nothing
+            # (the box reads the metadata's matrices); not while the picture is passed on as it is
+            'dolby_vision_direct': dv == 'standard' and not bypass,
+            # 3D as frame packing
+            'stereo': 'frame_packing' if proc.get('stereo', 'auto') == 'auto' else '2d',
+            'processing': 'bypass' if bypass else 'on'}
+
+
 # ---- HTTP ------------------------------------------------------------------------
 
 class Handler(BaseHTTPRequestHandler):
@@ -3713,7 +3933,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/update':
             return self.send_json(self.update_view())
         if path == '/api/geometry':
-            return self.send_json(self.server.geometry.view())
+            live = getattr(self.server, 'live', None)
+            return self.send_json(live.geometry_view() if live and live.geometry else
+                                  self.server.geometry.view())
+        if path == '/api/source_hints':
+            return self.send_json(source_hints(self.server.store))
         if path == '/api/pattern':
             return self.send_json(self.server.pattern.view())
         if path == '/api/osd':
@@ -4364,6 +4588,8 @@ def main():
     srv.live.geometry = srv.geometry
     srv.live.aspect = srv.aspect
     srv.live.store = srv.store
+    srv.visible = Visible(srv.store, srv.geometry, srv.screen, srv.placement)
+    srv.live.visible = srv.visible
     srv.restarts = Restarts(a.crash_dir)
     srv.live.restarts = srv.restarts
     srv.remotes = remote.Remotes()
@@ -4380,6 +4606,9 @@ def main():
                 evs = srv.placement.poll()
                 if evs:
                     srv.menus.follow_placement(evs)
+                rect = srv.visible.poll()
+                if rect is not srv.visible.UNSET:
+                    srv.menus.follow_visible(rect)
                 failed = False
             except Exception as e:          # keep going whatever happens
                 if not failed:

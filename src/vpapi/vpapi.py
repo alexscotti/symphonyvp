@@ -1493,7 +1493,7 @@ def input_signal():
         m = re.search(r'^' + re.escape(name) + r':\s*(.+)$', t, re.M)
         return m.group(1).strip() if m else None
     hact, vact, fr = field('Hactive'), field('Vactive'), field('Frame Rate')
-    cs = field('Color Space')
+    cs, depth = field('Color Space'), field('Color Depth')
     if not hact or hact == '0':
         return {'present': False}
     width, height = int(hact), int(vact)
@@ -1504,20 +1504,24 @@ def input_signal():
     # infoframe's with them: for some 10 ms in 400 an HDR10 input's EOTF reads
     # SDR (seen on the Cube 2026-12-19: 6 of 200 readings 10 ms apart, and a
     # status that said SDR in the middle of a film). So, as for LLDV, a reading
-    # of SDR is taken twice more, 12 ms apart, and any HDR one counts.
+    # of SDR is taken twice more, 12 ms apart, and any HDR one counts. The Dolby
+    # Vision flag is cleared with them and read again the same way: a standard
+    # Dolby Vision input has no HDR infoframe, so that flag alone says it is PQ.
+    dv_flag = (field('Dolby Vision') or '0') != '0'
     for attempt in range(2):
-        if '2048' in eotf or '2084' in eotf or 'HLG' in eotf:
+        if dv_flag or '2048' in eotf or '2084' in eotf or 'HLG' in eotf:
             break
         time.sleep(LLDV_REREAD_S)
-        m = re.search(r'^HDR EOTF:\s*(.+)$', read_text('/sys/class/hdmirx/hdmirx0/info') or '', re.M)
-        eotf = m.group(1).strip() if m else eotf
+        t = read_text('/sys/class/hdmirx/hdmirx0/info') or ''
+        eotf = field('HDR EOTF') or eotf
+        dv_flag = (field('Dolby Vision') or '0') != '0'
     # The receiver's Color Depth is the link's deep colour mode. HDMI carries
     # 4:2:2 at 12 bits a component in the 8-bit mode, so it reads 8 there.
-    depth = int(field('Color Depth')) if (field('Color Depth') or '').isdigit() else None
+    depth = int(depth) if (depth or '').isdigit() else None
     if cs and 'YUV422' in cs:
         depth = 12
     lldv = input_lldv()
-    dolby_vision = lldv or (field('Dolby Vision') or '0') != '0'   # the same flags: see input_lldv
+    dolby_vision = lldv or dv_flag
     # Dolby Vision is PQ with no HDR infoframe, so the receiver's EOTF reads SDR for
     # it: low latency is PQ video (the kernel's vp_lldv labels it so), the standard
     # kind PQ-coded I P T (tonemap.ko labels its frames so)

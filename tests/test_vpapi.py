@@ -1190,3 +1190,25 @@ def test_input_eotf_survives_the_receivers_flag_gap(monkeypatch):
         reads.clear()
         monkeypatch.setattr(vpapi, 'read_text', lambda path, seq=seq: fake(path, seq))
         assert (vpapi.input_signal()['eotf'], len(reads)) == (want, n), seq
+
+
+def test_standard_dolby_vision_survives_the_receivers_flag_gap(monkeypatch):
+    """The receiver's Dolby Vision flag reads 0 for a moment about every ten
+    frames, and a standard Dolby Vision input has no HDR infoframe: one such
+    reading must not make the input SDR."""
+    info = ('Hactive: 3840\nVactive: 2160\nFrame Rate: 2397\nColor Space: 0-RGB\nColor Depth: 8\n'
+            'HDR EOTF: SDR\nDolby Vision: %s\n')
+    reads = []
+    def fake(path, seq):
+        if path.endswith('hdmirx0/info'):
+            reads.append(1)
+            return info % seq[min(len(reads), len(seq)) - 1]
+        return 'DolbyVision-Std' if path == vpapi.RX_HDR_STATUS else None
+    monkeypatch.setattr(vpapi, 'LLDV_REREAD_S', 0)
+    monkeypatch.setattr(vpapi, 'hdr_metadata', lambda: {})
+    for seq, want, n in ((['1'], True, 1), (['0', '1'], True, 2), (['0', '0', '2'], True, 3), (['0'], False, 3)):
+        reads.clear()
+        monkeypatch.setattr(vpapi, 'read_text', lambda path, seq=seq: fake(path, seq))
+        sig = vpapi.input_signal()
+        assert (sig['dolby_vision'], sig['eotf'], len(reads)) == (want, 'PQ' if want else 'SDR', n), seq
+        assert not sig['lldv'] and sig['depth'] == 8 and sig['colour_format'] == 'RGB'

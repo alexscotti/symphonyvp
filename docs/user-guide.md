@@ -91,6 +91,8 @@ picture at once.
 The measured peak follows libplacebo's own peak detection; letterbox bars do
 not count towards the average. [Tone mapping, end to end](tone-mapping.md)
 explains how each of these settings acts on the picture, for every input.
+[Tuning the tone mapping to taste](tuning.md) says which one to change when
+something about the picture bothers you.
 
 ## Measuring the display
 

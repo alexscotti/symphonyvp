@@ -226,6 +226,7 @@ class StoreTest(unittest.TestCase):
                          ('0', '1', '1', '0'))
         self.assertEqual(rd(tm, 'lookahead'), '8')
         self.assertEqual(rd(self.run, 'source_direct'), '1')
+        self.assertEqual(rd(self.run, 'scaler'), 'hardware')      # the chip's storage: 12 bits kept
         self.assertEqual(vpapi.gamut_of(s.active())[0], 'bt2020')
         # what the picture is sent as
         self.assertEqual(s.source_direct_view({'present': False}), 'none')

@@ -71,10 +71,16 @@ void aml_write_vcbus(unsigned int reg, unsigned int val);
 #define CORE3_DIAG (CORE3 + 0xf8)
 #define VPP_AMDV_CTRL 0x1d93			/* bit 3: core 3 in the output path */
 #define CORE3_HOLD 0x10				/* lines (the kernel's vsize_hold) */
+/* The video layer's brightness and contrast stage (bits 0 and 1: on). On, it
+ * keeps the first sample at or above 256 of 4096, video black: right for
+ * luma, and it took every I below that up to it (measured 2026-12-27: I equal
+ * on 45 % of a frame's pixels with it on, on all of them with it off). */
+#define VPP_VADJ1_MISC 0x3280
 
 #define PASS_AGAIN 48				/* frames between two sendings of an unchanged packet */
 
 static bool dv_on;				/* core 3 is in the path */
+static u32 dv_vadj;				/* VPP_VADJ1_MISC's two bits as they were found */
 static u32 dv_words;				/* metadata words written last */
 static u32 dv_since;				/* frames since the Dolby packet was sent */
 static unsigned long dv_frames, dv_newest, dv_none, dv_big;
@@ -129,6 +135,9 @@ static void dv_stop(void)
 		return;
 	VSYNC_WR_MPEG_REG(VPP_AMDV_CTRL, VSYNC_RD_MPEG_REG(VPP_AMDV_CTRL) & ~8u);
 	VSYNC_WR_MPEG_REG(CORE3_SWAP0, 0);
+	if (dv_vadj)
+		VSYNC_WR_MPEG_REG(VPP_VADJ1_MISC, VSYNC_RD_MPEG_REG(VPP_VADJ1_MISC) | dv_vadj);
+	dv_vadj = 0;
 	dv_on = false;
 	dv_words = 0;
 	dv_packet(false);
@@ -138,8 +147,12 @@ static void dv_stop(void)
  * values. w x h: the output frame. */
 static void dv_core3(u32 w, u32 h, const u32 *md, u32 n)
 {
-	u32 i;
+	u32 i, vadj = VSYNC_RD_MPEG_REG(VPP_VADJ1_MISC);
 
+	if (vadj & 3) {			/* at the start, and whenever the kernel turns it on again */
+		dv_vadj |= vadj & 3;
+		VSYNC_WR_MPEG_REG(VPP_VADJ1_MISC, vadj & ~3u);
+	}
 	VSYNC_WR_MPEG_REG(CORE3_CLKGATE, 0);
 	VSYNC_WR_MPEG_REG(CORE3 + 0xf2, ((w + 0xc0) << 16) | (h + 0x40 + CORE3_HOLD * 2));
 	VSYNC_WR_MPEG_REG(CORE3 + 0xf3, (w << 16) | h);
@@ -169,7 +182,7 @@ static void dv_core3(u32 w, u32 h, const u32 *md, u32 n)
 		VSYNC_WR_MPEG_REG(VPP_AMDV_CTRL, VSYNC_RD_MPEG_REG(VPP_AMDV_CTRL) | 8);
 }
 
-static void dv_frame(u32 seq)
+static void dv_frame(struct vframe_s *vf, u32 seq)
 {
 	const struct vinfo_s *vi;
 	struct vout_device_s *dev = tx(&vi);
@@ -223,6 +236,7 @@ static void dv_frame(u32 seq)
 	}
 	dv_on = true;
 	dv_frames++;
+	tm_pass_bars(seq, vf->width, vf->height);
 }
 
 static void hp_stop(void)
@@ -286,7 +300,7 @@ void pass_frame_out(struct vframe_s *vf, u32 seq)
 	static u32 said;
 
 	if (READ_ONCE(pass_dv) && dvmeta_active())
-		dv_frame(seq);
+		dv_frame(vf, seq);
 	else
 		dv_stop();
 	if (READ_ONCE(pass_hp) && !dv_on)
@@ -328,6 +342,9 @@ void pass_exit(void)
 	if (dv_on) {
 		aml_write_vcbus(VPP_AMDV_CTRL, aml_read_vcbus(VPP_AMDV_CTRL) & ~8u);
 		aml_write_vcbus(CORE3_SWAP0, 0);
+		if (dv_vadj)
+			aml_write_vcbus(VPP_VADJ1_MISC, aml_read_vcbus(VPP_VADJ1_MISC) | dv_vadj);
+		dv_vadj = 0;
 		dv_on = false;
 		dv_packet(false);
 	}

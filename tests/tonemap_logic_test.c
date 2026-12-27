@@ -419,7 +419,45 @@ int main(void)
 		if (f) fclose(f);
 		CHECK("dvm_plain", n == 7 && r == 93, "%u packets, assemble %d", n, r);
 		CHECK("dvm_plain_bad", dvm_extract(top, 5760, 1920, 4, DVM_M_PLAIN | 3, pk, DVM_MAX_PKTS) == 0 &&
-		      dvm_extract(top, 5760, 1920, 4, 8, pk, DVM_MAX_PKTS) == 0, "a fourth byte or an unknown flag read");
+		      dvm_extract(top, 5760, 1920, 4, 16, pk, DVM_MAX_PKTS) == 0 &&
+		      dvm_extract(top, 5760, 1920, 4, DVM_M_PARITY | 1, pk, DVM_MAX_PKTS) == 0, "a fourth byte or an unknown flag read");
+		/* the bit is the parity of the pixel's 24 bits: every kept frame reads so, whatever
+		 * its byte order or source, and a picture that reaches the top line reads no other way */
+		{
+			static const struct { const char *file; u32 stride, w; int want; } pf[] = {
+				{ "tvled_top_intact.bin", 11520, 3840, 136 }, { "tvled_top_intact_ycc.bin", 11520, 3840, 0 },
+				{ "tvled_top_plain_1080.bin", 5760, 1920, 0 }, { "tvled_top_picture.bin", 11520, 3840, 136 },
+				{ "tvled_top_averaged.bin", 11520, 3840, -1 },
+			};
+			unsigned int q;
+
+			for (q = 0; q < sizeof(pf) / sizeof(pf[0]); q++) {
+				char nm[64];
+				int got = -100;
+
+				snprintf(path, sizeof(path), "%s/%s", dir ? dir : ".", pf[q].file);
+				f = fopen(path, "rb");
+				if (f && fread(top, 1, pf[q].stride * 4, f) == pf[q].stride * 4) {
+					n = dvm_extract(top, pf[q].stride, pf[q].w, 4, DVM_M_PARITY, pk, DVM_MAX_PKTS);
+					got = dvm_assemble(pk, n, pay, sizeof(pay));
+				}
+				if (f)
+					fclose(f);
+				snprintf(nm, sizeof(nm), "dvm_parity_%u", q);
+				CHECK(nm, pf[q].want < 0 ? got < 0 : pf[q].want ? got == pf[q].want : got > 0, "%s: %d", pf[q].file, got);
+			}
+			/* ... and the picture frame not by chroma's lowest bit, either way */
+			snprintf(path, sizeof(path), "%s/tvled_top_picture.bin", dir ? dir : ".");
+			f = fopen(path, "rb");
+			r = 0;
+			if (f && fread(top, 1, 11520 * 4, f) == 11520 * 4) {
+				n = dvm_extract(top, 11520, 3840, 4, DVM_M_RGB, pk, DVM_MAX_PKTS);
+				r = dvm_assemble(pk, n, pay, sizeof(pay));
+			}
+			if (f)
+				fclose(f);
+			CHECK("dvm_picture_not_by_lowest_bit", r < 0, "%d", r);
+		}
 	}
 	{	/* a standard Dolby Vision picture's saturation in the input matrix */
 		/* I P T -> L' M' S' measured from a disc: 1024 100 210 / 1024 -117 136 / 1024 33 -693 */

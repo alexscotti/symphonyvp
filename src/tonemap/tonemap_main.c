@@ -639,6 +639,30 @@ void tm_queue_captured(const struct vp_tm_frame *r)
 }
 
 /* Runs in the video vsync path: no sleeping, no allocation. */
+/* pass.c (the video layer's vsync): Source Direct passes a standard Dolby
+ * Vision picture on. Nothing is tone mapped then, so the hook that reports
+ * such a picture's bars does not run: the bars the frame shown names (none:
+ * the whole frame, w x h) are reported here the way the hook reports them
+ * (bars, bars_state, frames), for the aspect ratio report. */
+void tm_pass_bars(u32 seq, u32 w, u32 h)
+{
+	u32 named[4] = { 0, 0, 0, 0 }, nw = w, nh = h;
+	unsigned long flags;
+
+	if (!dvmeta_bars_of(seq, named, &nw, &nh)) {
+		memset(named, 0, sizeof(named));
+		nw = w;
+		nh = h;
+	}
+	if (!nw || !nh)
+		return;
+	spin_lock_irqsave(&state_lock, flags);
+	scnprintf(bars, sizeof(bars), "%u %u %u %u", named[2], named[3], named[0], named[1]);
+	scnprintf(bars_state, sizeof(bars_state), "found %ux%u", nw, nh);
+	spin_unlock_irqrestore(&state_lock, flags);
+	WRITE_ONCE(frames, frames + 1);
+}
+
 static void vp_tone_curve(struct aml_tmo_reg_sw *reg, u32 *gain, int *hist)
 {
 	unsigned long flags;

@@ -152,6 +152,33 @@ class InputEdidTest(unittest.TestCase):
         self.assertEqual(len(self.loads), 1)
         self.assertEqual(x.state['source'], 'follow')
 
+    def test_source_direct_offers_the_displays_own_formats(self):
+        """Source Direct: the display's EDID (4K added), whatever Input EDID,
+        Dolby Vision and HDR10+ say; the settings' EDID again with another
+        output format, and while the test's flag file exists."""
+        x = self.make()
+        x.refresh()
+        added = self.loads[-1]
+        self.assertNotEqual(added, follow_of(SAMSUNG), 'the defaults add Dolby Vision and HDR10+')
+        self.store.change(lambda d: d['profiles'][0].update(output_mode='source'))
+        self.assertEqual(self.loads[-1], follow_of(SAMSUNG), "the display's own, with 4K")
+        self.assertEqual(x.state['source'], 'source_direct')
+        self.assertIn('Source Direct', x.state['note'])
+        for mode in ('builtin', 'custom'):
+            self.store.change(lambda d: d['processor'].update(edid_mode=mode))
+            self.assertEqual(self.loads[-1], follow_of(SAMSUNG), mode)
+        self.store.change(lambda d: d['processor'].update(edid_mode='follow_strict'))
+        self.assertEqual(self.loads[-1], SAMSUNG, 'strict: not even 4K added')
+        self.store.change(lambda d: d['processor'].update(edid_mode='follow'))
+        open(os.path.join(self.store.run_dir, vpapi.EDID_AS_SET_FLAG), 'w').close()
+        x.refresh()
+        self.assertEqual(self.loads[-1], added, "a test's flag: the settings' EDID")
+        os.remove(os.path.join(self.store.run_dir, vpapi.EDID_AS_SET_FLAG))
+        x.refresh()
+        self.assertEqual(self.loads[-1], follow_of(SAMSUNG))
+        self.store.change(lambda d: d['profiles'][0].update(output_mode='sdr2020'))
+        self.assertEqual(self.loads[-1], added)
+
     def test_follow_strict_is_the_display_exactly(self):
         # Default Dolby Vision and HDR10+ settings: strict adds neither, nor 4K.
         self.store.change(lambda d: d['processor'].update(edid_mode='follow_strict'))

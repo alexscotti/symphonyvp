@@ -77,6 +77,8 @@ u32 dvmeta_payload_of(u32 seq, u8 *out, u32 cap, u32 *w, u32 *h, bool *exact);
 /* pass.c: Source Direct. Frame `seq` goes to the video layer now (interrupt
  * context); the hold was emptied. */
 void pass_frame_out(struct vframe_s *vf, u32 seq);
+/* tonemap_main.c: the bars such a passed-on frame names, reported (pass.c). */
+void tm_pass_bars(u32 seq, u32 w, u32 h);
 void pass_reset(void);
 void pass_init(void);
 void pass_exit(void);

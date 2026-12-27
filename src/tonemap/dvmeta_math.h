@@ -14,7 +14,20 @@
  * (M). Their order follows what the source calls the link: C Y M over a link
  * announced as RGB, Y M C over one announced as YCbCr 4:4:4 (both measured:
  * the same AM9, its link format left to its kernel and set by Kodi).
- * The metadata is chroma's lowest bit (bit 4 of M) of each pixel from the top
+ * The metadata is one bit a pixel from the top left, line after line, the
+ * first bit the most significant: the PARITY of the pixel's 24 bits (the
+ * source sets chroma's lowest bit so that the 12 bits of chroma and the 12 of
+ * luma have an odd number of ones for a 1). Found 2026-12-27: until then it
+ * was read as chroma's lowest bit (bit 4 of M) inverted, which is the same
+ * thing on a black line (chroma 0x800, luma 0: one bit set) and on nothing
+ * else: a picture that reaches the top of the frame was not read (an AM9's
+ * picture zoomed to fill the frame: no packet by the lowest bit, all of them
+ * by the parity; tests/data/tvled_top_picture.bin). The parity does not
+ * depend on the order of the three bytes or on the source (the plain bits of
+ * the pattern generator below are the parity of its black, 0 0 0). The old
+ * readings are kept as second tries.
+ * As it was described, for the black line:
+ * chroma's lowest bit (bit 4 of M) of each pixel from the top
  * left, line after line, inverted, the first bit the most significant:
  * 128-byte packets, each sent several times in a row (three, measured).
  * Another source sends the bits as they are, not inverted: rampecho (a
@@ -46,6 +59,7 @@
 #define DVM_M_RGB 2			/* where M is in a pixel's three bytes: an RGB link */
 #define DVM_M_YCC 1			/* a YCbCr 4:4:4 link */
 #define DVM_M_PLAIN 4			/* or'ed in: the bits not inverted */
+#define DVM_M_PARITY 8			/* alone: the bit is the parity of the pixel's 24 bits */
 
 #define DVM_TYPE(b) ((b) & 0xc0)
 #define DVM_SINGLE 0x00
@@ -92,7 +106,8 @@ static inline u32 dvm_extract(const u8 *base, u32 stride, u32 width, u32 lines, 
 {
 	u32 pkts, k, j;
 
-	if (!width || stride < width * 3 || (stride & 7) || (mpos & 3) > 2 || mpos > 7)
+	if (!width || stride < width * 3 || (stride & 7) ||
+	    (mpos != DVM_M_PARITY && ((mpos & 3) > 2 || mpos > 7)))
 		return 0;
 	pkts = (u32)(((u64)width * lines) / DVM_PKT_BITS);
 	if (pkts > max)
@@ -103,11 +118,23 @@ static inline u32 dvm_extract(const u8 *base, u32 stride, u32 width, u32 lines, 
 		for (j = 0; j < DVM_PKT_BITS; j++) {
 			u32 n = k * DVM_PKT_BITS + j;
 			const u8 *row = base + (size_t)(n / width) * stride;
-			u8 m = row[tun_at((n % width) * 3 + (mpos & 3))];
+			u32 at = (n % width) * 3;
+			u8 m = row[tun_at(at + (mpos & 3))];
+			bool one;
 
 			if (!(j & 7))
 				o[j >> 3] = 0;
-			if (!(m & 0x10) != !!(mpos & DVM_M_PLAIN))	/* inverted, unless plain */
+			if (mpos == DVM_M_PARITY) {
+				u8 x = row[tun_at(at)] ^ row[tun_at(at + 1)] ^ row[tun_at(at + 2)];
+
+				x ^= x >> 4;
+				x ^= x >> 2;
+				x ^= x >> 1;
+				one = x & 1;
+			} else {
+				one = !(m & 0x10) != !!(mpos & DVM_M_PLAIN);	/* inverted, unless plain */
+			}
+			if (one)
 				o[j >> 3] |= 0x80 >> (j & 7);
 		}
 	}

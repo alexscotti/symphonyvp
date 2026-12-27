@@ -119,8 +119,8 @@ static struct task_struct *worker;
 static unsigned long n_ok, n_bad, n_run, n_other;	/* n_other: frames described another way */
 static unsigned long n_hw;		/* of n_ok, frames whose payload is the receiver's reading */
 static u8 *pkts, *payload;
-static u32 m_pos = DVM_M_RGB;		/* where the last good frame had M (the thread's) */
-static const u32 m_ways[] = { DVM_M_RGB, DVM_M_YCC, DVM_M_RGB | DVM_M_PLAIN, DVM_M_YCC | DVM_M_PLAIN };
+static u32 m_pos = DVM_M_PARITY;	/* how the last good frame was read (the thread's) */
+static const u32 m_ways[] = { DVM_M_PARITY, DVM_M_RGB, DVM_M_YCC, DVM_M_RGB | DVM_M_PLAIN, DVM_M_YCC | DVM_M_PLAIN };
 
 /* hold.c, interrupt context: a captured frame. */
 void dvmeta_frame(struct vframe_s *vf, u32 seq)

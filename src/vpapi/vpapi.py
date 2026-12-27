@@ -291,7 +291,9 @@ PROFILE_SCHEMA = [
              "format it came in, with the film's own metadata, for a display that maps it itself: HDR10 "
              'as HDR10, HDR10+ as HDR10+ (each frame with its own packet), standard Dolby Vision as '
              'Dolby Vision (8 bits 4:4:4 on the link, whatever Colour Depth says), SDR and HLG as they '
-             'are. The display must take each format the sources send: the box does not check. The '
+             "are. The sources are offered the display's own formats: the input EDID is the "
+             "display's (with 4K added), whatever Input EDID, Dolby Vision and HDR10+ say, so a "
+             'source sends Dolby Vision or HDR10+ only to a display that takes it. The '
              'tone mapping settings do nothing then, the GPU scaler is not used, and the on-screen '
              'menu has wrong colours over a Dolby Vision picture.'},
     {'key': 'output_depth', 'group': 'OUTPUT', 'label': 'Colour Depth', 'type': 'choice', 'unit': 'bit',
@@ -328,6 +330,11 @@ SCREEN_RATIOS = (1.78, 1.85, 1.9, 2.0, 2.2, 2.35, 2.37, 2.39, 2.4)
 # The Input EDID modes the Dolby Vision and HDR10+ settings add to (not
 # Follow Display (strict), the display's EDID exactly).
 EDID_ADDS = ['follow', 'builtin', 'custom']
+# A test's file in the run directory: while it exists the input EDID is the one
+# the settings ask for even with the output format Source Direct (which
+# otherwise offers the display's own formats): the only way to send the box
+# Dolby Vision or HDR10+ in that format with a display that takes neither.
+EDID_AS_SET_FLAG = 'edid_as_set'
 PROCESSOR_SCHEMA = [
     {'key': 'processing', 'group': 'PROCESSING', 'label': 'Processing', 'type': 'choice',
      'choices': [['on', 'On'], ['bypass', 'Bypass']], 'default': 'on',
@@ -1098,7 +1105,9 @@ class Store:
                 with open(path + '.tmp', 'w') as f:
                     f.write(proc.get('stereo', 'auto') + '\n')
                 os.replace(path + '.tmp', path)
-            gpu = gpu_scaler_of(proc)
+            # (not with Source Direct: the GPU scaler is not used then, and the chip's
+            # own storage keeps a 4:2:2 input's 12 bits, where whole frames are 10)
+            gpu = gpu_scaler_of(proc) and p['output_mode'] != 'source'
             path = os.path.join(self.run_dir, 'scaler')            # vpin: frames stored whole for the GPU scaler
             if read_text(path) != ('gpu\n' if gpu else 'hardware\n'):
                 write_atomic(path, 'gpu\n' if gpu else 'hardware\n')
@@ -1711,6 +1720,23 @@ class InputEdid:
         setting leaves the EDID as it is, and an HDR10+ block when that
         setting asks for one."""
         raw, source, note = self.base()
+        if self.store.active().get('output_mode') == 'source' and \
+                not os.path.exists(os.path.join(self.store.run_dir, EDID_AS_SET_FLAG)):
+            # Source Direct: the picture goes to the display in the format the
+            # source sends, so the source is offered what the display itself
+            # takes of Dolby Vision, HDR10+ and HDR, whatever Input EDID and
+            # the two settings below it say: the display's own EDID, with 4K
+            # added as Follow Display adds it (the box still scales). With no
+            # display seen yet, the EDID the settings give.
+            d, why = self.display()
+            if d is not None:
+                note = ' '.join(x for x in (why, "Source Direct: the display's own formats are offered.") if x)
+                if self.store.data['processor'].get('edid_mode') != 'follow_strict':
+                    try:
+                        d = edidedit.add_4k(d)
+                    except edidedit.EditError as e:
+                        note = ' '.join(x for x in (note, f'4K not added: {e}.') if x)
+                return self.without_422_for_3d(d, 'source_direct', note)
         if source == 'follow_strict':
             # The display's EDID byte for byte: nothing added (only the 4:2:2
             # withdrawn below for a 3D source, which would else go green).

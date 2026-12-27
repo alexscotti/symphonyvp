@@ -1438,6 +1438,7 @@ int main(int argc, char **argv)
 	route_to_video();
 	route_dv_to_video();
 	unlink(DV_PICTURE);	/* an earlier run's word on an earlier picture */
+	unlink(PASSING);
 	unlink(INPUT_PRESENT);
 	/* The console off first: blanking fb0 turns the graphics layer off, so
 	 * it comes before this process claims the layer (below, the fixed mode
@@ -1751,7 +1752,15 @@ int main(int argc, char **argv)
 						   access(PASS_DV, W_OK) == 0);
 				if (access(PASS_DV, W_OK) == 0)
 					write_file(PASS_DV, cap_pass ? "1" : "0");
-				write_file(PASSING, cap_pass ? "dolby_vision\n" : "none\n");
+				{	/* write_file is for sysfs: no create */
+					const char *word = cap_pass ? "dolby_vision\n" : "none\n";
+					int pfd = open(PASSING, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+					if (pfd < 0 || write(pfd, word, strlen(word)) != (ssize_t)strlen(word))
+						logf_("vpin: %s: %s", PASSING, strerror(errno));
+					if (pfd >= 0)
+						close(pfd);
+				}
 				if (cap_pass != pass_was) {
 					pending_force = 1;	/* its link, or the settings' again */
 					logf_("vpin: Source Direct: %s", cap_pass ?
@@ -2017,8 +2026,11 @@ int main(int argc, char **argv)
 	early_off(&early);
 	if (started && ioctl(fd, TVIN_IOC_STOP_DEC) < 0)
 		logf_("vpin: TVIN_IOC_STOP_DEC: %s", strerror(errno));
-	if (ipt_on == 1)
+	if (ipt_on >= 1)
 		ipt_apply(0);		/* not left for whatever is captured next */
+	if (cap_pass && access(PASS_DV, W_OK) == 0)
+		write_file(PASS_DV, "0");
+	unlink(PASSING);
 	if (ioctl(fd, TVIN_IOC_CLOSE) < 0)
 		logf_("vpin: TVIN_IOC_CLOSE: %s", strerror(errno));
 	close(fd);

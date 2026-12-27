@@ -10,7 +10,7 @@ from playwright.sync_api import sync_playwright
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "tone-mapping-pipeline.png")
 
-W, H = 760, 518
+W, H = 760, 590
 LINE = "#c9c7bd"
 TEXT = "#1f1e1b"
 SUB = "#55534d"
@@ -39,63 +39,53 @@ def arrow(x1, y1, x2, y2):
                  f'stroke-width="1.2" marker-end="url(#a)"/>')
 
 
-# Columns: main pipeline on the left, metadata on the right.
-LX, LW = 20, 400
-RX, RW = 452, 288
-TOPY, TOPH = 46, 50
-GAP = 14
-
-# Top row, left: inputs measured from the picture.
-iw = (LW - GAP) / 2
-box(LX, TOPY, iw, TOPH, "HDR10", "measured peak")
-box(LX + iw + GAP, TOPY, iw, TOPH, "LLDV", "mapped by the player")
-# Top row, right: inputs carrying dynamic metadata.
-rw = (RW - GAP) / 2
-box(RX, TOPY, rw, TOPH, "HDR10+", "scene figures, curve")
-box(RX + rw + GAP, TOPY, rw, TOPH, "Dolby Vision", "L1 shot figures, trims, bars")
-
-# Main column.
+# Columns: the seven steps on the left, what feeds step 4 on the right.
+LX, LW = 20, 440
+RX, RW = 520, 220
+CHIP = {"fill": "#e6eef8", "stroke": "#2f74d0", "sw": 1.6}
+CPU = {"fill": "#ffffff", "stroke": "#8f8c80", "sw": 1.2}
 STEPS = [
-    ("1 Measure", "128-bin max(R,G,B) histogram gives peak and average", {}),
-    ("2 Smooth and cut", "Low-pass over Smoothing frames, reset at a scene cut", {}),
-    ("3 Look-ahead (default 150 ms, can be off)", "Prepares for highlights, switches on the cut frame",
-     {"dash": True}),
-    ("4 Curve", "libplacebo, Dolby's own or the film's own, onto Display Peak",
-     {"fill": "#e6eef8", "stroke": "#2f74d0", "sw": 2}),
-    ("5 Apply and output", "149-point gain in linear light, then gamut and gamma", {}),
+    ("1 Capture", "The HDMI input writes the frame to memory", CHIP),
+    ("2 Hold", "The frame waits, so the ones after it are known", CPU),
+    ("3 Measure", "128-bin histogram, 16 x 9 zones, the film's metadata", CPU),
+    ("4 Decide", ["Cuts, then the peak and average to use, then the curve", "(libplacebo, Dolby's own or the film's own): 149 gains"], CPU),
+    ("5 Load", "The frame's own gains, in the vsync that shows it", CPU),
+    ("6 Apply", "Every pixel times its gain in linear light, then gamma", CHIP),
+    ("7 Check", "The chip's own histogram of the whole picture", CHIP),
 ]
-SY, SH, SG = 134, 50, 28
-ys = []
+SY, SG = 78, 22
+ys, hs = [], []
+y = SY
 for i, (t, s, kw) in enumerate(STEPS):
-    y = SY + i * (SH + SG)
+    h = 62 if isinstance(s, list) else 48
     ys.append(y)
-    box(LX, y, LW, SH, t, s, **kw)
+    hs.append(h)
+    box(LX, y, LW, h, t, s, **kw)
     if i:
         arrow(LX + LW / 2, y - SG, LX + LW / 2, y - 1)
+    y += h + SG
 
-# Left inputs merge down into Measure.
-bus = TOPY + TOPH + 17
-c1, c2 = LX + iw / 2, LX + iw + GAP + iw / 2
-line(c1, TOPY + TOPH, c1, bus)
-line(c2, TOPY + TOPH, c2, bus)
-line(c1, bus, c2, bus)
-arrow(LX + LW / 2, bus, LX + LW / 2, SY - 1)
+# Legend.
+for x, kw, name in ((LX, CHIP, "Video chip"), (LX + 110, CPU, "CPU (software)")):
+    parts.append(f'<rect x="{x}" y="46" width="14" height="14" rx="3" fill="{kw["fill"]}" '
+                 f'stroke="{kw["stroke"]}" stroke-width="{kw["sw"]}"/>')
+    parts.append(f'<text x="{x + 21}" y="57" class="s" style="text-anchor:start">{name}</text>')
 
-# Metadata box beside Smooth and cut; DV and HDR10+ arrow straight down into it.
-my, mh = ys[1] - 8, SH + 16
-box(RX, my, RW, mh, "Metadata", ["Shot peak, exact cuts, curve, trims", "HDR10+, Dolby Vision"],
+# The film's metadata, from Measure into Decide.
+mid = [y0 + h / 2 for y0, h in zip(ys, hs)]
+my, mh = ys[2] - 14, 76
+box(RX, my, RW, mh, "Metadata", ["HDR10+: scene peak, cuts, curve", "Dolby Vision: shot figures, cuts,", "trims, bars"],
     fill="#ecebe7")
-rc = (RX + rw / 2, RX + rw + GAP + rw / 2)
-for cx in rc:
-    arrow(cx, TOPY + TOPH, cx, my - 1)
-# ... and they are measured too: the bus runs on under them into Measure.
-line(rc[0], bus, rc[1], bus)
-arrow(rc[0], bus, c2 + 1, bus)
-arrow(RX, ys[1] + SH / 2, LX + LW + 1, ys[1] + SH / 2)
-# ... and its curve and trims into the Curve step.
-mx, cy = RX + RW / 2, ys[3] + SH / 2
-line(mx, my + mh, mx, cy)
-arrow(mx, cy, LX + LW + 2, cy)
+arrow(LX + LW, mid[2], RX - 1, mid[2])
+line(RX + RW / 2, my + mh, RX + RW / 2, mid[3] - 10)
+arrow(RX + RW / 2, mid[3] - 10, LX + LW + 2, mid[3] - 10)
+# What the samples missed, from Check back to Decide.
+fx = LX + LW + 36
+line(LX + LW, mid[6], fx, mid[6])
+line(fx, mid[6], fx, mid[3] + 14)
+arrow(fx, mid[3] + 14, LX + LW + 2, mid[3] + 14)
+parts.append(f'<text x="{fx + 12}" y="{mid[5] - 6}" class="s" style="text-anchor:start">What the samples missed is</text>')
+parts.append(f'<text x="{fx + 12}" y="{mid[5] + 8}" class="s" style="text-anchor:start">added to the scene\'s peak</text>')
 
 svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
@@ -107,7 +97,7 @@ text {{ font-family: Inter, -apple-system, "Helvetica Neue", sans-serif; text-an
 .s {{ font-size: 10.5px; fill: {SUB}; }}
 </style>
 <rect width="100%" height="100%" fill="#ffffff"/>
-<text x="{LX}" y="28" class="h">Every HDR input ends in the same per-frame curve engine</text>
+<text x="{LX}" y="28" class="h">Software chooses the curve for each frame, the chip applies it</text>
 {"".join(parts)}
 </svg>'''
 

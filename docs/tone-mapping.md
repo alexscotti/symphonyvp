@@ -2,31 +2,97 @@
 
 How the box turns an HDR picture into one for your display, and every setting that changes it. The settings themselves are listed in the [user guide](user-guide.md); this page explains what each one does inside the engine, and [Tuning the tone mapping to taste](tuning.md) which one to change.
 
-SymphonyVP builds a new tone curve for every HDR frame and applies it in hardware. The curve maps the frame's highlights into your display's peak. HDR10, HDR10+, standard Dolby Vision and Dolby Vision LLDV all end in this same engine; they differ only in where the frame's peak comes from and where scene cuts are known exactly. SDR input passes through untouched. HLG input is not tone mapped yet.
+SymphonyVP builds a new tone curve for every HDR frame and applies it in hardware. The curve maps the frame's highlights into your display's peak. HDR10, HDR10+, standard Dolby Vision and Dolby Vision LLDV all end in this same engine; they differ in where the frame's peak comes from, where scene cuts are known exactly, and which curve is used. SDR input passes through untouched. HLG input is not tone mapped yet.
 
-![Every HDR input ends in the same per-frame curve engine](images/tone-mapping-pipeline.png)
+![The seven steps each frame goes through, and which run on the chip and which on the CPU](images/tone-mapping-pipeline.png)
 
 ## Overview
 
-Each frame goes through the same steps:
+Software chooses the curve; the video chip applies it. For each frame the CPU reads a sample of the picture and works out 149 numbers, and the chip multiplies every pixel by them. The CPU never writes a pixel of the film, and the GPU takes no part in the tone mapping: it only resizes the picture (**Scaler**).
 
-1. **Capture.** The HDMI input receives the frame; the EDID the box shows the player decides which HDR form arrives.
-2. **Measure.** A 128-bin histogram of max(R,G,B) in PQ gives the frame's peak and average, with black bars left out.
-3. **Metadata.** Dolby Vision or HDR10+ figures, when present, replace the measured peak with the shot's own and mark cuts. Dolby Vision's also give Dolby's own curve its shot figures and carry the colourist's trims; HDR10+ can carry the film's own curve.
-4. **Smooth and cut.** The peak and average move gradually within a scene and jump at a cut.
-5. **Look-ahead.** With frames held back, the curve prepares for highlights before they arrive and switches on the cut frame itself.
-6. **Curve.** libplacebo's tone-mapping function maps [black, scene peak] onto [display black, display peak], shaped by the Picture and Curve Shape settings. A standard Dolby Vision shot is mapped with Dolby's own curve instead (Dolby Vision Curve), and an HDR10+ scene with the film's own curve or one of its form (HDR10+ Curve).
-7. **Apply.** The curve becomes a 149-point gain table in the SoC's HDR block, multiplying each pixel in linear light. Then gamut mapping and output encoding.
+Each frame goes through seven steps:
 
-Three parts share the work:
+| Step | Where | In short |
+|---|---|---|
+| 1. Capture | Chip | The HDMI input writes the frame to memory |
+| 2. Hold | CPU, `tonemap.ko` | The frame waits, so the ones after it are known |
+| 3. Measure | CPU, `tonemap.ko` | A histogram, a map of zones and the film's metadata |
+| 4. Decide | CPU, `vpd` | Scene cuts, the peak and average to use, the curve, the 149 gains |
+| 5. Load | CPU, `tonemap.ko` | The frame's own gains go to the chip as it is shown |
+| 6. Apply | Chip | Every pixel times its gain, then the output's gamma |
+| 7. Check | Chip | Its own histogram of the whole picture goes back to step 4 |
+
+What follows is HDR10 with the default settings; the other inputs are compared after it. Each part is explained further down the page.
+
+**1. Capture** (chip)
+
+- The HDMI receiver takes the signal, and the capture block writes each frame to memory. The EDID the box shows the player decides which HDR form arrives.
+- With **Scaler** on GPU (default) HDR10 and HDR10+ frames are stored whole, at 10 bits. Dolby Vision keeps its 12 bits.
+
+**2. Hold** (`tonemap.ko`)
+
+- Each frame gets a number and waits in a queue for the length of the **Look-ahead** (default 150 ms: 4 frames at 24 fps). The pixels stay where the capture wrote them.
+- The sound is delayed to match.
+
+**3. Measure** (`tonemap.ko`)
+
+- Black bars are left out.
+- The picture is sampled at some 130,000 to 173,000 points (2160p), and the brightest of R, G and B at each is counted in a 128-bin histogram, evenly spaced in PQ.
+- The same samples are averaged in 16 by 9 zones: the histogram says how much of each brightness there is, the zones where it is.
+- The film's metadata is read: HDR10's static figures, HDR10+'s scene figures and curve, Dolby Vision's shot figures, trims and bars.
+- The result goes to `vpd`, with the frame's number.
+
+**4. Decide** (`vpd`)
+
+- *The frame's figures.* The peak is the level 99.995% of the samples stay below (**Peak Percentile**); the average is the mean PQ level of the samples that are not black.
+- *Cuts.* The zones and histograms of the frames before and after tell a cut from motion, a flash or changing light. Nothing below crosses a cut.
+- *The peak to use:* the highest of the frame's own (as far as it lasts three frames), a ramp toward brighter frames ahead, and a slow fall from brighter ones before. What step 7 found the measurement short by is added.
+- *The average to use:* the mean over the scene's frames on either side.
+- *The curve.* A libplacebo function (**Curve**, default Spline) maps black to that peak onto Display Black to Display Peak. There is no base curve that is adjusted: it is made anew for every frame, at 149 input levels. The same peak and average give the same curve.
+- *The gains.* Each is the curve's output divided by its input, in the chip's units.
+- *The Governor.* Inside a scene, a level already on the screen changes by at most 3% from one frame to the next. At a cut the gains go as they are.
+- The gains go back to `tonemap.ko`, tagged with the frame's number.
+
+**5. Load** (`tonemap.ko`)
+
+- In the vsync that shows a frame, that frame's own gains are written to the chip, so a new scene's curve starts on its first frame.
+- If a frame's gains have not come, the newest ones are used. If `vpd` stops, a fixed curve takes over within 2 seconds, so the picture continues.
+
+**6. Apply** (the chip's HDR block)
+
+- Every pixel, at full resolution, is turned into linear R, G and B.
+- The brightest of the three looks up a gain in the 149-point table, and all three are multiplied by it, which keeps the hue (**Highlight Colour**).
+- A second table encodes the result for the display (**Display Gamma**), with full white at Display Peak.
+- With DCI-P3 or BT.709 as the **Target Colour Space**, a 3D table then maps the colours into it.
+
+**7. Check** (the chip's HDR block)
+
+- The chip counts a histogram of its own, of the picture being shown, before the gain. It reaches `vpd` about two frames later.
+- Samples can miss thin highlights (sparkle, fine lines of light). Where they read the peak short, the difference is added in step 4 for the rest of the scene.
+
+With Look-ahead off, steps 2 and 3 drop out except for the metadata: the chip's histogram is the measurement, and the curve made from one frame applies from the next.
+
+What the other inputs do differently, at the default settings:
+
+| | LLDV | HDR10+ | Dolby Vision, standard (TV-led) |
+|---|---|---|---|
+| Step 3 samples | A small 12-bit copy | As HDR10 | Pixels of the 12-bit frame |
+| Cuts | As HDR10 | From the metadata | From the metadata |
+| Peak | As HDR10, capped at the LLDV target | From the metadata | From the metadata |
+| Average | Measured | Measured | From the metadata |
+| Curve | As HDR10 | The film's own, or one of its form (libplacebo's ST 2094-40) | Dolby's own curve, made by `vpd`, and the film's trims |
+| Step 6 | The chip's Dolby block unpacks the 12-bit samples first | As HDR10 | The same, then the film's matrices turn them into R, G and B |
+| Step 7's correction | Yes | Not where the peak is from the metadata | No |
+
+The Dolby block is used for that unpacking only; none of its picture processing runs. HDR10+ is mapped as HDR10 where the Look-ahead is too short for its metadata (see HDR10+ below), as it is at the default 150 ms.
+
+The software is in three parts:
 
 | Part | Where it runs | Job |
 |---|---|---|
-| `tonemap.ko` (`src/tonemap/`) | Kernel module | Holds frames for Look-ahead, measures each frame, reads Dolby Vision and HDR10+ metadata, loads each curve in the vsync that shows its frame |
-| `vpd` (`src/vpd/`) | C daemon | Turns measurements into a peak and an average, smooths them, finds scene cuts, builds the curve (libplacebo's, Dolby's own or the film's own) |
+| `tonemap.ko` (`src/tonemap/`) | Kernel module | Steps 2, 3 and 5: holds frames, measures them, reads Dolby Vision and HDR10+ metadata, loads each curve in the vsync that shows its frame |
+| `vpd` (`src/vpd/`) | C daemon | Step 4: finds scene cuts, turns measurements into a peak and an average, builds the curve (libplacebo's, Dolby's own or the film's own) |
 | `vpapi` (`src/vpapi/`) | Python service, port 80 | Settings, web page, on-screen menu, EDID; writes the active profile to `vpd` |
-
-If `vpd` stops, `tonemap.ko` falls back to a fixed curve within 2 seconds, so the picture continues.
 
 ## Input paths
 

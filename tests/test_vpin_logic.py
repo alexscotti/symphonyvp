@@ -35,6 +35,11 @@ class VpinLogicTest(unittest.TestCase):
             name, _, why = rest.partition(': ')
             cls.results[name] = (word, why)
 
+    def test_no_check_fails(self):
+        """Every check the C program ran, listed in a test below or not."""
+        self.assertTrue(self.results, 'no check ran')
+        self.assertEqual({n: why for n, (word, why) in self.results.items() if word != 'ok'}, {})
+
     def check(self, *names):
         for n in names:
             with self.subTest(n):

@@ -747,7 +747,16 @@ int main(void)
 		/* No look-ahead: from any phase found and a source up to 60 ppm
 		 * either way, the phase comes down to the early place and never
 		 * passes an end of the period on the way or after (no frame left
-		 * out or shown twice), at 24 Hz within 8 minutes. */
+		 * out or shown twice). How long it takes: the trim is 100 ppm at
+		 * the most (LOCK_MAX_PPB, what the sound's clock follows), so the
+		 * phase closes on its place at 100 microseconds a second less the
+		 * source's own drift against it: the distance over that, and four
+		 * minutes for the trim to get there and to settle (it is in
+		 * proportion to the error at the end: 50 s a step of 1/e). At 24 Hz,
+		 * from the far end of the period: 8 minutes for a source within
+		 * 10 ppm, 16 for one 60 ppm fast. (Until 2026-12-27 this asked for
+		 * 8 minutes whatever the drift, which the 60 ppm starts from the
+		 * far half never met, and the Python side did not run the check.) */
 		static const int drifts[] = { -60, -10, 0, 7, 60 };
 		static const u32 periods[] = { 41708, 16683 };
 		int bad = 0, di, pi, start, slowest = 0;
@@ -758,6 +767,7 @@ int main(void)
 				for (start = 0; start < 20; start++) {
 					u32 T = periods[pi], want = lock_setpoint_early(LOCK_LEAD_US, T);
 					double phase = T * (start + 0.5) / 20.0;
+					double limit_s = fabs(phase - want) / (LOCK_MAX_PPB / 1000 - abs(drifts[di])) + 240;
 					s32 trim = 0;
 					int t, there = -1;
 
@@ -769,7 +779,7 @@ int main(void)
 						if (there < 0 && fabs(phase - want) < 3100)
 							there = t;
 					}
-					if (there < 0 || there > 2 * 480)
+					if (there < 0 || there > 2 * limit_s)
 						bad++;
 					if (there > slowest)
 						slowest = there;

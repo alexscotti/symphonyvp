@@ -1545,7 +1545,15 @@ def input_signal():
             'frame_packed': height in FRAME_PACKED_LINES}
 
 
+# vpin: "dolby_vision" while a standard Dolby Vision picture is passed on (Source Direct)
+PASSING = '/run/symphonyvp/passing'
+
+
 def output_signal():
+    # Source Direct passing Dolby Vision on: the transmitter is set for 8-bit
+    # 4:4:4 and knows nothing of the packets tonemap.ko sends through it (its
+    # report reads SDR, YUV444); what the display is told is Dolby Vision over RGB.
+    passing_dv = (read_text(PASSING) or '').strip() == 'dolby_vision'
     mode = (read_text('/sys/class/display/mode') or '').strip()
     cfg = read_text('/sys/class/amhdmitx/amhdmitx0/config') or ''
     m = re.search(r'Colour depth:\s*(\d+)-bit\s*Colourspace:\s*(\S+)', cfg)
@@ -1553,8 +1561,9 @@ def output_signal():
     eotf = re.search(r'EOTF:\s*(\S+)', cfg)
     cm = re.search(r'Colourimetry:\s*(\S+)', cfg)
     return {'mode': mode or None, 'depth': int(m.group(1)) if m else None,
-            'colour_format': m.group(2) if m else None,
-            'signal': 'SDR' if not eotf or eotf.group(1) == 'SDR' else eotf.group(1),
+            'colour_format': 'RGB' if passing_dv else m.group(2) if m else None,
+            'signal': 'Dolby Vision' if passing_dv else
+                      'SDR' if not eotf or eotf.group(1) == 'SDR' else eotf.group(1),
             'colorimetry': cm.group(1) if cm else None,
             'frame_packing': stereo == '8'}     # RENDER_STEREO_MODE_HARDWAREBASED: 3D frame packing
 

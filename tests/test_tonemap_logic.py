@@ -113,6 +113,14 @@ class TonemapLogicTest(unittest.TestCase):
             with self.subTest(n):
                 self.check(n)
 
+    def test_no_check_fails(self):
+        """Every check the C programs ran, named in a test below or not: a
+        check nobody listed must not be able to fail unseen (2026-12-27:
+        lock_early_every_start had failed since it was written)."""
+        self.assertTrue(self.results, 'no check ran')
+        failed = {n: why for n, (word, why) in self.results.items() if word != 'ok'}
+        self.assertEqual(failed, {})
+
     def test_source_direct(self):
         for n in ('pass_words', 'pass_words_round_trip', 'pass_words_limits', 'pass_area_same',
                   'pass_area_shrunk', 'pass_area_cropped', 'pass_area_clipped', 'pass_area_nothing',
@@ -166,7 +174,7 @@ class TonemapLogicTest(unittest.TestCase):
     def test_output_clock_held_to_the_input(self):
         for n in ('lock_period', 'lock_wrap', 'lock_setpoint', 'lock_same_rate', 'lock_trim_slew', 'lock_frac_100ppm',
                   'lock_frac_minus', 'lock_frac_none', 'lock_frac_low_end', 'lock_frac_high_end',
-                  'lock_holds_every_start'):
+                  'lock_holds_every_start', 'lock_setpoint_early', 'lock_err_early', 'lock_early_every_start'):
             with self.subTest(n):
                 self.check(n)
 

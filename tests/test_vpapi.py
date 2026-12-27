@@ -203,6 +203,27 @@ class StoreTest(unittest.TestCase):
         self.assertEqual((p['dark_boost'], p['knee_position'], p['knee_range'], p['highlight_slope']),
                          ('off', 0.4, 'normal', 1.5))
 
+    def test_output_signal_names_dolby_vision_passed_on(self):
+        """The transmitter's own report reads SDR, YUV444 while Source Direct
+        passes Dolby Vision on: the output is named by what the display is told."""
+        files = {'/sys/class/display/mode': '2160p24hz\n',
+                 '/sys/class/amhdmitx/amhdmitx0/config':
+                     'VIC: 93\nColour depth: 8-bit\nColourspace: YUV444\nEOTF: SDR\nColourimetry: BT.2020\n',
+                 '/sys/class/amhdmitx/amhdmitx0/stereo_mode': '0\n'}
+        real = vpapi.read_text
+        vpapi.read_text = lambda p: files.get(p)
+        try:
+            out = vpapi.output_signal()
+            self.assertEqual((out['signal'], out['colour_format'], out['depth']), ('SDR', 'YUV444', 8))
+            files[vpapi.PASSING] = 'dolby_vision\n'
+            out = vpapi.output_signal()
+            self.assertEqual((out['signal'], out['colour_format'], out['depth'], out['colorimetry']),
+                             ('Dolby Vision', 'RGB', 8, 'BT.2020'))
+            files[vpapi.PASSING] = 'none\n'
+            self.assertEqual(vpapi.output_signal()['signal'], 'SDR')
+        finally:
+            vpapi.read_text = real
+
     def test_source_direct_output_format(self):
         """Source Direct: nothing forced to SDR, the chip's own curve, no GPU
         scaler, HDR10+ packets sent on, vpin told (and not while bypassed);

@@ -309,22 +309,22 @@ class StoreTest(unittest.TestCase):
             with open(os.path.join(self.run, 'audio.conf')) as f:
                 d = dict(l.strip().split('=', 1) for l in f)
             return int(d['enabled']), int(d['delay_ms'])
-        self.assertEqual(audio(), (1, 312), "on by default; no input seen yet: the default 150 ms "
-                         "look-ahead (4 frames) and the box's 3.5 frames at 24 Hz")
+        self.assertEqual(audio(), (1, 271), "on by default; no input seen yet: the default 150 ms "
+                         "look-ahead (4 frames) and the box's 2.5 frames at 24 Hz")
         s.follow_rate(60)
-        self.assertEqual(audio(), (1, 208), '9 frames of look-ahead and 3.5 of the box at 60 Hz')
+        self.assertEqual(audio(), (1, 192), '9 frames of look-ahead and 2.5 of the box at 60 Hz')
         s.change(lambda d: d['processor'].update(lookahead_ms=0))
         self.assertEqual((audio(), s.picture_delay_ms(60)), ((1, 20), 4),
                          "nothing held: the picture the clock's 4 ms lead, the sound no less than vpaudio holds it")
         s.change(lambda d: d['processor'].update(lookahead_ms=150))
-        self.assertEqual(audio(), (1, 208), '9 frames of look-ahead and 3.5 of the box at 60 Hz')
-        self.assertEqual(s.picture_delay_ms(60), 208)
+        self.assertEqual(audio(), (1, 192), '9 frames of look-ahead and 2.5 of the box at 60 Hz')
+        self.assertEqual(s.picture_delay_ms(60), 192)
         s.low_latency({'seconds': 60})
         self.assertEqual(audio(), (1, 20), "no look-ahead: the sound is not held for it either (vpaudio's least)")
         s.low_latency({'seconds': 0})
-        self.assertEqual(audio(), (1, 208))
+        self.assertEqual(audio(), (1, 192))
         s.change(lambda d: d['processor'].update(audio_offset=20))
-        self.assertEqual(audio(), (1, 228))
+        self.assertEqual(audio(), (1, 212))
         s.change(lambda d: d['processor'].update(audio_offset=-200, lookahead_ms=0))
         self.assertEqual(audio(), (1, 20), "never less than vpaudio's least")
         self.assertEqual(s.audio_delay_ms(), vpapi.AUDIO_DELAY_MIN_MS, 'what the status reports is what is held')
@@ -377,7 +377,7 @@ class StoreTest(unittest.TestCase):
         def audio():
             with open(os.path.join(self.run, 'audio.conf')) as f:
                 return int(dict(l.strip().split('=', 1) for l in f)['delay_ms'])
-        self.assertEqual((held(), audio()), (('24', '24'), 1146), 'the input not known yet: as set')
+        self.assertEqual((held(), audio()), (('24', '24'), 1104), 'the input not known yet: as set')
         self.assertEqual(s.lookahead_frames(24), 24, 'an SDR picture is held the same: only its tone mapping is skipped')
         s.change(lambda d: d['processor'].update(processing='bypass'))
         self.assertEqual((held(), audio()), (('0', '0'), 20), 'Bypass: nothing held')
@@ -706,7 +706,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(a['delay_ms'], a['picture_ms'] + 40)
         self.assertEqual(self.call('PATCH', '/api/processor', {'audio_offset': -200, 'lookahead_ms': 50})[0], 200)
         a = self.call('GET', '/api/status')[1]['audio']
-        self.assertEqual((a['picture_ms'], a['delay_ms']), (188, 20), "vpaudio's least, not less")
+        self.assertEqual((a['picture_ms'], a['delay_ms']), (146, 20), "vpaudio's least, not less")
         self.assertEqual(self.call('PATCH', '/api/processor', {'audio_offset': 900})[0], 400)
 
     def test_export_import_round_trip(self):

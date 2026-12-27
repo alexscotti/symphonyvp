@@ -64,10 +64,13 @@ LOOKAHEAD_MS = (0, 50, 100, 150, 200, 250, 300)
 # delay of the input playing is measured, not worked out: tonemap.ko's
 # taken_us, a frame's arrival starting (vdin's stamp) to the video layer
 # taking it, which matched the picture's arrival at a second box downstream
-# within 1 ms (2026-12-18, 6 starts at 23.976 and 60). It is 3 frames and a
-# part of one, the output's phase to the input, new at every start: 3.0 to
-# 4.0 frames measured (139-164 ms at 23.976 without look-ahead).
-PICTURE_BOX_FRAMES = 3.5
+# within 1 ms (2026-12-18, 6 starts at 23.976 and 60). With frames held it is
+# 2 frames and a part of one, the output's phase to the input, new when the
+# output starts: measured 2026-12-27 at 1, 4, 7 and 24 frames held at 23.976
+# (2160p HDR10, 5 starts: 2.2 to 3.0 frames; 150 ms: 260-291 ms) and at 3, 9
+# and 18 at 60 Hz (2.3 to 2.4; 150 ms: 188-189 ms). (3 to 4 frames was
+# measured with none held, which since goes out another way, below.)
+PICTURE_BOX_FRAMES = 2.5
 # With no look-ahead (Low Latency, Bypass) every frame is shown as it is
 # captured (vpin: vdin's skip_vf_num 0 and its game mode 2, tonemap.ko's
 # early): the 4 ms the output's clock is held behind the input's

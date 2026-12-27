@@ -166,11 +166,11 @@ held back as long as the picture) or `off` (the output carries no sound), and
 `audio_offset` (-200 to 500 ms in steps of 5, default 0: added to the sound's
 delay). `GET /api/status` reports `audio`: `setting`, `picture_ms` (how long
 after a frame starts arriving it is shown, measured by the box for the input
-playing: the look-ahead and the box's own 3 to 4 frames, which differ by up to
+playing: the look-ahead and the box's own 2 to 3 frames, which differ by up to
 a frame from one start of the input to the next; with no look-ahead, about
 4 ms, every frame shown as it is captured, once the output's clock is held to
 the input's (a frame more until then, or when their rates differ); with no
-frames going through, worked out with 3.5 frames, or the 4 ms), `picture_measured` (true: `picture_ms` is
+frames going through, worked out with 2.5 frames, or the 4 ms), `picture_measured` (true: `picture_ms` is
 measured), what an AVR's lip sync is set to when the sound
 does not go through the box, reported whether Audio is on or off, and sent as
 a `delay` event when it changes), `delay_ms` (what the sound is held: `picture_ms`

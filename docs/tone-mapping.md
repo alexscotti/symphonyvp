@@ -1,6 +1,6 @@
 # SymphonyVP tone mapping, end to end
 
-How the box turns an HDR picture into one for your display, and every setting that changes it. The settings themselves are listed in the [user guide](user-guide.md); this page explains what each one does inside the engine.
+How the box turns an HDR picture into one for your display, and every setting that changes it. The settings themselves are listed in the [user guide](user-guide.md); this page explains what each one does inside the engine, and [Tuning the tone mapping to taste](tuning.md) which one to change.
 
 SymphonyVP builds a new tone curve for every HDR frame and applies it in hardware. The curve maps the frame's highlights into your display's peak. HDR10, HDR10+, standard Dolby Vision and Dolby Vision LLDV all end in this same engine; they differ only in where the frame's peak comes from and where scene cuts are known exactly. SDR input passes through untouched. HLG input is not tone mapped yet.
 
@@ -13,7 +13,7 @@ Each frame goes through the same steps:
 1. **Capture.** The HDMI input receives the frame; the EDID the box shows the player decides which HDR form arrives.
 2. **Measure.** A 128-bin histogram of max(R,G,B) in PQ gives the frame's peak and average, with black bars left out.
 3. **Metadata.** Dolby Vision or HDR10+ figures, when present, replace the measured peak with the shot's own and mark cuts. Dolby Vision's also give Dolby's own curve its shot figures and carry the colourist's trims; HDR10+ can carry the film's own curve.
-4. **Smooth and cut.** The peak and average move slowly within a scene and jump at a cut.
+4. **Smooth and cut.** The peak and average move gradually within a scene and jump at a cut.
 5. **Look-ahead.** With frames held back, the curve prepares for highlights before they arrive and switches on the cut frame itself.
 6. **Curve.** libplacebo's tone-mapping function maps [black, scene peak] onto [display black, display peak], shaped by the Picture and Curve Shape settings. A standard Dolby Vision shot is mapped with Dolby's own curve instead (Dolby Vision Curve), and an HDR10+ scene with the film's own curve or one of its form (HDR10+ Curve).
 7. **Apply.** The curve becomes a 149-point gain table in the SoC's HDR block, multiplying each pixel in linear light. Then gamut mapping and output encoding.
@@ -63,7 +63,7 @@ The player delivers the figures a few frames after the picture they describe (ab
 
 The player sends the unmapped 12-bit master picture (I/P/T, packed in an 8-bit container) with Dolby Vision metadata hidden in the lowest chroma bit of every frame. No Dolby software runs on the box. The box reads the metadata from each frame: the colour matrices, L1 (shot min, max, average), L2 (trims), L3 (a 4.0 film's offsets to L1), L5 (letterbox) and L6 (mastering). Hardware converts the picture to linear BT.2020 RGB with those matrices, and from there the HDR10 engine runs, with these differences:
 
-- **Peak:** the shot's L1 max, steady through the shot. The average is still measured.
+- **Peak and average:** the shot's L1 max, steady through the shot. Dolby's own curve takes the shot's average from L1 too; with Dolby Vision Curve on As Curve the average is measured.
 - **Cuts:** a change of the shot's figures (L1) or of its trims is a scene cut. These are the colourist's own shot boundaries.
 - **Bars:** L5 names them; they are left out of the measurement.
 - **Curve:** with **Dolby Vision Curve** on Dolby's Own (default, Dynamic mode), each shot is mapped with the curve Dolby's own mapping makes from its L1 figures for this display, instead of **Curve** (below).
@@ -119,7 +119,17 @@ Every frame yields two numbers: a peak and an average, both in PQ. They come fro
 Where the histogram comes from depends on Look-ahead:
 
 - **Look-ahead off:** the SoC's HDR block measures the frame as it is shown. The curve made from it applies from the next frame, so the picture always reacts one frame late.
-- **Look-ahead on:** each frame is measured as it is captured, from a 960x540 copy. The curve is ready before the frame is shown. The copy reads the peak short where the bright parts are thin (lines of light, fine sparkle), so the box compares it with the SoC's own measurement of each frame once it has been shown, and adds what the copy missed to the peak for the rest of that scene. A scene's first few frames are shown before any such measurement of it exists; they get what the film has been short by so far.
+- **Look-ahead on:** each frame is measured as it is captured, from a spread of samples (below). The curve is ready before the frame is shown. The samples can read the peak short where the bright parts are thin (lines of light, fine sparkle), so the box compares it with the SoC's own measurement of each frame once it has been shown, and adds what the samples missed to the peak for the rest of that scene. A peak taken from the film's metadata needs no such correction. A scene's first few frames are shown before any such measurement of it exists; they get what the film has been short by so far.
+
+What is sampled with Look-ahead on depends on how the frame is stored. For a full 2160p frame:
+
+| Input | What is read | Samples |
+|---|---|---|
+| HDR10 and HDR10+, **Scaler** on GPU (default) | The stored 10-bit frame, in blocks of 6 by 4 pixels, each averaged to two samples; every other block both ways | About 173,000 |
+| Dolby Vision LLDV, and 4:2:2 HDR10 and HDR10+ with **Scaler** on Hardware | A 1280x540 copy the capture makes beside the frame, with its 12 bits; every other pixel pair of every other line | About 173,000 |
+| Dolby Vision, standard | Pixels of the stored 12-bit frame itself, not averaged; every eighth pair of every eighth line | About 130,000 |
+
+A 2160p input that is none of these is read from a 960x540 8-bit copy.
 
 **Peak.** The **Peak Percentile** of the histogram (default 99.995%: the brightest 0.005% of pixels are ignored), interpolated inside its bin. It is never taken below a floor of about 92 nits (PQ 0.5) or the display's peak, whichever is lower, so a scene that already fits the display is not compressed.
 
@@ -140,7 +150,9 @@ With standard Dolby Vision, the metadata's L5 bars are used instead of the detec
 
 Within a scene the curve moves slowly; at a cut it jumps straight to the new scene. Frame-to-frame measurements are noisy, and a curve that follows them exactly makes the picture pump. A slow curve, though, would carry one shot's look into the next.
 
-**Smoothing.** The peak and average each pass through a low-pass filter. Each frame moves the smoothed value a share 1 - e^(-1/S) of the way toward the frame's own value, where S is **Smoothing** (5, 10, **20**, 40 or 80 frames). At 20 frames that is about 5% a frame. HDR10+ and Dolby Vision peaks are steady within a shot, so for them smoothing mainly shapes the average.
+**Smoothing.** Without Look-ahead, the peak and average each pass through a low-pass filter. Each frame moves the smoothed value a share 1 - e^(-1/S) of the way toward the frame's own value, where S is **Smoothing** (5, 10, **20**, 40 or 80 frames). At 20 frames that is about 5% a frame. HDR10+ and Dolby Vision peaks are steady within a shot, so for them smoothing mainly shapes the average.
+
+With Look-ahead on, the curve does not use these filtered values. Its peak and average come from the frames before and after (see What the curve does with the frames ahead), and Smoothing sets how slowly the peak falls after a highlight.
 
 **Detected cuts.** Each frame gets a cut score from 0 to 1: how far its average departs from the smoothed average, scaled by the share of the frame that is not black. The score rises smoothly between two thresholds set by **Scene Cut**:
 
@@ -175,7 +187,7 @@ A frame measured over another part of the picture than the frame before it (the 
 
 ## Look-ahead
 
-Look-ahead holds each frame back before showing it, so the curve for each frame is made knowing what comes next. The default is 150 ms. It applies only to pictures the box tone maps: SDR, and anything with **Processing** on Bypass, is never delayed.
+Look-ahead holds each frame back before showing it, so the curve for each frame is made knowing what comes next. The default is 150 ms. SDR is held as long as HDR, though it is not tone mapped: the frames ahead are also used to find a change of aspect ratio. With **Processing** on Bypass, or while a controller asks for low latency, nothing is held.
 
 **Recommendation: use the deepest Look-ahead your installation allows.** More frames ahead always give the algorithm more to work with: highlights are prepared for over more frames, cuts land exactly, and HDR10+ figures can be put back on their own frames. The limits are the box's memory for the incoming picture (the Dashboard shows the delay actually in use) and lip sync: the sound must be delayed to match, by the box or the AVR. Keep it Off only where delay matters, such as games.
 
@@ -247,8 +259,8 @@ The curve maps the scene, from black to its smoothed peak, onto the display, fro
 | Setting | Choices (default) | Effect |
 |---|---|---|
 | Brightness | -2 to +2 EV in quarter stops (**0**) | Exposure before the curve. +1 doubles the light going in: brighter midtones and shadows, highlights compressed harder. |
-| Scene Adaptation | Low, **Medium**, High | How far the knee follows the scene's average brightness. |
-| Contrast | 0 to 1 (**0.5**) | Spline and Reinhard: higher keeps midtone contrast, lower keeps highlight detail. |
+| Scene Adaptation | Low, **Medium**, High | How far the knee follows the scene's average brightness. In a scene the curve has to compress, Low gives brighter midtones and High leaves more for the highlights. |
+| Contrast | 0 to 1 (**0.5**) | Spline and Reinhard: higher keeps midtone contrast, lower keeps highlight detail. With Spline a fine adjustment: in a scene of 1,000 nits on a 200-nit display, the whole range moves 100 nits from 49 to 52. |
 | Shadow Depth | 0 to 100 % in tens (**0**) | How much of the curve's lift toward Display Black is left out. At 0 the shadows are raised to stay above Display Black; at 100 they keep the film's own brightness, and what is darker than Display Black is lost. The spline's midtones also go down slightly (about 3 % at 50 nits); BT.2390's do not. No effect with Display Black at 0, or on Dolby's Own curve. |
 | Shadow Lift | 0 to 1 EV in quarter stops (**0**) | Raises the darkest part of the picture: fully below 1 nit, less up to 5 nits, nothing above. For a room or screen that swallows shadows. |
 | Dark Scene Boost | **Off**, Low, Medium, High | Brightens scenes whose peak is below Display Peak, by a quarter, half or three quarters of the stops they sit below it (counting at most two stops: at most 1/2, 1 or 1 1/2 EV). The scene keeps its shape and stays below Display Peak, so nothing clips. For dim displays such as projectors. |
@@ -268,7 +280,7 @@ These fine-tune libplacebo's constants. Each appears only for the curves it affe
 
 | Setting | Curves | Range (default) | Effect |
 |---|---|---|---|
-| Knee Position | Spline, ST 2094-40, ST 2094-10 | 0.2 to 0.6 (**0.4**) | Where the knee sits between black and the scene peak when the average does not place it. Lower gives highlights more of the range. |
+| Knee Position | Spline, ST 2094-40, ST 2094-10 | 0.2 to 0.6 (**0.4**) | Where the knee sits between black and the scene peak when the average does not place it. The same change brightens one scene and darkens another, depending on the average. |
 | Knee Range | Spline, ST 2094-40, ST 2094-10 | Narrow, **Normal**, Wide | How far the knee may move with the scene's average. |
 | Highlight Slope | Spline | 0.5 to 3 (**1.5**) | How fast the curve goes from straight, for a scene barely above Display Peak, to fully curved, for one far above. |
 | Slope Offset | Spline | 0 to 1 (**0.2**) | The least the curve bends, for a scene barely above Display Peak. |

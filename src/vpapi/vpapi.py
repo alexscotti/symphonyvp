@@ -274,9 +274,9 @@ PROFILE_SCHEMA = [
             'automatically (top, bottom, left, right); subtitles in a bar are never measured. '
             'Without the subtitle band also leaves out the bottom of the picture, where '
             'subtitles inside the picture appear.'},
-    {'key': 'output_mode', 'group': 'OUTPUT', 'label': 'Target Colour Space', 'type': 'choice',
+    {'key': 'output_mode', 'group': 'OUTPUT', 'label': 'Video Output Format', 'type': 'choice',
      'choices': [['sdr2020', 'BT.2020'], ['sdr2020_p3', 'DCI-P3 (BT.2020 signal)'], ['sdr709', 'BT.709'],
-                 ['hdr10', 'HDR10 (BT.2020)'], ['source', 'Source Direct']],
+                 ['hdr10', 'HDR10 (BT.2020)'], ['source', 'Source Direct (experimental)']],
      'default': 'sdr2020',
      'help': "What the display is sent. The first three are SDR, at the display's gamma. BT.2020: HDR video's "
              'colours as they are, in a signal labelled BT.2020 (for a display with a BT.2020 SDR mode '
@@ -2847,7 +2847,7 @@ class Menus:
 
     def follow_output(self, signal, output_mode, inp):
         """The video output now (GET /api/status output: mode, colour_format,
-        depth, signal, colorimetry, frame_packing) with the Output Mode setting
+        depth, signal, colorimetry, frame_packing) with the Video Output Format setting
         and the input it comes from (GET /api/status input: OUTPUT_EVENT_INPUT,
         None when not known): an `output` event once it has held
         DELAY_SETTLE_S, so a controller that sets a display's picture mode (SDR

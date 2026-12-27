@@ -8,7 +8,7 @@ Get these right first. They describe your equipment, and a wrong one looks like 
 
 1. **Display Peak**: measure it (**Display** page, 10% white window) and enter the reading. Too high gives a dim picture, too low a bright one with less highlight detail. Do not use it to adjust brightness; that is what Brightness is for.
 2. **Display Black** and **Display Gamma**: what your display really has and is set to. A wrong gamma shifts all the shadows and midtones.
-3. **Target Colour Space**: what your display accepts.
+3. **Video Output Format**: what your display accepts.
 4. **Look-ahead**: as long as your installation allows. With it Off, highlights that appear inside a shot can clip for a moment, and Dolby Vision Highlights and the HDR10+ curves do not work.
 
 ## How to compare

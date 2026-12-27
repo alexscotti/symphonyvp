@@ -291,7 +291,7 @@ class InputEdidTest(unittest.TestCase):
         self.assertEqual(target(), 93)
         self.store.change(lambda d: d['processor'].update(lldv_mode='custom', edid_lldv_nits=2484))
         self.assertEqual(target(), 2484)
-        # the block names BT.2020 primaries: the player leaves the colours to the processor (Target Colour Space)
+        # the block names BT.2020 primaries: the player leaves the colours to the processor (Video Output Format)
         dv = [db for db in X.parse(X.to_json(self.loads[-1]))['extensions'][0]['data_blocks']
               if db.get('kind') == 'dolby_vision'][0]
         prim = {k: base + dv[key] / 256 for k, key, base, hi in X.PRIMARIES}

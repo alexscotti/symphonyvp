@@ -63,7 +63,7 @@ What follows is HDR10 with the default settings; the other inputs are compared a
 - Every pixel, at full resolution, is turned into linear R, G and B.
 - The brightest of the three looks up a gain in the 149-point table, and all three are multiplied by it, which keeps the hue (**Highlight Colour**).
 - A second table encodes the result for the display (**Display Gamma**), with full white at Display Peak.
-- With DCI-P3 or BT.709 as the **Target Colour Space**, a 3D table then maps the colours into it.
+- With DCI-P3 or BT.709 as the **Video Output Format**, a 3D table then maps the colours into it.
 
 **7. Check** (the chip's HDR block)
 
@@ -371,13 +371,13 @@ After the gain, the picture is re-encoded for the display and, if the display's 
 | Setting | Choices (default) | Effect |
 |---|---|---|
 | Processing | **On**, Bypass | Bypass passes the picture on untouched, with no tone mapping and no Look-ahead. |
-| Target Colour Space | **BT.2020**, DCI-P3 (BT.2020 signal), BT.709, HDR10 (BT.2020), Source Direct | What the display is sent (below). Source Direct: no tone mapping at all; the picture goes on in the format it came in (user guide, Source Direct), and nothing on this page applies. |
+| Video Output Format | **BT.2020**, DCI-P3 (BT.2020 signal), BT.709, HDR10 (BT.2020), Source Direct (experimental) | What the display is sent (below). Source Direct: no tone mapping at all; the picture goes on in the format it came in (user guide, Source Direct), and nothing on this page applies. |
 | Display Gamma | **2.2**, 2.4, BT.1886 | SDR outputs only. 2.2 for most TVs; 2.4 for a display calibrated for a dark room, often a projector; BT.1886 is 2.4 adjusted for Display Black. |
 | Gamut Mapping | **Perceptual**, Soft clip, Relative, Saturation, Desaturate, Darken, Clip, Matrix (BT.709 only) | DCI-P3 and BT.709 only: how colours outside the target are brought in. |
 | Colour Depth | **Automatic**, 8, 10, 12 bits | A depth the link cannot carry is not used. Changing it re-sets the output: the picture blinks. |
 | Colour Format | **Automatic**, 4:2:2 | Automatic sends 4:4:4, and 4:2:2 only where 4:4:4 does not fit (2160p at 50 or 60 Hz above 8 bits). 4:2:2 always sends 12-bit 4:2:2. |
 
-**Target Colour Space:**
+**Video Output Format:**
 
 - **BT.2020:** HDR's colours as they are, labelled BT.2020, for a display with a BT.2020 SDR mode that maps them itself.
 - **DCI-P3 (BT.2020 signal):** the box maps colours into P3 and sends them in a BT.2020 signal. For a display that accepts BT.2020 but shows about P3, as most projectors do.
@@ -430,7 +430,7 @@ Every setting that changes the tone mapping, in pipeline order. Profile settings
 | Dolby Vision Curve | Profile | Dolby's Own | Curve | standard Dolby Vision |
 | Dolby Vision Highlights | Profile | As the Film Says | Curve | standard Dolby Vision |
 | Dolby Vision Trims | Profile | On | Curve | standard Dolby Vision |
-| Target Colour Space | Profile | BT.2020 | Output | all |
+| Video Output Format | Profile | BT.2020 | Output | all |
 | Display Gamma | Profile | 2.2 | Output | all |
 | Gamut Mapping | Profile | Perceptual | Output | all |
 | Colour Depth, Colour Format | Profile | Automatic, Automatic | Output | all |

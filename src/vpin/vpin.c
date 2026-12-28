@@ -332,6 +332,7 @@ static void route_dv_to_video(void)
 #define TONEMAP_PLACE "/sys/module/tonemap/parameters/aspect_place"
 #define PLACEMENTS "/run/symphonyvp/placements"
 #define STEREO "/run/symphonyvp/stereo"
+#define INPUT_KIND "/run/symphonyvp/input_kind"	/* to vpapi: "2d" or "3d", and the colours the source names (logic.h, input_colour) */
 /* The display's panel (from vpapi's Panel setting): "17:9" sends a 2D 2160p
  * picture as 4096 x 2160 (the kernel's smpte modes) where the display lists
  * it; "16:9" (or no file), 3840 x 2160. Read at each mode set; a change sets
@@ -1450,6 +1451,7 @@ int main(int argc, char **argv)
 	unlink(DV_PICTURE);	/* an earlier run's word on an earlier picture */
 	unlink(PASSING);
 	unlink(INPUT_PRESENT);
+	unlink(INPUT_KIND);
 	/* The console off first: blanking fb0 turns the graphics layer off, so
 	 * it comes before this process claims the layer (below, the fixed mode
 	 * too, and at every output mode set). */
@@ -1537,6 +1539,22 @@ int main(int argc, char **argv)
 					close(pfd);
 				if (!say)
 					logf_("vpin: no picture on the input for %.0f s: the status says none", PRESENT_LOST_S);
+			}
+		}
+		if (stable) {
+			static char kind_said[32];
+			char word[32];
+
+			snprintf(word, sizeof(word), "%s %s\n", info.trans_fmt == TVIN_TFMT_2D ? "2d" : "3d",
+				 input_colour(info.input_colorimetry));
+			if (strcmp(word, kind_said)) {
+				int kfd = open(INPUT_KIND, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+				if (kfd < 0 || write(kfd, word, strlen(word)) != (ssize_t)strlen(word))
+					logf_("vpin: %s: %s", INPUT_KIND, strerror(errno));
+				if (kfd >= 0)
+					close(kfd);
+				snprintf(kind_said, sizeof(kind_said), "%s", word);
 			}
 		}
 		int changed = info.fmt != cur.fmt || info.status != cur.status ||

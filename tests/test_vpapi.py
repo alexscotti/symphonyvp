@@ -446,6 +446,78 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(held(), ('24', '24'), 'a Compare keeps the delay')
         self.assertEqual(s.data['processor']['lookahead'], 24, 'the setting is unchanged')
 
+    def test_low_latency_for_sdr(self):
+        tm = os.path.join(self.tmp.name, 'tonemap')
+        os.makedirs(tm)
+        hold = os.path.join(tm, 'lookahead')
+        for name in ('lookahead', 'aspect_hold', 'gs'):
+            with open(os.path.join(tm, name), 'w') as f:
+                f.write('0\n')
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
+        s.follow_rate(60)
+        held = lambda: (open(hold).read().strip(), engine(self.run)['lookahead'])
+        rd = lambda name: open(os.path.join(tm, name)).read().strip()
+        sdr = {'present': True, 'eotf': 'SDR', 'height': 1080, 'three_d': False, 'colorimetry': 'bt709'}
+        hdr = dict(sdr, eotf='PQ')
+
+        def see(sig, n=1):
+            for _ in range(n):
+                s.follow_sdr(sig)
+            return held()
+        self.assertEqual(s.data['processor']['sdr_low_latency'], 'off', 'off by default')
+        self.assertEqual(see(sdr, 5), ('9', '9'), 'off: SDR is held like HDR')
+        s.change(lambda d: d['processor'].update(sdr_low_latency='all', screen_mode='ratio'))
+        self.assertEqual(held(), ('0', '0'), 'on: at once for the SDR input playing')
+        self.assertTrue(s.sdr_low_latency())
+        self.assertEqual(s.lookahead_frames(60), 0, 'what the status reports, for the lip sync')
+        with open(os.path.join(self.run, 'audio.conf')) as f:
+            self.assertIn('delay_ms=20\n', f.read(), 'the sound follows')
+        self.assertNotEqual(rd('aspect_hold'), '0', 'the bars are still read, frame by frame')
+        self.assertEqual(rd('gs'), '0', 'no frames for the GPU scaler')
+        with open(os.path.join(self.run, 'scaler')) as f:
+            self.assertEqual(f.read(), 'gpu\n', 'frames stay stored whole: the capture is not started again')
+        for sig in (hdr, {'present': True, 'eotf': 'HLG'}, {'present': False}):
+            self.assertEqual(see(sig), ('9', '9'), f'{sig}: held at once')
+            self.assertEqual(see(sdr, vpapi.SDR_READINGS - 1), ('9', '9'), 'SDR for a moment is not believed')
+            self.assertEqual(see(sdr), ('0', '0'))
+        # which pictures each choice takes, the input changing between them with no loss of signal
+        kinds = {'2d709': sdr, '2d2020': dict(sdr, colorimetry='bt2020'), '3d': dict(sdr, three_d=True),
+                 'unknown': dict(sdr, three_d=None, colorimetry=None), 'hdr': hdr,
+                 '60': dict(sdr, rate=60.0), '59.94': dict(sdr, rate=59.94), '3d60': dict(sdr, rate=60.0, three_d=True),
+                 '24': dict(sdr, rate=23.976), '50': dict(sdr, rate=50.0), 'hdr60': dict(hdr, rate=60.0)}
+        flat = ('2d709', '60', '59.94', '24', '50')
+        for choice, taken in (('off', ()), ('all', flat + ('2d2020', '3d', 'unknown', '3d60')), ('2d', flat + ('2d2020',)),
+                              ('2d_bt709', flat), ('60hz', ('60', '59.94', '3d60'))):
+            s.change(lambda d: d['processor'].update(sdr_low_latency=choice))
+            for name, sig in kinds.items():
+                self.assertEqual(see(sig, vpapi.SDR_READINGS)[0], '0' if name in taken else '9', (choice, name))
+        for colour, height, want in (('none', 1080, True), ('none', 540, True), ('none', 576, False), ('none', 480, False), ('bt601', 480, False),
+                                     ('xvycc709', 1080, True), ('oprgb', 1080, False)):
+            self.assertEqual('2d_bt709' in vpapi.sdr_kinds(dict(sdr, colorimetry=colour, height=height)), want,
+                             (colour, height))
+        s.change(lambda d: d['processor'].update(sdr_low_latency='all'))
+        see(sdr, vpapi.SDR_READINGS)
+        s.follow_rate(24)
+        self.assertEqual(held(), ('0', '0'), 'a rate change keeps it')
+        s.low_latency({'seconds': 60})
+        s.low_latency({'seconds': 0})
+        self.assertEqual(held(), ('0', '0'), "a controller's low latency ending leaves it")
+        s.change(lambda d: d['processor'].update(sdr_low_latency='off'))
+        self.assertEqual(held(), ('4', '4'), 'off: held again')
+        self.assertEqual(s.data['processor']['lookahead_ms'], 150, 'the Look-ahead setting is unchanged')
+
+    def test_input_kind(self):
+        real = vpapi.read_text
+        try:
+            for text, height, want in (('2d bt709\n', 1080, (False, 'bt709')), ('3d none\n', 1080, (True, 'none')),
+                                       ('2d bt709\n', 2205, (True, 'bt709')), (None, 1080, (None, None)),
+                                       ('', 2205, (True, None))):
+                vpapi.read_text = lambda p, text=text: text
+                k = vpapi.input_kind(height)
+                self.assertEqual((k['three_d'], k['colorimetry']), want, (text, height))
+        finally:
+            vpapi.read_text = real
+
     def test_low_latency_holds_nothing_for_a_while(self):
         tm = os.path.join(self.tmp.name, 'tonemap')
         os.makedirs(tm)

@@ -51,6 +51,9 @@ class VpinLogicTest(unittest.TestCase):
                    'rate_watch_never_read', 'rate_watch_lines', 'rate_watch_low_dips', 'rate_watch_to_fractional',
                    'rate_watch_low_dips_24', 'rate_watch_to_whole')
 
+    def test_input_colour(self):
+        self.check('input_colour')
+
     def test_3d_422_flag(self):
         self.check('fp422_cycle', 'fp422_444_never')
 

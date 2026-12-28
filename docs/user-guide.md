@@ -305,6 +305,27 @@ Every picture is held the same, SDR too: an SDR picture is not tone
 mapped, but its black bars are found ahead (Aspect Ratio Switching, under
 Screen). With Processing on Bypass no frames are held.
 
+**Low Latency for SDR** (Off by default) shows SDR pictures as they arrive, as
+with Look-ahead Off, while HDR10, HDR10+, HLG and Dolby Vision are held as
+set: for games, menus and television in SDR with films in HDR. It takes:
+
+- **All Non-HDR**: every SDR picture, 3D too.
+- **All 2D SDR**: every SDR picture but 3D. A side by side or top and bottom
+  picture whose source does not say it is 3D counts as 2D.
+- **2D SDR BT.709**: of those, the ones with BT.709 colours, not SDR sent as
+  BT.2020 (a player that tone maps HDR itself) or standard definition's
+  BT.601. A source that does not name its colours counts as BT.709 from 720
+  lines up.
+- **SDR 60 Hz**: every SDR picture at 59.94 or 60 Hz, 3D too: games, menus and
+  most television, while SDR films at 24 Hz (and anything at 50 Hz) are held.
+
+It starts about three seconds after such a picture does, once the box is sure of it; the picture skips ahead by the frames that were held. Sound
+through the box follows. Aspect Ratio Switching still works, with less to go
+on: a new ratio is taken on one frame (two when it brings more black bars), so
+it shows a few frames late and a dark scene is taken for a new ratio more
+easily. The chip resizes the picture, not the GPU (see Scaler), so for SDR films
+choose SDR 60 Hz or leave it Off.
+
 The frames held stay in the box's memory, and a 2160p picture that arrives as
 YCbCr 4:2:2 takes more of it a frame (it is kept at 12 bits), so fewer of
 them fit. A Look-ahead longer than the box can hold for the picture it is
@@ -476,7 +497,8 @@ Dolby Vision is 12-bit, from a player set to low latency or not: it is never
 stored that way, and is always resized by the chip with its 12 bits kept,
 whichever Scaler is chosen. The same goes for the other pictures the GPU
 cannot take: 3D, a 2160p picture above 25 frames a second, and any picture
-while Processing is Bypass or a controller has asked for low latency. GPU
+while Processing is Bypass, a controller has asked for low latency, or Low
+Latency for SDR is in use. GPU
 needs a Look-ahead of at least 150 ms, or 4 frames. With a shorter one, or
 Off, your Look-ahead is kept as you set it and the chip resizes every
 picture, as with Hardware. Changing Scaler, or moving Look-ahead across that

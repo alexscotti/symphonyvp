@@ -80,6 +80,7 @@ PICTURE_BOX_LEAD_MS = 4
 # the measured delay is taken up when it moves this much (it wavers by 1 ms)
 PICTURE_LIVE_STEP_MS = 2
 LOOKAHEAD_RATE = 24                    # the rate assumed before any input is seen
+SDR_READINGS = 3                       # an input is SDR once it has read so this many times in a row, a second apart
 # Defaults changed for boxes already set up, each applied once to a settings
 # store that has not had it (Store._valid; the store's `defaults_applied`
 # lists those it has). scaling_custom (2026-12, user: "Default to custom with
@@ -365,6 +366,17 @@ PROCESSOR_SCHEMA = [
              'depends on the frame rate (the Dashboard shows it). An SDR picture is held the same (it '
              'is not tone mapped, but its bars are found ahead: Aspect Ratio Switching). None with '
              'Processing on Bypass.'},
+    {'key': 'sdr_low_latency', 'group': 'PROCESSING', 'label': 'Low Latency for SDR', 'type': 'choice',
+     'choices': [['off', 'Off'], ['all', 'All Non-HDR'], ['2d', 'All 2D SDR'], ['2d_bt709', '2D SDR BT.709'],
+                 ['60hz', 'SDR 60 Hz']],
+     'default': 'off',
+     'help': 'Which pictures are not held for the Look-ahead but shown as they arrive, for games and '
+             'menus. All Non-HDR: every SDR picture, 3D too. All 2D SDR: not 3D. 2D SDR BT.709: only '
+             'those with BT.709 colours, not SDR sent as BT.2020. SDR 60 Hz: every SDR picture at 59.94 '
+             'or 60 Hz, so films at 24 Hz are held. HDR10, HDR10+, HLG and Dolby Vision '
+             'are always held as set. It starts a few seconds after such a picture does. The aspect '
+             'ratio is still found, on fewer frames: a change shows a few frames late and a wrong one '
+             'is likelier. The chip resizes the picture, not the GPU (Scaler).'},
     {'key': 'osd_timeout', 'group': 'PROCESSING', 'label': 'Menu Timeout', 'type': 'choice',
      'unit': 's', 'choices': [[5, '5 s'], [10, '10 s'], [20, '20 s'], [30, '30 s']], 'default': 10,
      'help': "The on-screen menu (the Cube remote's Menu key) closes itself after this long "
@@ -632,6 +644,21 @@ def lookahead_frames_of(proc, rate, buffers=None):
     return n
 
 
+def sdr_kinds(sig):
+    """The Low Latency for SDR choices that take this input (input_signal).
+    3D or its colours not known: none of the 2D ones. A source that does not name
+    its colours has BT.709 ones from 720 lines up (CTA-861's default)."""
+    if not sig.get('present') or sig.get('eotf') != 'SDR':
+        return []
+    kinds = ['all'] + (['60hz'] if 59 <= (sig.get('rate') or 0) <= 61 else [])
+    if sig.get('three_d') is not False:
+        return kinds
+    colour, height = sig.get('colorimetry'), sig.get('height') or 0      # (1080i may read as its field's 540)
+    if colour in ('bt709', 'xvycc709') or (colour == 'none' and (height >= 720 or height == 540)):
+        return kinds + ['2d', '2d_bt709']
+    return kinds + ['2d']
+
+
 def gpu_scaler_of(proc):
     """Does the GPU make the height with these processor settings? With Scaler
     GPU and a Look-ahead that holds the frames it needs. A shorter one, or none,
@@ -832,6 +859,8 @@ class Store:
         self.rate = None                 # the input's frame rate, last seen (look-ahead in time)
         self.buffers = None              # vdin0's buffers for the input captured (follow_buffers)
         self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
+        self.sdr = set()                 # the Low Latency for SDR choices that take the input (follow_sdr)
+        self.sdr_readings = {}           # how many times in a row each has
         self.picture_live = None         # the picture's delay measured now, ms (follow_picture)
         self.lldv_served = None          # the target in the EDID the input presents (None: not known yet)
         self.data = self._load()
@@ -1187,10 +1216,15 @@ class Store:
             return 0
         # Processing set to Bypass (not a Compare, which comes back in
         # seconds). An SDR input is held like any other: its frames are not
-        # tone mapped, but the bars are found ahead (aspect ratio switching).
-        if self.data['processor'].get('processing') == 'bypass':
+        # tone mapped, but the bars are found ahead (aspect ratio switching);
+        # not with Low Latency for SDR.
+        if self.data['processor'].get('processing') == 'bypass' or self.sdr_low_latency():
             return 0
         return lookahead_frames_of(self.data['processor'], rate or self.rate, self.buffers)
+
+    def sdr_low_latency(self):
+        """The input is one Low Latency for SDR takes: nothing is held."""
+        return self.data['processor'].get('sdr_low_latency', 'off') in self.sdr
 
     def aspect_hold(self):
         """tonemap.ko's aspect_hold: the frames a new ratio holds before it is
@@ -1268,6 +1302,23 @@ class Store:
         with self.lock:
             self.lldv = lldv
             self.write_engine()
+
+    def follow_sdr(self, sig):
+        """Which of Low Latency for SDR's choices take the input now
+        (input_signal's answer, once a second)? Taken after SDR_READINGS in a
+        row: an HDR input can read SDR for a moment (input_signal), as it
+        starts too, and letting the held frames go in a film is seen. Any
+        other reading, no signal too, ends it at once, so an HDR film that
+        follows starts with its frames held."""
+        self.sdr_readings = {k: self.sdr_readings.get(k, 0) + 1 for k in sdr_kinds(sig)}
+        sdr = {k for k, n in self.sdr_readings.items() if n >= SDR_READINGS}
+        if sdr == self.sdr:
+            return
+        with self.lock:
+            before = self.lookahead_frames()
+            self.sdr = sdr
+            if self.lookahead_frames() != before:
+                self.write_engine()
 
     def follow_rate(self, rate):
         """The input's frame rate now (None: no signal, the last one kept). A
@@ -1479,6 +1530,16 @@ def dv_picture():
 
 
 INPUT_PRESENT = '/run/symphonyvp/input_present'
+INPUT_KIND = '/run/symphonyvp/input_kind'
+
+
+def input_kind(height):
+    """3D or not, and the colours the source names, as vpin reads them (None:
+    not known). A frame packed picture is 3D by its lines, whatever vpin says."""
+    words = (read_text(INPUT_KIND) or '').split()
+    known = len(words) == 2 and words[0] in ('2d', '3d')
+    return {'three_d': True if height in FRAME_PACKED_LINES else words[0] == '3d' if known else None,
+            'colorimetry': words[1] if known else None}
 
 
 def input_signal():
@@ -1547,6 +1608,8 @@ def input_signal():
             **dv_picture(),
             # frame packed 3D: two eyes and the space between them (1080p, 720p, 576p, 480p)
             'frame_packed': height in FRAME_PACKED_LINES,
+            # any 3D the source names (side by side, top and bottom too), and its colours
+            **input_kind(height),
             # what the source says it is (its SPD InfoFrame), or None
             'source': input_source()}
 
@@ -1726,7 +1789,8 @@ class Live:
             rate = inp.get('rate') or 0
             la = self.store.lookahead_frames(rate)
             # the picture's extra delay, for the AVR's lip sync
-            out['lookahead'] = {'frames': la, 'ms': round(la * 1000 / rate) if la and rate else 0}
+            out['lookahead'] = {'frames': la, 'ms': round(la * 1000 / rate) if la and rate else 0,
+                                'sdr_low_latency': self.store.sdr_low_latency()}
             out['low_latency_s'] = round(self.store.low_latency_left(), 1)
             out['scaler'] = scaler_view(self.store.data['processor'].get('scaler', 'gpu'),
                                         os.path.dirname(self.status_path),
@@ -4639,6 +4703,7 @@ def main():
                 srv.store.follow_picture(int(taken) if flowing else None)
                 srv.store.follow_buffers(read_text(os.path.join(a.run_dir, 'vdin_buffers')))
                 srv.store.follow_lldv(sig.get('lldv'))
+                srv.store.follow_sdr(sig)
                 with srv.store.lock:
                     srv.store.follow_scaler()
                 if getattr(srv, 'menus', None) and sig.get('present') and sig.get('rate'):

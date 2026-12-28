@@ -408,6 +408,27 @@ static inline int present_step(struct present *p, int stable, double t)
 	return 0;
 }
 
+/* The colours the source says its picture has (the AVI InfoFrame's C, and EC
+ * when C is 3), as vdin gives them: tvin_info_s input_colorimetry, C in bits
+ * 8-11, EC in 12-15. "none": not said. For vpapi (vpin's INPUT_KIND). */
+static inline const char *input_colour(unsigned int colorimetry)
+{
+	static const char *const ec[] = { "xvycc601", "xvycc709", "sycc601", "opycc601", "oprgb",
+					  "bt2020", "bt2020", "other" };
+
+	switch ((colorimetry >> 8) & 0xf) {
+	case 0:
+		return "none";
+	case 1:
+		return "bt601";
+	case 2:
+		return "bt709";
+	case 3:
+		return ec[(colorimetry >> 12) & 7];
+	}
+	return "other";
+}
+
 /* The picture as early as it can be, while nothing is looked ahead (Low
  * Latency, Bypass: tonemap.ko's lookahead 0). vdin calls a frame good only
  * once the next has arrived (skip_vf_num 1) and the video layer waits for

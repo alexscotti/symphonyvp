@@ -327,7 +327,8 @@ function renderLive() {
   kv($('#output-info'), [['Mode', o.mode], ['Format', o.colour_format ? `${o.colour_format}, ${o.depth}-bit` : null],
     ['Audio', audioText(s.audio)],
     ['Look-ahead', la.frames ? `${la.ms} ms (${la.frames} frames at this rate)` +
-      (s.engine?.lookahead_active ? '' : '; not yet in use (frames are not measured at capture)') : 'off'],
+      (s.engine?.lookahead_active ? '' : '; not yet in use (frames are not measured at capture)')
+      : la.sdr_low_latency ? 'off (Low Latency for SDR)' : 'off'],
     ['Scaler', scalerText(s.scaler)],
     ['Signal', o.signal], ['For a display set to', g ? `${g}, ${activeProfile().display_peak} nits` : null]]);
   $('#no-signal').hidden = i.present;

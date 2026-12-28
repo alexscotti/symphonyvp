@@ -194,6 +194,14 @@ int main(void)
 		      "%d %d %d %d %d %d %d", a, up, b, c, d, f, g);
 	}
 	{
+		/* AVI C in bits 8-11, EC in 12-15; EC counts only with C 3 */
+		CHECK("input_colour", !strcmp(input_colour(0), "none") && !strcmp(input_colour(0x6000), "none") &&
+		      !strcmp(input_colour(0x100), "bt601") && !strcmp(input_colour(0x200), "bt709") &&
+		      !strcmp(input_colour(0x6200), "bt709") && !strcmp(input_colour(0x1300), "xvycc709") &&
+		      !strcmp(input_colour(0x5300), "bt2020") && !strcmp(input_colour(0x6300), "bt2020") &&
+		      !strcmp(input_colour(0x7300), "other"), "%s", input_colour(0x6300));
+	}
+	{
 		struct present p = { 0 };
 		int a = present_step(&p, 1, 10);		/* a picture: said */
 		int b = present_step(&p, 1, 11);

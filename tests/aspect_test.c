@@ -444,6 +444,56 @@ int main(void)
 			}
 			CHECK("asp_wipe_is_a_cut", got == 235 && when <= cut + 8, "got %u from %u at %u (wipe ended %u)", got, f, when, cut);
 		}
+		/* a film that starts with a subtitle in its bottom bar: the top bar
+		 * alone, after `slow` frames, darker frames between not counted; even
+		 * bars at once; not beside an edge hardly lit, nor with picture in the
+		 * bar now and then, nor a bar too shallow for text */
+		{
+			struct asp_reading st = { true, false, 1920, 1080, 131, 66, 0, 0, { 200, 30, 200, 200 } };
+			struct asp_reading even = { true, false, 1920, 1080, 131, 130, 0, 0, { 200, 200, 200, 200 } };
+			struct asp_reading deep = { true, false, 1920, 1080, 200, 66, 0, 0, { 200, 30, 200, 200 } };
+			struct asp_reading lit = { true, false, 1920, 1080, 40, 66, 0, 0, { 200, 30, 200, 200 } };
+			struct asp_reading dim = st, thin = st;
+			u32 when = 0;
+
+			memset(&s, 0, sizeof(s));
+			seq = 0; got = 0;
+			for (i = 0; i < 400 && !got; i++, seq++) {
+				st.b = 62 + i / 40 % 8;
+				got = asp_step(&s, seq, i % 50 == 49 ? &deep : &st, 4, 24, 144, false, &f);
+				when = seq;
+			}
+			CHECK("asp_starts_with_a_subtitle", got == 235 && f == 0 && when == 145, "got %u from %u at %u", got, f, when);
+			got = 0;
+			for (i = 0; i < 100; i++)
+				got |= asp_step(&s, seq++, i < 50 ? &even : &st, 4, 24, 144, false, &f);
+			CHECK("asp_subtitle_gone_same_ratio", !got && s.cur == 235, "got %u", got);
+			for (i = 0; i < 4; i++)
+				got |= asp_step(&s, seq++, &full, 4, 24, 144, false, &f);
+			CHECK("asp_top_alone_put_right", got == 178, "got %u", got);
+
+			memset(&s, 0, sizeof(s));
+			seq = 0; got = 0;
+			for (i = 0; i < 50; i++)
+				asp_step(&s, seq++, &st, 4, 24, 144, false, &f);
+			for (i = 0; i < 4; i++)
+				got |= asp_step(&s, seq++, &even, 4, 24, 144, false, &f);
+			CHECK("asp_even_bars_first", got == 235 && f == 50, "got %u from %u", got, f);
+
+			dim.edge[0] = 20;
+			thin.t = 34; thin.b = 21;
+			got = 0;
+			memset(&s, 0, sizeof(s));
+			for (i = 0; i < 600; i++)
+				got |= asp_step(&s, i, &dim, 4, 24, 144, false, &f);
+			memset(&s, 0, sizeof(s));
+			for (i = 0; i < 600; i++)
+				got |= asp_step(&s, i, &thin, 4, 24, 144, false, &f);
+			memset(&s, 0, sizeof(s));
+			for (i = 0; i < 600; i++)
+				got |= asp_step(&s, i, i % 100 == 99 ? &lit : &st, 4, 24, 144, false, &f);
+			CHECK("asp_top_alone_not_enough", !got, "got %u", got);
+		}
 		/* off */
 		memset(&s, 0, sizeof(s));
 		got = 0;

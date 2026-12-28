@@ -432,6 +432,9 @@ shot that is dark along one edge, and text or a logo on black (titles, end
 credits) do not change the ratio. A film that slides its bars in over a
 second or two is followed as one that cuts. A new ratio that first shows in a
 very dark shot is taken when the picture lights up, from the cut it came with.
+A film that starts with subtitles in its bottom bar is found from the top bar
+alone, once that has stood still for a while: about 6 seconds, or 12 for a 3D
+picture or with Aspect Ratio Switching off.
 
 Switch to Narrower Ratios (Off by default): a picture that fills the 16:9
 frame is never taken for a narrower one (1.66, 1.37, 1.33), because the dark

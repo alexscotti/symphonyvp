@@ -830,6 +830,33 @@ class AspectTest(unittest.TestCase):
             st = self.inp(t, '140 49 0 0' if t % 3 else '140 140 0 0')
         self.assertEqual(st['ratio'], 2.4)
 
+    def test_a_film_that_starts_with_subtitles_in_a_bar(self):
+        for t in range(100, 111):                               # 2.35, the text's foot moving
+            st = self.inp(t, f'131 {62 + t % 8} 0 0')
+        self.assertEqual((st['state'], st['ratio']), ('searching', None))
+        st = self.inp(111, '131 66 0 0')
+        self.assertEqual((st['state'], st['ratio']), ('detected', 2.35))
+        st = self.run_inp(112, 20, '0 0 0 0')                   # wrong after all: the vote puts it right
+        self.assertEqual(st['ratio'], 1.78)
+
+    def test_even_bars_come_before_the_top_one_alone(self):
+        self.run_inp(100, 6, '131 66 0 0')
+        self.assertEqual(self.run_inp(106, 5, '131 130 0 0')['ratio'], 2.35)
+
+    def test_the_top_bar_alone_is_not_enough(self):
+        for bars in ('131 0 0 0',                               # dark along the top, or moved down
+                     '66 131 0 0',                              # dark along the foot
+                     '34 21 0 0',                               # too shallow for text
+                     '131 66 200 200'):                         # dark at the sides too
+            self.aspect = vpapi.Aspect(tonemap_params=self.tm)
+            st = self.run_inp(100, 60, bars)
+            self.assertNotEqual(st['ratio'], 2.35, bars)
+            self.assertNotEqual(st['ratio'], 1.9, bars)
+        self.aspect = vpapi.Aspect(tonemap_params=self.tm)
+        for t in range(100, 160):                               # picture in the bar now and then
+            st = self.inp(t, '131 66 0 0' if t % 10 else '40 66 0 0')
+        self.assertEqual(st['ratio'], None)
+
     def test_subtitles_that_read_as_a_ratio(self):
         self.run_inp(100, 6, '140 140 0 0')
         st = self.run_inp(106, 30, '140 67 0 0')                # the two bars add up to 2.20

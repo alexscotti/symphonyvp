@@ -3324,6 +3324,12 @@ class Aspect:
     the bars) does not vote, and a stray one is outvoted. A change of ratio
     is taken once the new one has the votes: about 6 s.
 
+    A film that starts with a subtitle in its bottom bar has no reading until
+    the text goes. While no ratio is taken, the top bar alone then says it:
+    deeper than the bottom one, standing still for TOP_READINGS readings with
+    no picture in it, it is taken as both (TOP_MIN and wider: a narrower
+    film's bars have no room for text).
+
     The tone mapper's bars (standard Dolby Vision) are taken as centred, and a
     ratio once it has been the same for STABLE_S.
 
@@ -3340,6 +3346,9 @@ class Aspect:
     VOTE_SHARE = 0.6
     STICK = 0.006
     MIN_VOTES = 5
+    TOP_READINGS = 12
+    TOP_MIN = 2.0
+    TOP_SAME = 1 / 270      # the top bar stands still: within this share of the height
     EDGE = 0.005            # a bar within this share of the frame of the crop reaches it
     EVEN = 0.01             # top and bottom bars the same, or one none, within this share of the height
 
@@ -3353,6 +3362,7 @@ class Aspect:
         self.history = []                       # [(time, the standard ratio voted)]
         self.detected = None                    # (ratio, since) taken
         self.candidate = None                   # (ratio, since) seen
+        self.top = None                         # (the top bar watched alone, how many readings)
         self.ahead = False                      # the ratio is tonemap.ko's, decided in the look-ahead
         self.last = {'state': 'unavailable', 'ratio': None, 'measured': None, 'bars': None,
                      'frame': None, 'source': None, 'since_s': None}
@@ -3384,9 +3394,32 @@ class Aspect:
             return dict(self.last)
 
     def _reset(self):
-        self.detected = self.candidate = None
+        self.detected = self.candidate = self.top = None
         self.history = []
         self.ahead = False
+
+    def _top_alone(self, now, w, h, bars):
+        """No ratio yet: does the top bar alone say it, a subtitle being in
+        the bottom one? A reading with picture in the bar watched starts
+        again; a darker one (a deeper bar) neither counts nor ends it."""
+        t, b, l, r = bars
+        same, even = max(2, h * self.TOP_SAME), max(2, h * self.EVEN)
+        if self.top and t + same < self.top[0]:
+            self.top = None
+        if b <= even or t <= b + even or min(l, r) > max(2, w * self.TOP_SAME) or h - 2 * t <= 0:
+            return
+        ratio = snap_ratio(w / (h - 2 * t))
+        if ratio is None or ratio < self.TOP_MIN:
+            return
+        if self.top is None:
+            self.top = (t, 0)
+        if abs(t - self.top[0]) > same:
+            return
+        self.top = (self.top[0], self.top[1] + 1)
+        if self.top[1] >= self.TOP_READINGS:
+            self.detected, self.top = (ratio, now), None
+            print(f'vpapi: aspect: {ratio:.2f} (input: the top bar alone, bars {t} {b} {l} {r} in {w}x{h})',
+                  flush=True)
 
     def _lookahead_ratio(self):
         """The ratio tonemap.ko gives the frame shown (Aspect Ratio Switching,
@@ -3461,6 +3494,9 @@ class Aspect:
         if v is None:
             return self._view(held, now)
         t, b, l, r = v
+        if self.detected is None:
+            self._top_alone(now, w, h, v)
+            held = 'detected' if self.detected else 'searching'
         side = l + r if min(l, r) else 0
         if w - side <= 0 or h - t - b <= 0:
             return self._view(held, now, bars=v)

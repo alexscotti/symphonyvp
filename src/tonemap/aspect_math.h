@@ -32,6 +32,13 @@
  * `slow` frames in a row, from the first of them. The first ratio of a picture
  * is taken after `hold` frames, from its first frame.
  *
+ * A film that starts with a subtitle in its bottom bar has no even bars until
+ * the text goes. While no ratio is taken, the top bar alone then says it: a
+ * bar beside a lit edge, deeper than the bottom one, that stands still for
+ * `slow` frames with no picture in it, is taken as both (ASP_TOP_MIN and
+ * wider: a narrower film's bars have no room for text). Even bars, whenever
+ * they show, are taken first, as above.
+ *
  * From a picture that fills the frame (16:9) to a narrower one (a pillarbox:
  * 1.66, 1.37, 1.33) no ratio is taken unless `narrow` says so: the dark sides
  * of a 16:9 picture read as one far more often than a film turns narrower. The
@@ -47,6 +54,7 @@ static const u32 asp_known[] = { 133, 137, 166, 178, 185, 190, 200, 220, 235, 23
 #define ASP_EVEN	100	/* top and bottom bars the same, or one none, within 1/100 of the height */
 #define ASP_SAME	270	/* a ratio being watched: its bars stay within 1/270 of the frame (4 rows at 1080) */
 #define ASP_EDGE	51	/* a bar's picture edge is lit along at least 1/5 of it (of 255) */
+#define ASP_TOP_MIN	200	/* the narrowest ratio the top bar alone may say (x100) */
 #define ASP_JUMP	40
 #define ASP_WIPE	32	/* bars that move 1/20 of the frame over this many frames: a wipe, as a cut */
 #define ASP_BACK	32	/* readings after a cut in which a new ratio may still start */	/* the bars moved by at least 1/40 of the frame: a cut */
@@ -70,6 +78,7 @@ struct asp_state {
 	u32 ub[4];		/* the bars of the ratio taken */
 	u32 wb[ASP_WIPE][4], wn;	/* the last ASP_WIPE readings' bars, a ring (wn: how many so far) */
 	bool cand_more;		/* the candidate has more bars than the ratio taken */
+	u32 top_t, top_from, top_n;	/* no ratio yet: the top bar watched alone, its first frame, how many */
 	u32 cand_gap;		/* frames in a row that neither count for it nor end it */
 	/* the readings since the last jump (none of them the ratio taken), while
 	 * they are at most ASP_BACK: a new ratio may start on any of them */
@@ -195,6 +204,27 @@ static inline u32 asp_absdiff(u32 a, u32 b)
 	return a > b ? a - b : b - a;
 }
 
+/* The ratio (x100) the top bar alone says, the bottom one being shallower (a
+ * subtitle in it): the picture less the top bar twice. 0: none. A bottom bar
+ * of nothing is no subtitle: a picture moved down by its source, or one dark
+ * along its top. */
+static inline u32 asp_top_ratio(const struct asp_reading *rd)
+{
+	u32 even = rd->h / ASP_EVEN > 2 ? rd->h / ASP_EVEN : 2;
+	u32 th = rd->w / ASP_SAME > 2 ? rd->w / ASP_SAME : 2;
+	struct asp_reading q = *rd;
+	u32 r;
+
+	if (rd->b <= even || rd->t <= rd->b + even || (rd->l < rd->r ? rd->l : rd->r) > th)
+		return 0;
+	if (rd->edge[0] && rd->edge[0] < ASP_EDGE)
+		return 0;
+	q.b = q.t;
+	q.l = q.r = 0;
+	r = asp_snap(asp_ratio1000(&q), 0);
+	return r >= ASP_TOP_MIN ? r : 0;
+}
+
 /* One frame's reading. Returns the ratio taken (x100) when it changes, with
  * *from the frame it starts on; 0 otherwise. hold 0: never. `ahead`: the
  * frames read before a frame is shown (hold.c's hold_ahead); a hold longer
@@ -267,6 +297,31 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 
 		if (asp_weak(rd, now, s->cur ? s->ub : none))
 			r = 0;
+	}
+
+	/* No ratio yet, and a subtitle in the bottom bar: the top bar alone. A
+	 * reading with picture in the bar watched ends it; a darker one does not. */
+	if (!s->cur && slow) {
+		u32 tv = rd->h / ASP_SAME > 2 ? rd->h / ASP_SAME : 2, top = asp_top_ratio(rd);
+
+		if (s->top_n && rd->t + tv < s->top_t)
+			s->top_n = 0;
+		if (top && !s->top_n) {
+			s->top_t = rd->t;
+			s->top_from = seq;
+		}
+		if (top && asp_absdiff(rd->t, s->top_t) <= tv && ++s->top_n >= slow) {
+			*from = s->top_from;
+			s->ub[0] = s->ub[1] = s->top_t;
+			s->ub[2] = s->ub[3] = 0;
+			s->cur = top;
+			s->cur_from = *from;
+			s->cand = s->cand_n = 0;
+			s->slow_r = s->slow_n = 0;
+			s->top_n = 0;
+			s->jn = ASP_BACK + 1;
+			return top;
+		}
 	}
 
 	/* The readings since the last cut. A new ratio's first shot may be dark

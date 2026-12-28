@@ -1620,6 +1620,41 @@ def output_signal():
 UNREAD = object()
 
 
+class Followers:
+    """Players that say they follow this box (POST /api/source/follow): each
+    names itself as it does in its SPD InfoFrame (`product`) and gives a name
+    for people (`name`), and says so again every few seconds. The one whose
+    `product` is at the input now is the source, paired."""
+    LEASE_S = 20.0
+    MAX = 16
+
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.lock, self.said = clock, threading.Lock(), {}
+
+    def follow(self, body):
+        if not isinstance(body, dict) or not isinstance(body.get('product'), str) or \
+           not 1 <= len(body['product']) <= 16:
+            raise ValueError('{"product": <the name in the SPD InfoFrame, 1-16 characters>, "name": <text>}')
+        name = body.get('name')
+        if name is not None and (not isinstance(name, str) or len(name) > 40):
+            raise ValueError('name: text, 40 characters at most')
+        now = self.clock()
+        with self.lock:
+            self.said = {p: v for p, v in self.said.items() if v[1] > now}
+            if body['product'] not in self.said and len(self.said) >= self.MAX:
+                raise ValueError(f'at most {self.MAX} players')
+            self.said[body['product']] = ((name or '').strip() or None, now + self.LEASE_S)
+        return {'lease_s': self.LEASE_S}
+
+    def name_of(self, product):
+        """(paired, name) for the product at the input."""
+        with self.lock:
+            v = self.said.get(product)
+            if not v or v[1] <= self.clock():
+                return False, None
+            return True, v[0]
+
+
 class Live:
     edid = None                      # the InputEdid (for the LLDV target)
     geometry = None                  # the Geometry
@@ -1627,6 +1662,7 @@ class Live:
     aspect = None                    # the Aspect (the ratio found from the bars)
     restarts = None                  # the Restarts (the box restarting by itself)
     visible = None                   # the Visible (where the incoming frame lands)
+    followers = None                 # the Followers (players that follow this box)
 
     def __init__(self, run_dir, version):
         self.status_path = os.path.join(run_dir, 'status.json')
@@ -1666,6 +1702,10 @@ class Live:
             pass
         age = time.time() - eng['time'] if eng else None
         inp = input_signal()
+        if inp.get('source'):
+            # a player that follows this box and is the source now: paired
+            paired, name = self.followers.name_of(inp['source'].get('product')) if self.followers else (False, None)
+            inp['source'].update(paired=paired, player=name)
         if inp.get('lldv') and self.edid:
             # the source mapped the picture to the target our EDID advertises
             dv = self.edid.dv_target()
@@ -4096,6 +4136,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith('/api/menu/'):
             return self.menu_post(path)
+        if path == '/api/source/follow':
+            try:
+                return self.send_json(self.server.live.followers.follow(self.body()))
+            except (ValueError, TypeError, json.JSONDecodeError) as e:
+                return self.fail(400, str(e))
         if path == '/api/osd/show':
             try:
                 return self.send_json(self.server.osd.show(self.body()))
@@ -4590,6 +4635,7 @@ def main():
     srv.live.store = srv.store
     srv.visible = Visible(srv.store, srv.geometry, srv.screen, srv.placement)
     srv.live.visible = srv.visible
+    srv.live.followers = Followers()
     srv.restarts = Restarts(a.crash_dir)
     srv.live.restarts = srv.restarts
     srv.remotes = remote.Remotes()

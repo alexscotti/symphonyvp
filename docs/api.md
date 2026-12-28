@@ -435,6 +435,15 @@ the one it feeds. The InfoFrame goes through HDMI switches that present an
 EDID of their own, which a mark in the EDID would not. Read it again every
 few seconds: it changes when the input is switched to another source.
 
+**Say so:** a player that has found its box tells it, `POST
+/api/source/follow` `{"product": <the name in its InfoFrame>, "name": <a
+name for people, 40 characters at most>}`, and again every few seconds (the
+answer's `lease_s`, 20, is how long it holds). While the product at the
+input is one that says so, `input.source` has `paired` true and `player`
+(the name), and the Dashboard, on the web page and on screen, shows the
+source as that name, "paired". Otherwise the Dashboard shows the source's
+own vendor and product.
+
 **What to send:** `GET /api/source_hints`:
 
 | Key | Values | Meaning |

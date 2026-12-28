@@ -850,6 +850,17 @@ def fmt_nits(n):
     return f'{round(n):,}' if n >= 100 else f'{n:.0f}' if n >= 10 else f'{n:.1f}' if n >= 1 else f'{n:.2f}'
 
 
+def source_text(src):
+    """The source as the Dashboard names it: a player that follows the box
+    (paired) by its own name, any other by what its SPD InfoFrame says; None
+    when it says nothing."""
+    if not src:
+        return None
+    if src.get('paired'):
+        return f"{src.get('player') or src.get('product') or 'a player'}, paired"
+    return ' '.join(x for x in (src.get('vendor'), src.get('product')) if x) or None
+
+
 def dashboard_model(status, profile_name):
     """What the Dashboard shows, every number written and every chart point
     placed in 0..1 of its plot (as the web page's Dashboard)."""
@@ -865,6 +876,8 @@ def dashboard_model(status, profile_name):
                ('Transfer', transfer)]
         if i.get('max_cll'):
             inp.append(('MaxCLL', f"{fmt_nits(i['max_cll'])} nits"))
+        if source_text(i.get('source')):
+            inp.append(('Source', source_text(i.get('source'))))
     else:
         inp = [('Signal', 'none')]
     o = s.get('output') or {}

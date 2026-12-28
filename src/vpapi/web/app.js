@@ -292,6 +292,14 @@ function scalerText(sc) {
   return `GPU: ${sc.shown} frames shown from it${ms}${late}; the newest: ${sc.last}`;
 }
 
+// The source: a player that follows the box (paired) by its own name, any
+// other by what its SPD InfoFrame says.
+function sourceText(src) {
+  if (!src) return null;
+  if (src.paired) return `${src.player || src.product || 'a player'}, paired`;
+  return [src.vendor, src.product].filter(Boolean).join(' ') || null;
+}
+
 function measuredText(m) {
   if (!m) return null;
   const b = m.bars || {};
@@ -309,6 +317,7 @@ function renderLive() {
     ['Transfer', i.lldv ? `PQ (Dolby Vision low latency${i.lldv_target_nits ? `, mapped to ${i.lldv_target_nits} nits by the source` : ''})`
                         : i.eotf + (i.dolby_vision ? ' (Dolby Vision)' : i.hdr10plus ? ' (HDR10+)' : '')],
     ['Measured', measuredText(s.measured)],
+    ...(sourceText(i.source) ? [['Source', sourceText(i.source)]] : []),
   ] : [['Signal', 'none']]);
   const o = s.output;
   // an HDR10 output is PQ: Display Gamma is for the SDR outputs

@@ -701,7 +701,22 @@ class ApiTest(unittest.TestCase):
         self.assertIsNone(vpapi.parse_spd(bytes([0x82]) + bytes(31)), 'another infoframe')
         self.assertIsNone(vpapi.input_source(os.path.join(self.tmp.name, 'no-such-device')))
 
-    def test_source_hints(self):
+    def test_a_player_that_follows_the_box_and_is_at_its_input_is_paired(self):
+        now = [100.0]
+        f = vpapi.Followers(clock=lambda: now[0])
+        self.assertEqual(f.name_of('CE-0123456789ab'), (False, None))
+        self.assertEqual(f.follow({'product': 'CE-0123456789ab', 'name': 'Symphony CoreELEC'}), {'lease_s': 20.0})
+        self.assertEqual(f.name_of('CE-0123456789ab'), (True, 'Symphony CoreELEC'))
+        self.assertEqual(f.name_of('CE-ffffffffffff'), (False, None), 'another player')
+        now[0] += 21
+        self.assertEqual(f.name_of('CE-0123456789ab'), (False, None), 'it stopped saying so')
+        for bad in (None, {}, {'product': ''}, {'product': 'x' * 17}, {'product': 5}, {'product': 'a', 'name': 'n' * 41}):
+            with self.assertRaises(ValueError):
+                f.follow(bad)
+        self.srv.live.followers = vpapi.Followers()
+        self.assertEqual(self.call('POST', '/api/source/follow', {'product': 'CE-0123456789ab'})[0], 200)
+        self.assertEqual(self.call('POST', '/api/source/follow', {'name': 'x'})[0], 400)
+
         code, h = self.call('GET', '/api/source_hints')
         self.assertEqual(code, 200)
         self.assertEqual(h, {'version': 1, 'scaling': 'none', 'conversion': 'none', 'picture_shift': 'none',

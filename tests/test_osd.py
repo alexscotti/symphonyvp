@@ -639,7 +639,18 @@ class DashboardModelTest(unittest.TestCase):
         st.update(kw)
         return st
 
-    def test_readings_as_the_web_page(self):
+    def test_the_source_is_named_and_a_player_that_follows_the_box_reads_paired(self):
+        st = self.status()
+        st['input'] = dict(st['input'], source={'vendor': 'Broadcom', 'product': 'Videocore', 'type': 9,
+                                                'paired': False, 'player': None})
+        self.assertIn(('Source', 'Broadcom Videocore'), vposd.dashboard_model(st, 'Film')['sections'][0][1])
+        st['input']['source'] = {'vendor': 'Symphony', 'product': 'CE-0123456789ab', 'type': 0,
+                                 'paired': True, 'player': 'Symphony CoreELEC'}
+        self.assertIn(('Source', 'Symphony CoreELEC, paired'), vposd.dashboard_model(st, 'Film')['sections'][0][1])
+        st['input']['source'] = None
+        self.assertNotIn('Source', [k for k, _ in vposd.dashboard_model(st, 'Film')['sections'][0][1]])
+        self.assertEqual(vposd.source_text({'paired': True, 'product': 'CE-1'}), 'CE-1, paired')
+
         m = vposd.dashboard_model(self.status(), 'Film')
         self.assertEqual(m['sections'][0], ('Input', [('Signal', '3840x2160 23.976 Hz'),
                                                       ('Format', 'YUV422, 12-bit'), ('Transfer', 'PQ')]))

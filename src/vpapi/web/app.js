@@ -328,7 +328,7 @@ function renderLive() {
     ['Audio', audioText(s.audio)],
     ['Look-ahead', la.frames ? `${la.ms} ms (${la.frames} frames at this rate)` +
       (s.engine?.lookahead_active ? '' : '; not yet in use (frames are not measured at capture)')
-      : la.sdr_low_latency ? 'off (Low Latency for SDR)' : 'off'],
+      : la.sdr_low_latency ? 'off (Auto Low Latency)' : 'off'],
     ['Scaler', scalerText(s.scaler)],
     ['Signal', o.signal], ['For a display set to', g ? `${g}, ${activeProfile().display_peak} nits` : null]]);
   $('#no-signal').hidden = i.present;

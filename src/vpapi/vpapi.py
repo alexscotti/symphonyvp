@@ -366,12 +366,12 @@ PROCESSOR_SCHEMA = [
              'depends on the frame rate (the Dashboard shows it). An SDR picture is held the same (it '
              'is not tone mapped, but its bars are found ahead: Aspect Ratio Switching). None with '
              'Processing on Bypass.'},
-    {'key': 'sdr_low_latency', 'group': 'PROCESSING', 'label': 'Low Latency for SDR', 'type': 'choice',
+    {'key': 'sdr_low_latency', 'group': 'PROCESSING', 'label': 'Auto Low Latency', 'type': 'choice',
      'choices': [['off', 'Off'], ['all', 'All Non-HDR'], ['2d', 'All 2D SDR'], ['2d_bt709', '2D SDR BT.709'],
                  ['60hz', 'SDR 60 Hz'], ['above24', 'SDR Above 24 Hz']],
      'default': 'off',
-     'help': 'Which pictures are not held for the Look-ahead but shown as they arrive, for games and '
-             'menus. All Non-HDR: every SDR picture, 3D too. All 2D SDR: not 3D. 2D SDR BT.709: only '
+     'help': 'Low latency switched on and off by itself: which pictures are shown as they arrive, not '
+             'held for the Look-ahead. All Non-HDR: every SDR picture, 3D too. All 2D SDR: not 3D. 2D SDR BT.709: only '
              'those with BT.709 colours, not SDR sent as BT.2020. SDR 60 Hz: every SDR picture at 59.94 '
              'or 60 Hz, so films at 24 Hz are held. SDR Above 24 Hz: every SDR picture but those at 23.976 '
              'or 24 Hz. HDR10, HDR10+, HLG and Dolby Vision '
@@ -646,7 +646,7 @@ def lookahead_frames_of(proc, rate, buffers=None):
 
 
 def sdr_kinds(sig):
-    """The Low Latency for SDR choices that take this input (input_signal).
+    """The Auto Low Latency choices that take this input (input_signal).
     3D or its colours not known: none of the 2D ones. A source that does not name
     its colours has BT.709 ones from 720 lines up (CTA-861's default)."""
     if not sig.get('present') or sig.get('eotf') != 'SDR':
@@ -862,7 +862,7 @@ class Store:
         self.rate = None                 # the input's frame rate, last seen (look-ahead in time)
         self.buffers = None              # vdin0's buffers for the input captured (follow_buffers)
         self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
-        self.sdr = set()                 # the Low Latency for SDR choices that take the input (follow_sdr)
+        self.sdr = set()                 # the Auto Low Latency choices that take the input (follow_sdr)
         self.sdr_readings = {}           # how many times in a row each has
         self.picture_live = None         # the picture's delay measured now, ms (follow_picture)
         self.lldv_served = None          # the target in the EDID the input presents (None: not known yet)
@@ -1220,13 +1220,13 @@ class Store:
         # Processing set to Bypass (not a Compare, which comes back in
         # seconds). An SDR input is held like any other: its frames are not
         # tone mapped, but the bars are found ahead (aspect ratio switching);
-        # not with Low Latency for SDR.
+        # not with Auto Low Latency.
         if self.data['processor'].get('processing') == 'bypass' or self.sdr_low_latency():
             return 0
         return lookahead_frames_of(self.data['processor'], rate or self.rate, self.buffers)
 
     def sdr_low_latency(self):
-        """The input is one Low Latency for SDR takes: nothing is held."""
+        """The input is one Auto Low Latency takes: nothing is held."""
         return self.data['processor'].get('sdr_low_latency', 'off') in self.sdr
 
     def aspect_hold(self):
@@ -1307,7 +1307,7 @@ class Store:
             self.write_engine()
 
     def follow_sdr(self, sig):
-        """Which of Low Latency for SDR's choices take the input now
+        """Which of Auto Low Latency's choices take the input now
         (input_signal's answer, once a second)? Taken after SDR_READINGS in a
         row: an HDR input can read SDR for a moment (input_signal), as it
         starts too, and letting the held frames go in a film is seen. Any

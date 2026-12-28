@@ -253,7 +253,7 @@ A frame measured over another part of the picture than the frame before it (the 
 
 ## Look-ahead
 
-Look-ahead holds each frame back before showing it, so the curve for each frame is made knowing what comes next. The default is 150 ms. SDR is held as long as HDR, though it is not tone mapped: the frames ahead are also used to find a change of aspect ratio. With **Processing** on Bypass, or while a controller asks for low latency, nothing is held; nor is an SDR picture that **Low Latency for SDR** takes.
+Look-ahead holds each frame back before showing it, so the curve for each frame is made knowing what comes next. The default is 150 ms. SDR is held as long as HDR, though it is not tone mapped: the frames ahead are also used to find a change of aspect ratio. With **Processing** on Bypass, or while a controller asks for low latency, nothing is held; nor is an SDR picture that **Auto Low Latency** takes.
 
 **Recommendation: use the deepest Look-ahead your installation allows.** More frames ahead always give the algorithm more to work with: highlights are prepared for over more frames, cuts land exactly, and HDR10+ figures can be put back on their own frames. The limits are the box's memory for the incoming picture (the Dashboard shows the delay actually in use) and lip sync: the sound must be delayed to match, by the box or the AVR. Keep it Off only where delay matters, such as games.
 
@@ -264,7 +264,7 @@ With the box's own 2 to 3 frames, the 150 ms default makes the picture's whole d
 | Look-ahead In | **Time**, Frames | Time keeps one delay at every frame rate, so one lip-sync setting fits everything. Frames looks further ahead, but the delay depends on the frame rate. |
 | Look-ahead (Time) | Off, 50, 100, **150**, 200, 250, 300 ms | 150 ms is 4 frames at 24 fps, 9 at 60 fps; 300 ms is 7 and 18. |
 | Look-ahead (Frames) | **Off**, 2, 4, 6, 8, 10, 12, 16, 20, 24 | 24 frames is 1 s at 24 fps, 400 ms at 60 fps. |
-| Low Latency for SDR | **Off**, All Non-HDR, All 2D SDR, 2D SDR BT.709, SDR 60 Hz, SDR Above 24 Hz | Which SDR pictures are shown as they arrive; HDR is held as set. |
+| Auto Low Latency | **Off**, All Non-HDR, All 2D SDR, 2D SDR BT.709, SDR 60 Hz, SDR Above 24 Hz | Which SDR pictures are shown as they arrive; HDR is held as set. |
 | Look-ahead Scene Break | 0.2 to **1.0** | Where look-ahead treats the picture as a new scene (below). |
 
 The frames are held in the box's memory. A length the box cannot hold for the incoming picture is shortened to what fits; a 2160p 4:2:2 picture takes more memory a frame.
@@ -404,7 +404,7 @@ Every setting that changes the tone mapping, in pipeline order. Profile settings
 | Processing | Setup | On | Whole pipeline | all |
 | Look-ahead In | Setup | Time | Look-ahead | all |
 | Look-ahead | Setup | 150 ms | Look-ahead | all |
-| Low Latency for SDR | Setup | Off | Look-ahead | SDR |
+| Auto Low Latency | Setup | Off | Look-ahead | SDR |
 | Audio, Audio Offset | Setup | On, 0 ms | Look-ahead (sound delay) | all |
 | Mode | Profile | Dynamic | Measurement | all |
 | Fixed Source Peak | Profile | 1,000 nits | Measurement (Static) | all but LLDV, which uses its target |

@@ -305,7 +305,8 @@ Every picture is held the same, SDR too: an SDR picture is not tone
 mapped, but its black bars are found ahead (Aspect Ratio Switching, under
 Screen). With Processing on Bypass no frames are held.
 
-**Low Latency for SDR** (Off by default) shows SDR pictures as they arrive, as
+**Auto Low Latency** (Off by default) switches low latency on and off by itself, by
+what the source sends: the SDR pictures you choose are shown as they arrive, as
 with Look-ahead Off, while HDR10, HDR10+, HLG and Dolby Vision are held as
 set: for games, menus and television in SDR with films in HDR. It takes:
 
@@ -499,8 +500,8 @@ Dolby Vision is 12-bit, from a player set to low latency or not: it is never
 stored that way, and is always resized by the chip with its 12 bits kept,
 whichever Scaler is chosen. The same goes for the other pictures the GPU
 cannot take: 3D, a 2160p picture above 25 frames a second, and any picture
-while Processing is Bypass, a controller has asked for low latency, or Low
-Latency for SDR is in use. GPU
+while Processing is Bypass, a controller has asked for low latency, or Auto
+Low Latency is in use. GPU
 needs a Look-ahead of at least 150 ms, or 4 frames. With a shorter one, or
 Off, your Look-ahead is kept as you set it and the chip resizes every
 picture, as with Hardware. Changing Scaler, or moving Look-ahead across that

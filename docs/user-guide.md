@@ -678,6 +678,18 @@ or OK on the menu's page. The bundle carries the logs of the last
 restarts the box made by itself, so it is still worth sending after the
 notice is hidden or the box has been switched off and on.
 
+## With a player that follows the box
+
+A player can find out by itself that its picture goes into SymphonyVP, and
+then send each film the way the box handles best and keep its subtitles and
+menus on the part of the picture the box puts on your screen (a subtitle in a
+black bar the box crops would otherwise be lost). The
+[Symphony CoreELEC build](https://github.com/alexscotti/symphony-coreelec)
+for the Ugoos AM9 Pro does, with nothing to set up: both boxes on the same
+network is all it needs. The player's own settings come back when it is no
+longer the source. How it works, for other players, is in the
+[API](api.md#for-a-player-feeding-the-box).
+
 ## For developers
 
 The HTTP API the web page uses is documented in the [API](api.md); every setting

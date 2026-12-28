@@ -3939,6 +3939,9 @@ def source_hints(store):
             # standard Dolby Vision with the source's last stage converting nothing
             # (the box reads the metadata's matrices); not while the picture is passed on as it is
             'dolby_vision_direct': dv == 'standard' and not bypass,
+            # ... and in the film's own colour format (Y Cb Cr for most titles, with
+            # the film's own matrices and offsets in the metadata: the box reads them)
+            'dolby_vision_film': dv == 'standard' and not bypass,
             # 3D as frame packing
             'stereo': 'frame_packing' if proc.get('stereo', 'auto') == 'auto' else '2d',
             'processing': 'bypass' if bypass else 'on'}

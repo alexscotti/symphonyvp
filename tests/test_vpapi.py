@@ -720,11 +720,11 @@ class ApiTest(unittest.TestCase):
         code, h = self.call('GET', '/api/source_hints')
         self.assertEqual(code, 200)
         self.assertEqual(h, {'version': 1, 'scaling': 'none', 'conversion': 'none', 'picture_shift': 'none',
-                             'dolby_vision': 'standard', 'dolby_vision_direct': True,
+                             'dolby_vision': 'standard', 'dolby_vision_direct': True, 'dolby_vision_film': True,
                              'stereo': 'frame_packing', 'processing': 'on'})
         self.call('PATCH', '/api/processor', {'edid_dv': 'lldv'})
         h = self.call('GET', '/api/source_hints')[1]
-        self.assertEqual((h['dolby_vision'], h['dolby_vision_direct']), ('lldv', False))
+        self.assertEqual((h['dolby_vision'], h['dolby_vision_direct'], h['dolby_vision_film']), ('lldv', False, False))
         # an EDID the box adds nothing to: it cannot say which Dolby Vision is offered
         self.call('PATCH', '/api/processor', {'edid_dv': 'standard', 'edid_mode': 'follow_strict'})
         h = self.call('GET', '/api/source_hints')[1]
@@ -732,8 +732,8 @@ class ApiTest(unittest.TestCase):
         # bypassed: the picture goes on as it arrives, so the metadata must be the usual kind
         self.call('PATCH', '/api/processor', {'edid_mode': 'follow', 'processing': 'bypass', 'stereo': '2d'})
         h = self.call('GET', '/api/source_hints')[1]
-        self.assertEqual((h['dolby_vision'], h['dolby_vision_direct'], h['processing'], h['stereo']),
-                         ('standard', False, 'bypass', '2d'))
+        self.assertEqual((h['dolby_vision'], h['dolby_vision_direct'], h['dolby_vision_film'], h['processing'], h['stereo']),
+                         ('standard', False, False, 'bypass', '2d'))
 
     def test_patch_undo_and_errors(self):
         pid = self.call('GET', '/api/settings')[1]['profiles'][0]['id']

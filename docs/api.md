@@ -454,6 +454,7 @@ own vendor and product.
 | `picture_shift` | `none` | the player moves the picture nowhere: the box places it |
 | `dolby_vision` | `standard`, `lldv`, null | the Dolby Vision to send (the `edid_dv` setting); null: as the EDID says (an EDID the box adds nothing to) |
 | `dolby_vision_direct` | true, false | standard Dolby Vision with the player's last stage converting nothing, for a player that can (the box reads the metadata's matrices); false while Processing is bypassed |
+| `dolby_vision_film` | true, false | ... and in the film's own colour format, for a player that can: the picture as the film holds it (Y Cb Cr for most titles, I P T for profile 5) with the film's own matrices and offsets in the metadata, which the box reads from every frame; false while Processing is bypassed |
 | `stereo` | `frame_packing`, `2d` | 3D as frame packing, or none wanted (the `stereo` setting) |
 | `processing` | `on`, `bypass` | as `GET /api/status` |
 

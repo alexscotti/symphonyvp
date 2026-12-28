@@ -391,9 +391,10 @@ static void measure(const struct pend *p)
  * pixels carry P, odd ones T), as many pixels as of the copy (capture_step 2:
  * every 8th line and every 8th pixel pair of a 3840x2160 frame), each to light
  * and its max(R,G,B) and luminance bins (dvmeta_math.h), with the frame's own
- * matrices `a` and `g`. `d`: what the frame's metadata says, sent along. */
+ * matrices `a` and `g` and offsets `off`. `d`: what the frame's metadata says,
+ * sent along. */
 void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
-		const s32 *a, const s32 *g, const struct dvm_info *d)
+		const s32 *a, const s32 *g, const s32 *off, const struct dvm_info *d)
 {
 	struct vp_tm_frame *r;
 	struct zacc *z;
@@ -439,12 +440,12 @@ void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
 			int p12 = (c0 << 4) | (m0 >> 4), t12 = (c1 << 4) | (m1 >> 4);
 			unsigned int b, lb;
 
-			dvm_pixel_bins(a, g, (i0 << 4) | (m0 & 15), p12, t12, &b, &lb);
+			dvm_pixel_bins(a, g, off, (i0 << 4) | (m0 & 15), p12, t12, &b, &lb);
 			r->hist[b]++;
 			zacc_add(z, zrow, x, b);
 			if (luma_row && !(n_pair & 1))
 				r->lhist[lb]++;
-			dvm_pixel_bins(a, g, (i1 << 4) | (m1 & 15), p12, t12, &b, &lb);
+			dvm_pixel_bins(a, g, off, (i1 << 4) | (m1 & 15), p12, t12, &b, &lb);
 			r->hist[b]++;
 			zacc_add(z, zrow, x + 1, b);
 			if (luma_row && !(n_pair & 1))

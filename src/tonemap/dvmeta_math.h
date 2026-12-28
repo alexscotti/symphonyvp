@@ -393,6 +393,34 @@ static inline int dvm_matrices(const u8 *p, u32 size, s32 a[9], s32 g[9])
 	return 0;
 }
 
+/* The three offsets the payload carries with its first matrix (bytes 20-31:
+ * three 32-bit numbers, most significant byte first, 1 << 28 as one), taken
+ * off the samples before it: 0, 1/2, 1/2 for an I P T picture, 1/16, 1/2,
+ * 1/2 for one sent as Y Cb Cr (its first matrix is then Y Cb Cr -> R' G' B',
+ * and its second followed by L M S -> RGB is one). `off`: 65536 as one. One
+ * above 1 is no offset: the I P T ones are answered. 0: done; -1: no such
+ * payload. */
+static inline int dvm_offsets(const u8 *p, u32 size, s32 off[3])
+{
+	int i;
+
+	if (!p || size < 50)
+		return -1;
+	for (i = 0; i < 3; i++) {
+		u32 o = ((u32)p[20 + 4 * i] << 24) | ((u32)p[21 + 4 * i] << 16) |
+			((u32)p[22 + 4 * i] << 8) | p[23 + 4 * i];
+
+		if (o > (1u << 28)) {
+			off[0] = 0;
+			off[1] = 32768;
+			off[2] = 32768;
+			return 0;
+		}
+		off[i] = (s32)((o + (1 << 11)) >> 12);
+	}
+	return 0;
+}
+
 /* ST 2084: the light of PQ signal v / 65536. */
 static inline u32 dvm_pq_light(s64 v)
 {
@@ -421,13 +449,15 @@ static inline unsigned int dvm_light_bin(u32 light)
 	return bin;
 }
 
-/* A pixel: I and its chroma pair's P and T, each 0-4095. The bins of its
- * max(R,G,B) and of its luminance (BT.2020). */
-static inline void dvm_pixel_bins(const s32 a[9], const s32 g[9], int i12, int p12, int t12,
+/* A pixel: I and its chroma pair's P and T (or Y, Cb and Cr), each 0-4095,
+ * less the payload's offsets `off` (dvm_offsets). The bins of its max(R,G,B)
+ * and of its luminance (BT.2020). */
+static inline void dvm_pixel_bins(const s32 a[9], const s32 g[9], const s32 off[3],
+				  int i12, int p12, int t12,
 				  unsigned int *bin, unsigned int *lbin)
 {
 	/* 0-4095 to 1/65536: x * 65535 / 4095 is x * 16 + x / 256 to within one */
-	s64 I = i12 * 16 + (i12 >> 8), P = (p12 - 2048) * 16, T = (t12 - 2048) * 16;
+	s64 I = i12 * 16 + (i12 >> 8) - off[0], P = p12 * 16 - off[1], T = t12 * 16 - off[2];
 	s64 lms[3], rgb[3], m, y;
 	int r;
 

@@ -134,7 +134,9 @@ class TonemapLogicTest(unittest.TestCase):
                   'dvm_damaged_copy', 'dvm_no_first', 'dvm_too_few', 'dvm_short', 'dvm_bad_shape',
                   'dvm_averaged', 'dvm_black', 'dvm_ycc_wrong_order', 'dvm_ycc_payload', 'dvm_bad_order',
                   'dvm_level1', 'dvm_level5', 'dvm_level_absent', 'dvm_level_cut', 'dvm_info', 'dvm_fill', 'dvm_fill_no_bars', 'dvm_fill_empty_range', 'dvm_l8', 'dvm_l8_lengths', 'dvm_l8_short', 'dvm_info_short',
-                  'dvm_matrices', 'dvm_matrices_short', 'dvm_pixel_bins', 'dvm_pixel_black', 'dvm_pixel_white',
+                  'dvm_matrices', 'dvm_matrices_short', 'dvm_offsets_ipt', 'dvm_pixel_bins', 'dvm_pixel_black', 'dvm_pixel_white',
+                  'dvm_matrices_ycc', 'dvm_offsets_ycc', 'dvm_pixel_bins_ycc', 'dvm_pixel_ycc_needs_its_offset',
+                  'dvm_pixel_ycc_black', 'dvm_offsets_bad',
                   'dvm_parity_0', 'dvm_parity_1', 'dvm_parity_2', 'dvm_parity_3', 'dvm_parity_4',
                   'dvm_picture_not_by_lowest_bit'):
             with self.subTest(n):

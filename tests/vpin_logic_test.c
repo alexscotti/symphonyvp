@@ -267,10 +267,34 @@ int main(void)
 		};
 		static const int want_in[9] = { 1024, 100, 210, 1024, -117, 136, 1024, 33, -693 };
 		static const int want_g[9] = { 6632, -4762, 178, -1473, 3846, -325, -6, -146, 2200 };
-		int in[9], g[9], r = dv_matrices(pay, sizeof(pay), in, g);
+		int in[9], g[9], pre[3], r = dv_matrices(pay, sizeof(pay), in, g, pre);
 		CHECK("dv_matrices", r == 0 && !memcmp(in, want_in, sizeof(in)) && !memcmp(g, want_g, sizeof(g)),
 		      "%d: in %d %d %d .. %d, gmut %d %d %d .. %d", r, in[0], in[1], in[2], in[8], g[0], g[1], g[2], g[8]);
-		CHECK("dv_matrices_short", dv_matrices(pay, 49, in, g) == -1 && dv_matrices(NULL, 50, in, g) == -1, "a short payload taken");
+		CHECK("dv_matrices_ipt_offsets", pre[0] == 0 && pre[1] == -512 && pre[2] == -512, "%d %d %d", pre[0], pre[1], pre[2]);
+		CHECK("dv_matrices_short", dv_matrices(pay, 49, in, g, pre) == -1 && dv_matrices(NULL, 50, in, g, pre) == -1, "a short payload taken");
+		{	/* a picture sent as Y Cb Cr (a 71-byte payload from a player that sends the
+			 * film's own format): Y Cb Cr -> R' G' B', a second matrix that is one, black at 1/16 */
+			static const unsigned char ycc[71] = {
+				0x00, 0x00, 0x25, 0x66, 0x00, 0x00, 0x35, 0xea, 0x25, 0x66, 0xf9, 0xfc, 0xeb, 0x1c,
+				0x25, 0x66, 0x44, 0xca, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00,
+				0x08, 0x00, 0x00, 0x00, 0x1c, 0x36, 0x22, 0x43, 0x01, 0x86, 0x0a, 0x5e, 0x30, 0x8e,
+				0x05, 0x14, 0x00, 0x00, 0x01, 0xa6, 0x3e, 0x5a, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00,
+				0x00, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x01, 0x01, 0x00, 0x07, 0x0c, 0x07, 0x00, 0x2a,
+				0x00,
+			};
+			static const int ycc_in[9] = { 1197, 0, 1725, 1197, -193, -669, 1197, 2201, 0 };
+			static const int one[9] = { 2048, 0, 0, 0, 2048, 0, 0, 0, 2048 };
+			unsigned char bad[71];
+
+			r = dv_matrices(ycc, sizeof(ycc), in, g, pre);
+			CHECK("dv_matrices_ycc", r == 0 && !memcmp(in, ycc_in, sizeof(in)) && !memcmp(g, one, sizeof(g)),
+			      "%d: in %d %d %d .. %d, gmut %d %d %d .. %d", r, in[0], in[1], in[2], in[8], g[0], g[1], g[2], g[8]);
+			CHECK("dv_matrices_ycc_offsets", pre[0] == -64 && pre[1] == -512 && pre[2] == -512, "%d %d %d", pre[0], pre[1], pre[2]);
+			memcpy(bad, ycc, sizeof(bad));
+			bad[24] = 0x20;		/* an offset of 2: none such, the I P T ones */
+			dv_matrices(bad, sizeof(bad), in, g, pre);
+			CHECK("dv_matrices_bad_offset", pre[0] == 0 && pre[1] == -512 && pre[2] == -512, "%d %d %d", pre[0], pre[1], pre[2]);
+		}
 	}
 	{	/* the damaged-picture watchdog; 5 steps a second, 24 frames a second */
 		struct dvfix d = { 0 };

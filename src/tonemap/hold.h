@@ -85,7 +85,7 @@ void pass_exit(void);
 /* capture.c: such a frame measured from the stored picture (dvmeta.c's thread). */
 struct dvm_info;
 void capture_dv(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq,
-		const s32 *a, const s32 *g, const struct dvm_info *d);
+		const s32 *a, const s32 *g, const s32 *off, const struct dvm_info *d);
 /* hp.c: an HDR10+ input's figures, read from each captured frame (interrupt
  * context) and put into the records by the frame's capture count. */
 void hp_frame(struct vframe_s *vf, u32 seq);

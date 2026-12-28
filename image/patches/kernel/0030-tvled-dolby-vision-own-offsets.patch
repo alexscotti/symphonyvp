@@ -1,0 +1,56 @@
+SymphonyVP: a standard Dolby Vision picture's own offsets (a picture sent as Y Cb Cr)
+
+Such a picture need not be I P T. The metadata in every frame carries, with
+its two matrices, the three offsets taken off the samples before the first
+one: 0, 1/2, 1/2 for I P T, and 1/16, 1/2, 1/2 for a picture sent as Y Cb Cr
+(ETSI GS CCM 001's signal_color_space 0), whose first matrix is then
+Y Cb Cr -> R' G' B' and whose second, followed by L M S -> BT.2020 RGB, is
+one. Patch 0015 fixed the block's pre-offsets at 0, -512, -512, so a
+Y Cb Cr picture would have had its black at 1/16 of the range: lifted, and
+everything above it too bright.
+
+vp_ipt_pre (0, -512, -512 by default, so nothing changes for I P T) takes
+the picture's offsets, 1024 as one; the capture's starter writes them with
+vp_ipt_in and vp_ipt_gmut.
+
+Not run on a Cube: no source here sends such a picture. vpin's and
+tonemap.ko's readers are checked against a Y Cb Cr payload and the light it
+should decode to (tests/).
+
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c
++++ b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c
+@@ -1351,11 +1351,20 @@
+ static int num_vp_ipt_gmut = 9;
+ module_param_array(vp_ipt_gmut, int, &num_vp_ipt_gmut, 0664);
+ MODULE_PARM_DESC(vp_ipt_gmut, "\n L M S -> BT.2020 RGB in light, 2048 is one\n");
++/* The three offsets taken off the samples before vp_ipt_in, 1024 is one, as
++ * the picture's metadata carries them: 0, 1/2, 1/2 for I P T (the default),
++ * 1/16, 1/2, 1/2 for a picture sent as Y Cb Cr, whose black is at 1/16
++ * (-64 -512 -512). Written with the matrices.
++ */
++static int vp_ipt_pre[3] = { 0, -512, -512 };
++static int num_vp_ipt_pre = 3;
++module_param_array(vp_ipt_pre, int, &num_vp_ipt_pre, 0664);
++MODULE_PARM_DESC(vp_ipt_pre, "\n the samples' pre-offsets, 1024 is one\n");
+ 
+ static bool vp_ipt_now(enum hdr_module_sel module_sel, struct hdr_proc_mtx_param_s *p)
+ {
+ 	return vp_ipt == 1 && module_sel == VD1_HDR && p && p->mtx_on &&
+-	       num_vp_ipt_in == 9 && num_vp_ipt_gmut == 9;
++	       num_vp_ipt_in == 9 && num_vp_ipt_gmut == 9 && num_vp_ipt_pre == 3;
+ }
+ 
+ /* SymphonyVP (vp_ipt 2): the I P T picture is passed on, not tone mapped: the
+@@ -2014,9 +2023,8 @@
+ 		if (vp_ipt_now(module_sel, hdr_mtx_param)) {	/* SymphonyVP */
+ 			for (i = 0; i < 9; i++)
+ 				in_mtx[i] = vp_ipt_in[i];
+-			vp_pre[0] = 0;
+-			vp_pre[1] = -512;
+-			vp_pre[2] = -512;
++			for (i = 0; i < 3; i++)
++				vp_pre[i] = clamp(vp_ipt_pre[i], -1024, 0);
+ 			vp_pos[0] = 0;
+ 			vp_pos[1] = 0;
+ 			vp_pos[2] = 0;

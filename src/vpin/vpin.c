@@ -217,6 +217,7 @@ static void route_to_video(void)
 #define VP_IPT "/sys/module/aml_media/parameters/vp_ipt"
 #define VP_IPT_IN "/sys/module/aml_media/parameters/vp_ipt_in"
 #define VP_IPT_GMUT "/sys/module/aml_media/parameters/vp_ipt_gmut"
+#define VP_IPT_PRE "/sys/module/aml_media/parameters/vp_ipt_pre"	/* patch 0030 */
 #define VP_OE_SEQ "/sys/module/aml_media/parameters/vp_oe_seq"
 
 /* The HDR block's matrices for a standard Dolby Vision picture (on), or its
@@ -224,6 +225,7 @@ static void route_to_video(void)
  * are read (ipt_from_picture). */
 static int ipt_in[9] = { 1024, 100, 210, 1024, -117, 136, 1024, 33, -693 };
 static int ipt_gmut[9] = { 6632, -4762, 178, -1473, 3846, -325, -6, -146, 2200 };
+static int ipt_pre[3] = { 0, -512, -512 };	/* the samples' offsets: I P T's (a Y Cb Cr picture: -64 -512 -512) */
 static int ipt_on = -1;		/* what the kernel was last told (-1: nothing yet; 2: passed on, Source Direct) */
 
 static void ipt_apply(int on)
@@ -239,6 +241,10 @@ static void ipt_apply(int on)
 		snprintf(text, sizeof(text), "%d,%d,%d,%d,%d,%d,%d,%d,%d", ipt_gmut[0], ipt_gmut[1], ipt_gmut[2],
 			 ipt_gmut[3], ipt_gmut[4], ipt_gmut[5], ipt_gmut[6], ipt_gmut[7], ipt_gmut[8]);
 		write_file(VP_IPT_GMUT, text);
+		if (access(VP_IPT_PRE, W_OK) == 0) {	/* a kernel with patch 0030 */
+			snprintf(text, sizeof(text), "%d,%d,%d", ipt_pre[0], ipt_pre[1], ipt_pre[2]);
+			write_file(VP_IPT_PRE, text);
+		}
 	}
 	write_file(VP_IPT, on == 2 ? "2" : on ? "1" : "0");
 	if (read_file(VP_OE_SEQ, seq, sizeof(seq)) == 0) {
@@ -254,7 +260,7 @@ static void ipt_from_picture(void)
 {
 	static char hex[2 * 1024 + 2];
 	unsigned char pay[64];
-	int in[9], gmut[9], n = 0;
+	int in[9], gmut[9], pre[3], n = 0;
 
 	if (read_file(DV_META_PAYLOAD, hex, sizeof(hex)) != 0)
 		return;
@@ -262,16 +268,20 @@ static void ipt_from_picture(void)
 		char b[3] = { hex[2 * n], hex[2 * n + 1], 0 };
 		pay[n++] = (unsigned char)strtoul(b, NULL, 16);
 	}
-	if (dv_matrices(pay, n, in, gmut) != 0)
+	if (dv_matrices(pay, n, in, gmut, pre) != 0)
 		return;
-	if (!memcmp(in, ipt_in, sizeof(in)) && !memcmp(gmut, ipt_gmut, sizeof(gmut)))
+	if (!memcmp(in, ipt_in, sizeof(in)) && !memcmp(gmut, ipt_gmut, sizeof(gmut)) &&
+	    !memcmp(pre, ipt_pre, sizeof(pre)))
 		return;
 	memcpy(ipt_in, in, sizeof(in));
 	memcpy(ipt_gmut, gmut, sizeof(gmut));
+	memcpy(ipt_pre, pre, sizeof(pre));
+	/* (a picture sent as Y Cb Cr has offsets -64 -512 -512, and a second matrix that is one) */
 	logf_("vpin: Dolby Vision: the picture's own matrices: I P T -> L M S %d %d %d / %d %d %d / %d %d %d (1024), "
-	      "L M S -> RGB %d %d %d / %d %d %d / %d %d %d (2048)",
+	      "L M S -> RGB %d %d %d / %d %d %d / %d %d %d (2048), offsets %d %d %d (1024)",
 	      in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], in[8],
-	      gmut[0], gmut[1], gmut[2], gmut[3], gmut[4], gmut[5], gmut[6], gmut[7], gmut[8]);
+	      gmut[0], gmut[1], gmut[2], gmut[3], gmut[4], gmut[5], gmut[6], gmut[7], gmut[8],
+	      pre[0], pre[1], pre[2]);
 	if (ipt_on == 1)	/* a picture passed on (2) is not read through them */
 		ipt_apply(1);
 }

@@ -278,7 +278,7 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq, in
 		dv_meta_payload[2 * r] = 0;
 		{
 			struct dvm_info d;
-			s32 ma[9], mg[9];
+			s32 ma[9], mg[9], mo[3];
 			unsigned long flags;
 
 			dvm_info_of(payload, r, &d);
@@ -300,8 +300,8 @@ static void read_frame(unsigned long phys, u32 stride, u32 w, u32 h, u32 seq, in
 			}
 			spin_unlock_irqrestore(&m_lock, flags);
 			/* the look-ahead's measurement of this frame, with its own figures */
-			if (dvm_matrices(payload, r, ma, mg) == 0)
-				capture_dv(phys, stride, w, h, seq, ma, mg, &d);
+			if (dvm_matrices(payload, r, ma, mg) == 0 && dvm_offsets(payload, r, mo) == 0)
+				capture_dv(phys, stride, w, h, seq, ma, mg, mo, &d);
 		}
 	} else {
 		n_bad++;

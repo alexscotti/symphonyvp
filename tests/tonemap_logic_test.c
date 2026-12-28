@@ -318,8 +318,12 @@ int main(void)
 			static const double L2R[9] = { 3.06441879, -2.16597676, 0.10155818, -0.65612108, 1.78554118,
 						       -0.12943749, 0.01736321, -0.04725154, 1.03004253 };
 			static const s32 want_g[9] = { 6632, -4762, 178, -1473, 3846, -325, -6, -146, 2200 };
-			s32 ma[9], mg[9];
+			s32 ma[9], mg[9], mo[3];
 			int mr = dvm_matrices(want, 136, ma, mg), far = 0, lfar = 0, worst = 0, cnt = 0, gdiff = 0;
+
+			CHECK("dvm_offsets_ipt", dvm_offsets(want, 136, mo) == 0 && mo[0] == 0 && mo[1] == 32768 && mo[2] == 32768 &&
+			      dvm_offsets(want, 49, mo) == -1, "%d %d %d", mo[0], mo[1], mo[2]);
+			dvm_offsets(want, 136, mo);
 
 			for (int i = 0; i < 9; i++)
 				gdiff += abs(mg[i] - want_g[i]) > 1;
@@ -351,7 +355,7 @@ int main(void)
 						m = fmax(rgb[0], fmax(rgb[1], rgb[2]));
 						y = 0.2627 * rgb[0] + 0.678 * rgb[1] + 0.0593 * rgb[2];
 						#define REALBIN(x) ((int)fmin(127, floor(128 * pow((3424.0 / 4096 + 2413.0 / 4096 * 32 * pow(x, 2610.0 / 16384)) / (1 + 2392.0 / 4096 * 32 * pow(x, 2610.0 / 16384)), 2523.0 / 4096 * 128))))
-						dvm_pixel_bins(ma, mg, i, p, t, &b, &lb);
+						dvm_pixel_bins(ma, mg, mo, i, p, t, &b, &lb);
 						int d = abs((int)b - (m > 0 ? REALBIN(m) : 0)), dl = abs((int)lb - (y > 0 ? REALBIN(y) : 0));
 						cnt++;
 						far += d > 1; lfar += dl > 1;
@@ -361,10 +365,70 @@ int main(void)
 			      far, cnt, lfar, worst);
 			{	/* black, and the brightest sample there is */
 				unsigned int b, lb;
-				dvm_pixel_bins(ma, mg, 0, 2048, 2048, &b, &lb);
+				dvm_pixel_bins(ma, mg, mo, 0, 2048, 2048, &b, &lb);
 				CHECK("dvm_pixel_black", b == 0 && lb == 0, "%u %u", b, lb);
-				dvm_pixel_bins(ma, mg, 4095, 2048, 2048, &b, &lb);
+				dvm_pixel_bins(ma, mg, mo, 4095, 2048, 2048, &b, &lb);
 				CHECK("dvm_pixel_white", b == 127 && lb == 127, "%u %u", b, lb);
+			}
+			{	/* a picture sent as Y Cb Cr: its payload's matrices and offsets, and the
+				 * light its pixels are (BT.2020 PQ, limited range: the same as HDR10) */
+				static const u8 ycc[71] = {
+					0x00, 0x00, 0x25, 0x66, 0x00, 0x00, 0x35, 0xea, 0x25, 0x66, 0xf9, 0xfc, 0xeb, 0x1c,
+					0x25, 0x66, 0x44, 0xca, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00,
+					0x08, 0x00, 0x00, 0x00, 0x1c, 0x36, 0x22, 0x43, 0x01, 0x86, 0x0a, 0x5e, 0x30, 0x8e,
+					0x05, 0x14, 0x00, 0x00, 0x01, 0xa6, 0x3e, 0x5a, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00,
+					0x00, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x01, 0x01, 0x00, 0x07, 0x0c, 0x07, 0x00, 0x2a,
+					0x00,
+				};
+				/* Y, Cb, Cr (12 bits) and BT.2020 R, G, B in nits, worked out from
+				 * BT.2100's own formulas below (not from the code under test) */
+				static const int px[6][3] = { { 256, 2048, 2048 }, { 2048, 2048, 2048 }, { 2700, 2048, 2048 },
+							      { 1500, 1800, 2600 }, { 1500, 2500, 1700 }, { 2200, 1700, 1900 } };
+				s32 ya[9], yg[9], yo[3];
+				int yr = dvm_matrices(ycc, 71, ya, yg), ident = 1, off_bins = 0, off_wrong = 0;
+				unsigned int b, lb;
+
+				for (int i = 0; i < 9; i++)
+					ident &= abs(yg[i] - (i % 4 == 0 ? 2048 : 0)) <= 1;
+				CHECK("dvm_matrices_ycc", yr == 0 && ya[0] == 9574 && ya[1] == 0 && ya[2] == 13802 && ya[4] == -1540 &&
+				      ya[7] == 17610 && ident, "%d: a %d %d %d, g %d %d %d %d", yr, ya[0], ya[1], ya[2], yg[0], yg[1], yg[4], yg[8]);
+				CHECK("dvm_offsets_ycc", dvm_offsets(ycc, 71, yo) == 0 && yo[0] == 4096 && yo[1] == 32768 && yo[2] == 32768,
+				      "%d %d %d", yo[0], yo[1], yo[2]);
+				for (int k = 0; k < 6; k++) {
+					/* BT.2020 non-constant luminance, limited range, then ST 2084 */
+					double yv = (px[k][0] - 256) / 3504.0, cb = (px[k][1] - 2048) / 3584.0, cr = (px[k][2] - 2048) / 3584.0;
+					double e[3] = { yv + 1.4746 * cr, yv - 0.16455 * cb - 0.57135 * cr, yv + 1.8814 * cb }, m = 0, y;
+					double lin[3];
+
+					for (int c = 0; c < 3; c++) {
+						double x = pow(fmin(fmax(e[c], 0), 1), 1 / (2523.0 / 4096 * 128));
+						lin[c] = pow(fmax(x - 3424.0 / 4096, 0) / (2413.0 / 4096 * 32 - 2392.0 / 4096 * 32 * x), 1 / (2610.0 / 16384));
+						m = fmax(m, lin[c]);
+					}
+					y = 0.2627 * lin[0] + 0.678 * lin[1] + 0.0593 * lin[2];
+					dvm_pixel_bins(ya, yg, yo, px[k][0], px[k][1], px[k][2], &b, &lb);
+					off_bins += abs((int)b - (m > 0 ? REALBIN(m) : 0)) > 1 || abs((int)lb - (y > 0 ? REALBIN(y) : 0)) > 1;
+					/* with the I P T offsets the same pixel reads brighter: the fault this guards */
+					if (k == 1) {
+						s32 ipt_off[3] = { 0, 32768, 32768 };
+						unsigned int wb, wlb;
+
+						dvm_pixel_bins(ya, yg, ipt_off, px[k][0], px[k][1], px[k][2], &wb, &wlb);
+						off_wrong = (int)wb - (int)b;
+					}
+				}
+				CHECK("dvm_pixel_bins_ycc", off_bins == 0, "%d of 6 pixels more than a bin off", off_bins);
+				CHECK("dvm_pixel_ycc_needs_its_offset", off_wrong >= 4, "a grey read only %d bins brighter without it", off_wrong);
+				dvm_pixel_bins(ya, yg, yo, 256, 2048, 2048, &b, &lb);
+				CHECK("dvm_pixel_ycc_black", b == 0 && lb == 0, "%u %u", b, lb);
+				{	/* an offset above 1: none such, the I P T ones */
+					u8 bad[71];
+
+					memcpy(bad, ycc, 71);
+					bad[24] = 0x20;
+					CHECK("dvm_offsets_bad", dvm_offsets(bad, 71, yo) == 0 && yo[0] == 0 && yo[1] == 32768 && yo[2] == 32768,
+					      "%d %d %d", yo[0], yo[1], yo[2]);
+				}
 			}
 		}
 		/* too few lines for the second packet's copies: said so, nothing made up */

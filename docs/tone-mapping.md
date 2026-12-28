@@ -127,7 +127,7 @@ The player delivers the figures a few frames after the picture they describe (ab
 
 ### Dolby Vision, standard (TV-led)
 
-The player sends the unmapped 12-bit master picture (I/P/T, packed in an 8-bit container) with Dolby Vision metadata hidden in the lowest chroma bit of every frame. No Dolby software runs on the box. The box reads the metadata from each frame: the colour matrices, L1 (shot min, max, average), L2 (trims), L3 (a 4.0 film's offsets to L1), L5 (letterbox) and L6 (mastering). Hardware converts the picture to linear BT.2020 RGB with those matrices, and from there the HDR10 engine runs, with these differences:
+The player sends the unmapped 12-bit master picture (I/P/T, or Y/Cb/Cr from a player that sends the film's own format: the metadata's matrices and offsets say which, and the box reads both; packed in an 8-bit container) with Dolby Vision metadata hidden in the lowest chroma bit of every frame. No Dolby software runs on the box. The box reads the metadata from each frame: the colour matrices, L1 (shot min, max, average), L2 (trims), L3 (a 4.0 film's offsets to L1), L5 (letterbox) and L6 (mastering). Hardware converts the picture to linear BT.2020 RGB with those matrices, and from there the HDR10 engine runs, with these differences:
 
 - **Peak and average:** the shot's L1 max, steady through the shot. Dolby's own curve takes the shot's average from L1 too; with Dolby Vision Curve on As Curve the average is measured.
 - **Cuts:** a change of the shot's figures (L1) or of its trims is a scene cut. These are the colourist's own shot boundaries.

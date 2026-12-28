@@ -551,8 +551,13 @@ static inline int lldv_after_standard(int kind, int last)
  * more, a matrix applied to L M S in light, 16384 as one), as the kernel's
  * vp_ipt_in and vp_ipt_gmut (patch 0015) take them: the first with 1024 as
  * one, and the second followed by L M S -> BT.2020 RGB (the matrix libplacebo
- * uses for Dolby Vision), with 2048 as one. 0: done; -1: no such payload. */
-static inline int dv_matrices(const unsigned char *payload, int n, int in[9], int gmut[9])
+ * uses for Dolby Vision), with 2048 as one. And the three offsets between
+ * them in the payload (32-bit numbers, 1 << 28 as one), taken off the samples
+ * before the first matrix, as vp_ipt_pre takes them (patch 0030: 1024 as one,
+ * negative): 0 -512 -512 for I P T, -64 -512 -512 for a picture sent as
+ * Y Cb Cr, whose black is at 1/16. An offset above 1 is none: the I P T
+ * ones. 0: done; -1: no such payload. */
+static inline int dv_matrices(const unsigned char *payload, int n, int in[9], int gmut[9], int pre[3])
 {
 	static const double l2r[9] = {
 		3.06441879, -2.16597676, 0.10155818,
@@ -580,6 +585,18 @@ static inline int dv_matrices(const unsigned char *payload, int n, int in[9], in
 			v *= 2048;
 			gmut[r * 3 + c] = (int)(v >= 0 ? v + 0.5 : v - 0.5);
 		}
+	for (i = 0; i < 3; i++) {
+		uint32_t o = ((uint32_t)payload[20 + 4 * i] << 24) | ((uint32_t)payload[21 + 4 * i] << 16) |
+			     ((uint32_t)payload[22 + 4 * i] << 8) | payload[23 + 4 * i];
+
+		if (o > (1u << 28)) {
+			pre[0] = 0;
+			pre[1] = -512;
+			pre[2] = -512;
+			break;
+		}
+		pre[i] = -(int)(((uint64_t)o * 1024 + (1 << 27)) >> 28);
+	}
 	return 0;
 }
 

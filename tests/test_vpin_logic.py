@@ -58,7 +58,7 @@ class VpinLogicTest(unittest.TestCase):
         self.check('relock_standby_never', 'relock_backoff', 'relock_reset_by_no_clock', 'relock_capturing')
 
     def test_dolby_vision_damaged_picture(self):
-        self.check('dv_kind', 'dv_matrices', 'dv_matrices_short', 'dvfix_whole_never', 'dvfix_other_input_never', 'dvfix_first_at_2s',
+        self.check('dv_kind', 'dv_matrices', 'dv_matrices_ipt_offsets', 'dv_matrices_short', 'dv_matrices_ycc', 'dv_matrices_ycc_offsets', 'dv_matrices_bad_offset', 'dvfix_whole_never', 'dvfix_other_input_never', 'dvfix_first_at_2s',
                    'dvfix_tries_then_said_once', 'dvfix_good_after_retry', 'dvfix_slow_start',
                    'dvfix_left_after_other_input', 'dvfix_left_after_whole_clip',
                    'dvfix_one_try_across_other_input', 'dvfix_again_after_absence')

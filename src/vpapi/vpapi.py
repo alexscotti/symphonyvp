@@ -368,12 +368,13 @@ PROCESSOR_SCHEMA = [
              'Processing on Bypass.'},
     {'key': 'sdr_low_latency', 'group': 'PROCESSING', 'label': 'Low Latency for SDR', 'type': 'choice',
      'choices': [['off', 'Off'], ['all', 'All Non-HDR'], ['2d', 'All 2D SDR'], ['2d_bt709', '2D SDR BT.709'],
-                 ['60hz', 'SDR 60 Hz']],
+                 ['60hz', 'SDR 60 Hz'], ['above24', 'SDR Above 24 Hz']],
      'default': 'off',
      'help': 'Which pictures are not held for the Look-ahead but shown as they arrive, for games and '
              'menus. All Non-HDR: every SDR picture, 3D too. All 2D SDR: not 3D. 2D SDR BT.709: only '
              'those with BT.709 colours, not SDR sent as BT.2020. SDR 60 Hz: every SDR picture at 59.94 '
-             'or 60 Hz, so films at 24 Hz are held. HDR10, HDR10+, HLG and Dolby Vision '
+             'or 60 Hz, so films at 24 Hz are held. SDR Above 24 Hz: every SDR picture but those at 23.976 '
+             'or 24 Hz. HDR10, HDR10+, HLG and Dolby Vision '
              'are always held as set. It starts a few seconds after such a picture does. The aspect '
              'ratio is still found, on fewer frames: a change shows a few frames late and a wrong one '
              'is likelier. The chip resizes the picture, not the GPU (Scaler).'},
@@ -650,7 +651,9 @@ def sdr_kinds(sig):
     its colours has BT.709 ones from 720 lines up (CTA-861's default)."""
     if not sig.get('present') or sig.get('eotf') != 'SDR':
         return []
-    kinds = ['all'] + (['60hz'] if 59 <= (sig.get('rate') or 0) <= 61 else [])
+    rate = sig.get('rate') or 0
+    # (24.5: a 24 Hz input is measured a few hundredths either way)
+    kinds = ['all'] + (['60hz'] if 59 <= rate <= 61 else []) + (['above24'] if rate > 24.5 else [])
     if sig.get('three_d') is not False:
         return kinds
     colour, height = sig.get('colorimetry'), sig.get('height') or 0      # (1080i may read as its field's 540)

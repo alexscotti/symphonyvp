@@ -318,13 +318,15 @@ set: for games, menus and television in SDR with films in HDR. It takes:
   lines up.
 - **SDR 60 Hz**: every SDR picture at 59.94 or 60 Hz, 3D too: games, menus and
   most television, while SDR films at 24 Hz (and anything at 50 Hz) are held.
+- **SDR Above 24 Hz**: every SDR picture, 3D too, but those at 23.976 or 24 Hz:
+  as SDR 60 Hz, with 25, 30 and 50 Hz as well.
 
 It starts about three seconds after such a picture does, once the box is sure of it; the picture skips ahead by the frames that were held. Sound
 through the box follows. Aspect Ratio Switching still works, with less to go
 on: a new ratio is taken on one frame (two when it brings more black bars), so
 it shows a few frames late and a dark scene is taken for a new ratio more
 easily. The chip resizes the picture, not the GPU (see Scaler), so for SDR films
-choose SDR 60 Hz or leave it Off.
+choose SDR 60 Hz or SDR Above 24 Hz, or leave it Off.
 
 The frames held stay in the box's memory, and a 2160p picture that arrives as
 YCbCr 4:2:2 takes more of it a frame (it is kept at 12 bits), so fewer of

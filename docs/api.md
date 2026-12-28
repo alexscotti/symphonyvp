@@ -168,7 +168,8 @@ setting is held to what fits, in `time` and in `frames`. An SDR input is
 held the same (not tone mapped, but its bars are found ahead for
 `aspect_switch`), unless `sdr_low_latency` takes it: `off` (the default), `all`
 (every SDR input), `2d` (not 3D), `2d_bt709` (2D with BT.709 colours, or none named
-and 720 lines or more) or `60hz` (every SDR input at 59.94 or 60 Hz). Such an input is shown as it arrives, from about three seconds
+and 720 lines or more), `60hz` (every SDR input at 59.94 or 60 Hz) or
+`above24` (every SDR input faster than 24 Hz). Such an input is shown as it arrives, from about three seconds
 after it starts; any HDR one is held as set. `aspect_switch` still works there, taking a new ratio on
 one frame (two for more bars), shown a few frames late. No frames are held
 with `processing` `bypass`: `lookahead` then reports 0.

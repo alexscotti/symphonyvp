@@ -484,10 +484,11 @@ class StoreTest(unittest.TestCase):
         kinds = {'2d709': sdr, '2d2020': dict(sdr, colorimetry='bt2020'), '3d': dict(sdr, three_d=True),
                  'unknown': dict(sdr, three_d=None, colorimetry=None), 'hdr': hdr,
                  '60': dict(sdr, rate=60.0), '59.94': dict(sdr, rate=59.94), '3d60': dict(sdr, rate=60.0, three_d=True),
-                 '24': dict(sdr, rate=23.976), '50': dict(sdr, rate=50.0), 'hdr60': dict(hdr, rate=60.0)}
-        flat = ('2d709', '60', '59.94', '24', '50')
+                 '24': dict(sdr, rate=24.04), '25': dict(sdr, rate=24.97), '50': dict(sdr, rate=50.0), 'hdr60': dict(hdr, rate=60.0)}
+        flat = ('2d709', '60', '59.94', '24', '25', '50')
         for choice, taken in (('off', ()), ('all', flat + ('2d2020', '3d', 'unknown', '3d60')), ('2d', flat + ('2d2020',)),
-                              ('2d_bt709', flat), ('60hz', ('60', '59.94', '3d60'))):
+                              ('2d_bt709', flat), ('60hz', ('60', '59.94', '3d60')),
+                              ('above24', ('60', '59.94', '3d60', '50', '25'))):
             s.change(lambda d: d['processor'].update(sdr_low_latency=choice))
             for name, sig in kinds.items():
                 self.assertEqual(see(sig, vpapi.SDR_READINGS)[0], '0' if name in taken else '9', (choice, name))

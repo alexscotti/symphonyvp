@@ -876,6 +876,9 @@ static struct {
 		int path_n;
 	} change[LIGHT_CHANGES];
 	int changes;
+	double show_off;		/* how much later frames are shown than figured (s, smoothed) */
+	double off_sum, off_sq;		/* the same since the last log line */
+	unsigned int off_n;
 	int deep, deep_told;		/* the picture is black, and will be for the look-ahead */
 	double black_since;
 	double base;			/* the share before them */
@@ -3545,14 +3548,13 @@ static void light_step(const struct opts *o, double need, int cut, double mono)
 		falling = 1;
 		goal = scene;
 		rate = fmax(o->light_fall, o->light_cut_fall);
-		light.wanted = fmax(goal, light.wanted * pow(2, -rate / 4));	/* the first quarter second at once: one command */
 	}
 	if (target > light.wanted) {
 		/* a small rise waits for the end of the rest or a cut (its brightest
 		 * are compressed a little until then); it also ends a fall */
 		if (!resting || (cut && o->light_cut_gap_s > 0) || target > light.wanted * (1 + o->light_slack)) {
 			/* no longer dark: all the way, once */
-			light.wanted = dark < 1 && target > fmin(1, dark * 1.2) ? 1 : fmin(1, target * (1 + o->light_margin));
+			light.wanted = dark < 1 && target > dark ? 1 : fmin(1, target * (1 + o->light_margin));
 			moved = mono;
 		}
 		falling = 0;
@@ -3566,7 +3568,9 @@ static void light_step(const struct opts *o, double need, int cut, double mono)
 		}
 		falling = goal < light.wanted;
 		if (falling) {
-			light.wanted = fmax(goal, light.wanted * pow(2, -rate * dt));
+			/* With a rest it is one move: at once, a glide would be many
+			 * small ones to a light that jumps (the picture jumps with it). */
+			light.wanted = o->light_rest_s > 0 ? goal : fmax(goal, light.wanted * pow(2, -rate * dt));
 			moved = mono;
 			if (light.wanted <= goal * 1.001)
 				falling = 0;
@@ -4236,6 +4240,7 @@ static int dump_curve(const char *arg, const struct opts *o)
 /* The tagged curves written last, by sequence number: what status reports
  * while the look-ahead makes the curves. */
 struct sent_curve {
+	double shows;			/* when it was thought its frame would be shown (monotonic s) */
 	uint32_t seq;
 	int have;
 	double peak_nits, boost_ev;
@@ -4284,19 +4289,27 @@ static double level_at_capture(const struct opts *o, const struct pl_tone_map_fu
 			  curve_out(&ob, fn, st->src_peak, e->s_cavg, pq_to_nits(st->raw_peak_pq)));
 }
 
-/* A black picture: nothing in it above LIGHT_BLACK_NITS, now, for the last
- * second, and in every frame the look-ahead holds (half a second at least).
- * Nothing on the screen can show the light move then. */
-#define LIGHT_BLACK_NITS 1.0
-static int black_frame(const struct la_frame *w)
+/* A black picture: next to nothing in it (1 pixel in 5000) at half a nit or
+ * more, now, for the last second, and in every frame the look-ahead holds (half
+ * a second at least). Nothing on the screen can show the light move then. (Not
+ * by the frame's peak: that is never figured below the display's own.) */
+#define LIGHT_BLACK_BIN 16	/* of VP_TM_BINS in PQ: 0.6 nit */
+static int black_frame(const struct vp_tm_frame *f)
 {
-	return pq_to_nits(w->st.raw_peak_pq) <= LIGHT_BLACK_NITS;
+	double all = 0, lit = 0;
+
+	for (int i = 0; i < VP_TM_BINS; i++) {
+		all += f->hist[i];
+		if (i >= LIGHT_BLACK_BIN)
+			lit += f->hist[i];
+	}
+	return all > 0 && lit <= all / 5000;
 }
 
 static void light_black(const struct opts *o, const struct la_frame *x, const struct la *la, const struct hpr *held,
 			double mono)
 {
-	int black = o->light_deep > 0 && black_frame(x);
+	int black = o->light_deep > 0 && black_frame(&x->f);
 	double ahead = (la->count + held->count) * light.frame_s;
 
 	if (!black)
@@ -4304,9 +4317,9 @@ static void light_black(const struct opts *o, const struct la_frame *x, const st
 	else if (light.black_since <= 0)
 		light.black_since = mono;
 	for (unsigned int q = 0; black && q < la->count; q++)
-		black = black_frame(&la->w[(la->head + q) % LA_MAX]);
+		black = black_frame(&la->w[(la->head + q) % LA_MAX].f);
 	for (unsigned int q = 0; black && q < held->count; q++)
-		black = held->lvl[(held->head + q) % HPR_MAX] <= 0.02;
+		black = black_frame(&held->q[(held->head + q) % HPR_MAX]);
 	light.deep = black && ahead >= 0.5 && mono - light.black_since >= 1;
 }
 
@@ -4363,7 +4376,8 @@ static void la_drain(int fd, struct la *la, const struct hpr *held, const struct
 		}
 		/* (the frame leaving is the next one shown, not the last: timed la->count
 		 * frames on, the compensation ran a look-ahead early) */
-		struct opts oc = light_opts(o, now_real() + la_shown_in(o, la->count + held->count) * light.frame_s);
+		double shown_in = la_shown_in(o, la->count + held->count) * light.frame_s;
+		struct opts oc = light_opts(o, now_real() + shown_in + light.show_off);
 		oc.boost_ev = boost;
 		opts_trim(&oc, &x.st);
 		oc.dv_over = over;
@@ -4385,6 +4399,10 @@ static void la_drain(int fd, struct la *la, const struct hpr *held, const struct
 		lut3d_keep(fd, o->dv_trim > 0 && trims_of(&x.f));
 		lut3d_chroma(fd, x.st.trim[4], x.f.seq);
 		struct sent_curve *sc = &sent[x.f.seq % LA_MAX];
+		struct timespec at;
+
+		clock_gettime(CLOCK_MONOTONIC, &at);
+		sc->shows = at.tv_sec + at.tv_nsec / 1e9 + shown_in;
 		sc->seq = x.f.seq;
 		sc->have = 1;
 		sc->peak_nits = pk;
@@ -4676,6 +4694,18 @@ int main(int argc, char **argv)
 			continue;
 		}
 		light.shown_at = mono;		/* a frame the curve is applied to */
+		if (sent[f.seq % LA_MAX].have && sent[f.seq % LA_MAX].seq == f.seq) {
+			/* When it was shown, beside when it was thought it would be: the
+			 * picture's change for the light must come with the light. */
+			double off = f.time_ns / 1e9 - sent[f.seq % LA_MAX].shows;
+
+			if (fabs(off) < 0.5) {
+				light.show_off += 0.02 * (off - light.show_off);
+				light.off_sum += off;
+				light.off_sq += off * off;
+				light.off_n++;
+			}
+		}
 		int ahead = o.lookahead > 0 && mono - captured_at < 1.0;
 		if (ahead)
 			la_shown(&la, &o, &f);	/* the chip's count of a frame the look-ahead measured */
@@ -4798,6 +4828,13 @@ int main(int argc, char **argv)
 			       "source peak %.0f, scene cuts %u, curve applied %u/%u, lost %u\n",
 			       shown / dt, pq_to_nits(peak_pq), pq_to_nits(avg_pq), pq_to_nits(s_peak),
 			       src_peak, cuts, applied, n, module_dropped() - drop0);
+			if (light.on && light.off_n) {
+				double m = light.off_sum / light.off_n;
+
+				printf("vpd: light: frames shown %.1f ms after the time figured (+-%.1f), taken into account\n",
+				       1e3 * m, 1e3 * sqrt(fmax(0, light.off_sq / light.off_n - m * m)));
+				light.off_sum = light.off_sq = light.off_n = 0;
+			}
 			n = applied = cuts = shown = 0;
 			drop0 = module_dropped();
 			t0 = t;

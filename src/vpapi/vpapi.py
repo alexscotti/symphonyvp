@@ -542,10 +542,13 @@ PROCESSOR_SCHEMA = [
              'lets 0.5% of the picture lose a stop, or 0.05% ten. Higher: deeper blacks, dimmer '
              'small highlights.'},
     {'key': 'light_speed', 'group': 'LIGHT', 'label': 'Light Speed', 'type': 'choice',
-     'choices': [['slow', 'Slow'], ['medium', 'Medium'], ['fast', 'Fast']], 'default': 'slow',
-     'when': {'light_mode': 'on'},
+     'choices': [['slowest', 'Slowest'], ['very_slow', 'Very Slow'], ['slow', 'Slow'], ['medium', 'Medium'],
+                 ['fast', 'Fast']], 'default': 'slow', 'when': {'light_mode': 'on'},
      'help': 'How readily the light comes down: Slow waits for a clearly darker picture and '
              'dims gently (changes are hardest to see); Fast follows the picture closely. '
+             'Very Slow and Slowest move the light far less often, for an iris that is slow or '
+             'heard: the picture must stay darker for 4 or 8 seconds first, and the light keeps '
+             'a little in hand. Short dark scenes then keep more light. '
              'The light always rises at once, so highlights are never held back.'},
     {'key': 'light_delay', 'group': 'LIGHT', 'label': 'Light Delay', 'type': 'number', 'unit': 'ms',
      'min': 0, 'max': 1000, 'step': 5, 'stops': list(range(0, 1050, 50)), 'default': 150,
@@ -737,8 +740,10 @@ WINDOW_MODE = {'frame': 4, 'bars': 1, 'bars_subs': 2}
 ASPECT_HOLD = {'off': 0, 'instant': 1, 'fast': 2, 'normal': 4, 'careful': 8}   # tonemap.ko aspect_hold
 TONEMAP_PARAMS = '/sys/module/tonemap/parameters'
 SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1.5)}
-# Light Speed: (light_fall stops a second, light_hold share) for vpd
-LIGHT_SPEED = {'slow': (0.15, 0.25), 'medium': (0.25, 0.15), 'fast': (0.5, 0.05)}
+# Light Speed: (light_fall stops a second, light_hold share, light_wait_s,
+# light_margin share) for vpd
+LIGHT_SPEED = {'slowest': (0.15, 0.3, 8, 0.05), 'very_slow': (0.15, 0.25, 4, 0.05),
+               'slow': (0.15, 0.25, 0, 0), 'medium': (0.25, 0.15, 0, 0), 'fast': (0.5, 0.05, 0, 0)}
 PROFILE_NAME_MAX = 40
 PROFILE_ID = re.compile(r'[A-Za-z0-9_-]{1,32}')     # what /api/profiles/<id> can address
 UNDO_DEPTH = 20
@@ -1041,6 +1046,8 @@ class Store:
                  f"light_strength={self.data['processor'].get('light_strength', 0.1)}",
                  f"light_fall={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][0]}",
                  f"light_hold={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][1]}",
+                 f"light_wait_s={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][2]}",
+                 f"light_margin={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][3]}",
                  f"light_delay_ms={self.data['processor'].get('light_delay', 150)}",
                  f"light_ramp_ms={self.data['processor'].get('light_ramp', 400)}",
                  f"lookahead={self.lookahead_frames()}"]

@@ -405,8 +405,8 @@ LIGHT, Light Modulation (experimental): `light_mode` (`off`, the default, or
 `on`), `light_max_area` (% of the picture that may be brighter than the
 dimmed light: 0.25, 0.5, 1 (default), 2, 5), `light_strength` (% of the
 picture x stops those pixels may be compressed in all: 0.1 (default), 0.25,
-0.5, 1, 2), `light_speed` (`slow`, the default, `medium`, `fast`: how readily
-the light comes down; it always rises at once), `light_delay` (ms from the
+0.5, 1, 2), `light_speed` (`slowest`, `very_slow`, `slow`, the default, `medium`, `fast`: how readily
+the light comes down; it always rises at once. `very_slow` and `slowest` dim only when the picture has stayed darker for 4 or 8 s), `light_delay` (ms from the
 projector taking a level, `PUT /api/light` `age_ms`, to the start of the
 compensation: 0 to 1000 in steps of 5, default 150),
 `light_ramp` (ms the compensation takes to reach the new level: 0, 100, 200,

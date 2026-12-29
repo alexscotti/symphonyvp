@@ -406,6 +406,8 @@ static void make_x_axis(void)
 #define LA_MAX 64		/* frames the look-ahead window can hold */
 
 #define HPC_N 13		/* opts.hpc: a film's own curve */
+#define LIGHT_WAIT_MAX 20	/* s */
+
 struct opts {
 	double display_peak, display_black, percentile, smoothing, scene_low, scene_high;
 	double fixed_peak, log_s, brightness_ev, contrast, knee;
@@ -418,6 +420,8 @@ struct opts {
 	double light_fall;	/* the light falls at most this many stops a second */
 	double light_headroom;	/* a frame needs its level times this */
 	double light_hold;	/* the light falls only when the need is this share lower */
+	double light_wait_s;	/* ... and has been for this long (0: at once) */
+	double light_margin;	/* a change goes this share above the need, so the next small rise asks nothing */
 	double light_delay_ms;	/* compensation starts this long after a reached level is reported */
 	double light_ramp_ms;	/* ... and moves to it over this long (the iris travels) */
 	double gain_min;	/* the lowest gain written (64 = 1.0; below it attenuates) */
@@ -519,6 +523,8 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "light_fall", &o->light_fall, 0.05, 10 },
 		{ "light_headroom", &o->light_headroom, 1, 2 },
 		{ "light_hold", &o->light_hold, 0, 0.9 },
+		{ "light_wait_s", &o->light_wait_s, 0, LIGHT_WAIT_MAX },
+		{ "light_margin", &o->light_margin, 0, 0.5 },
 		{ "light_delay_ms", &o->light_delay_ms, 0, 2000 },
 		{ "light_ramp_ms", &o->light_ramp_ms, 0, 4000 },
 		{ "gain_min", &o->gain_min, VP_TM_GAIN_MIN, VP_TM_GAIN_ONE },
@@ -3436,17 +3442,40 @@ static void light_step(const struct opts *o, double need, double mono)
 	light.t = mono;
 	/* Rise at once (a late rise compresses highlights); fall only once the
 	 * need is light_hold lower than the light, then all the way down at
-	 * light_fall stops a second: fewer, steadier changes (user 2026-12-06,
+	 * light_fall stops a second, to the most needed in the last light_wait_s:
+	 * fewer, steadier changes (user 2026-12-06,
 	 * RS540: the changes were visible). */
 	static int falling;
-	if (target >= light.wanted) {
-		light.wanted = target;
+	/* The most needed in each quarter second of the last LIGHT_WAIT_MAX. */
+	static struct { long q; double need; } past[4 * LIGHT_WAIT_MAX + 2];
+	static double since;
+	const int np = sizeof(past) / sizeof(past[0]);
+	long q = (long)(mono * 4);
+	double low = target;
+
+	if (dt <= 0 || dt >= 1)		/* the first frame, or the first after a gap */
+		since = mono;
+	if (past[q % np].q != q) {
+		past[q % np].q = q;
+		past[q % np].need = target;
+	} else {
+		past[q % np].need = fmax(past[q % np].need, target);
+	}
+	for (int i = 0; i < np; i++)
+		if (past[i].q <= q && past[i].q >= q - (long)(o->light_wait_s * 4))
+			low = fmax(low, past[i].need);
+	low = fmin(1, low * (1 + o->light_margin));
+	if (target > light.wanted) {
+		light.wanted = fmin(1, target * (1 + o->light_margin));
 		falling = 0;
-	} else if (falling || target < light.wanted * (1 - o->light_hold)) {
+	} else if (low < light.wanted &&
+		   (falling || (low < light.wanted * (1 - o->light_hold) && mono - since >= o->light_wait_s))) {
 		falling = 1;
-		light.wanted = fmax(target, light.wanted * pow(2, -o->light_fall * dt));
-		if (light.wanted <= target * 1.001)
+		light.wanted = fmax(low, light.wanted * pow(2, -o->light_fall * dt));
+		if (light.wanted <= low * 1.001)
 			falling = 0;
+	} else {
+		falling = 0;
 	}
 	if (fabs(light.wanted - light.published) > 0.005 || mono - light.published_t > 1) {
 		struct timespec rt;

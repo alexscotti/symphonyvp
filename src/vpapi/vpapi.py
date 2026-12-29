@@ -777,6 +777,8 @@ class Light:
         self.pattern = Pattern(run_dir, clock)
         self.clock = clock
         self.lock = threading.Lock()
+        self.flips = []                  # this test's colour changes: [low, when, Light Delay], for a video of it
+        self.flips_of = None             # the test's start
         self.report_ms = None            # the last change: how long after the projector took it its report came
 
     @staticmethod
@@ -804,6 +806,7 @@ class Light:
         fresh = at is not None and now - at <= 5
         return {'mode': mode, 'wanted': w, 'wanted_age_s': round(now - wt, 2) if wt else None,
                 'applied': a if fresh else None, 'applied_age_s': round(now - at, 2) if at else None,
+                'flips': self.flips,
                 'timing': {'every_s': t['every_s'], 'low': t['low'], 'left_s': t['left_s'],
                            'report_ms': self.report_ms} if t else None}
 
@@ -842,6 +845,9 @@ class Light:
                 # An iris goes step by step: the colour changes with the first.
                 if (read_text(self.flip_path) or '0').split()[0] != str(int(low)):
                     write_atomic(self.flip_path, f'{int(low)} {taken + delay_ms / 1000:.3f}\n')
+                    if self.flips_of != t['start']:
+                        self.flips, self.flips_of = [], t['start']
+                    self.flips = self.flips[-299:] + [[int(low), round(taken + delay_ms / 1000, 3), delay_ms]]
 
 
 def write_atomic(path, text):

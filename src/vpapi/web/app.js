@@ -3,6 +3,8 @@
 // Every setting is drawn from /api/schema; every change applies at once (Undo is
 // the safety net); live data comes from /api/live and stops while the tab is hidden.
 
+import { analyseFilm, readFilm } from './film.js';
+
 const $ = (s, el = document) => el.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -231,6 +233,50 @@ async function setTiming(value) {
   state.ltSaving = false;
   state.ltDelay = null;
   renderTiming();
+}
+
+// The light timing test measured from a phone's slow motion video of it.
+async function measureVideo(file) {
+  const show = (id, on) => { $(id).hidden = !on; };
+  show('#lv-error', false); show('#lv-result', false); show('#lv-work', true);
+  $('#lv-file').disabled = true;
+  try {
+    const { flips } = await api('GET', '/api/light');
+    if (!flips?.length) throw new Error('The box has no test to compare with: press Run the phone test, then record it.');
+    const film = await readFilm($('#lv-video'), file, (part, text) => { $('#lv-bar').value = part * 100; $('#lv-msg').textContent = text; });
+    renderMeasured(analyseFilm(film, flips));
+  } catch (err) { $('#lv-error').textContent = err.message; show('#lv-error', true); }
+  show('#lv-work', false);
+  $('#lv-file').disabled = false;
+}
+
+function renderMeasured(r) {
+  const ms = v => `${Math.round(v)} ms`;
+  const line = x => x && `the light starts ${ms(Math.abs(x.start))} ${x.start > 0 ? 'after' : 'before'} the colour` +
+    (x.smooth ? `, one smooth move of ${ms(x.rise)}` : `, in steps of ${ms(x.rise)}${x.unit ? `, ${ms(x.unit)} apart` : ''}`) +
+    ` (${x.n} seen, alike within ${ms(x.spread)}): Light Delay ${ms(x.delay)}`;
+  kv($('#lv-info'), [
+    ['Video', `${Math.round(r.fps)} frames a second read` + (r.slow > 1.05 ? `, slowed ${r.slow.toFixed(r.slow > 1.9 ? 0 : 1)} times` : '')],
+    ['Closing', line(r.down)], ['Opening', line(r.up)],
+    ['Light Delay', `${ms(r.delay)} (was ${ms(r.delayThen)} in the video)`], ['Light Ramp', ms(r.ramp)],
+    r.warn.length ? ['Note', r.warn.join(' ')] : null].filter(Boolean));
+  $('#lv-result').hidden = false;
+  const svg = $('#lv-chart'), W = svg.clientWidth || 900, H = 170, x = t => (t + 300) / 3300 * W, y = v => 12 + (1 - v) * (H - 36);
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const path = c => c && c.map(([t, v], i) => `${i ? 'L' : 'M'}${x(t).toFixed(1)} ${y(v).toFixed(1)}`).join('');
+  svg.innerHTML = `<g class="axis">${[0, 1000, 2000].map(t =>
+    `<text x="${x(t)}" y="${H - 6}" text-anchor="middle">${t} ms</text>`).join('')}</g>` +
+    `<line class="cross" x1="${x(0)}" x2="${x(0)}" y1="8" y2="${H - 22}"/>` +
+    (r.down ? `<path class="line-1" d="${path(r.down.curve)}"/>` : '') + (r.up ? `<path class="line-2" d="${path(r.up.curve)}"/>` : '');
+  const use = $('#lv-use');
+  use.textContent = `Use Light Delay ${r.delay} ms and Light Ramp ${r.ramp} ms`;
+  use.disabled = false;
+  use.onclick = async () => {
+    try {
+      state.settings = await api('PATCH', '/api/processor', { light_delay: r.delay, light_ramp: r.ramp });
+      use.disabled = true; toast('Set'); renderTiming();
+    } catch (err) { toast(err.message); }
+  };
 }
 
 // On-screen messages (Display page): the box's areas and what they show.
@@ -1029,6 +1075,12 @@ async function main() {
     await showPattern({ kind: 'light_timing', every_s: Number($('#lt-every').value), low: Number($('#lt-low').value) });
     loadTiming();
   });
+  $('#lv-run').addEventListener('click', async () => {
+    $('#lt-every').value = 6;
+    await showPattern({ kind: 'light_timing', every_s: 6, low: Number($('#lt-low').value) });
+    loadTiming(); toast('Running: record it now');
+  });
+  $('#lv-file').addEventListener('change', e => { if (e.target.files[0]) measureVideo(e.target.files[0]); e.target.value = ''; });
   $('#lt-stop').addEventListener('click', async () => { renderPattern(await api('DELETE', '/api/pattern').catch(() => null)); loadTiming(); });
   $('#lt-range').addEventListener('input', e => setTiming(e.target.value));
   $('#lt-delay').addEventListener('change', e => { setTiming(e.target.value); e.target.value = timingDelay(); });

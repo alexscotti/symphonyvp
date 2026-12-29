@@ -126,3 +126,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .5); }
 .ed-prim { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
 .ed-load { justify-content: flex-start; flex-wrap: wrap; margin: 8px 0; }
 .small { font-size: 12px; }
+h3 { font-size: 14px; margin: 18px 0 6px; }
+.steps { margin: 0 0 10px; padding-left: 20px; display: grid; gap: 4px; }
+.lv-video { display: block; width: 100%; max-width: 320px; margin: 8px 0; border-radius: 6px; }
+#lv-info { margin: 10px 0; }

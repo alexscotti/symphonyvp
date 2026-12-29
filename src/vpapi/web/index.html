@@ -229,6 +229,35 @@
         <button class="btn" id="lt-stop" disabled>Stop</button>
         <button class="btn primary" id="lt-start">Start</button>
       </div>
+      <h3>Measure it with a phone</h3>
+      <ol class="help steps">
+        <li>Darken the room and put the phone on something steady, with the whole screen in view.</li>
+        <li>Press <strong>Run the phone test</strong>. The light and the colour change every 6 seconds.</li>
+        <li>In the camera, choose <strong>slow motion at 240 frames a second</strong>. Hold a finger on the grey part of the
+          screen until focus and exposure lock (AE/AF lock), and lower the exposure until the grey is not white.</li>
+        <li>Record 30 seconds or more, without touching the phone. Do not trim or edit the video.</li>
+        <li>Come back here and choose the video. It is analysed on this device, not sent anywhere: keep this page open and the
+          phone awake. It takes a few minutes.</li>
+      </ol>
+      <div class="row-end">
+        <button class="btn" id="lv-run">Run the phone test</button>
+        <label class="btn primary">Choose the video<input id="lv-file" type="file" accept="video/*" hidden></label>
+      </div>
+      <div id="lv-work" hidden>
+        <video id="lv-video" class="lv-video" muted playsinline></video>
+        <progress id="lv-bar" max="100" value="0"></progress> <span id="lv-msg" role="status"></span>
+      </div>
+      <div id="lv-error" class="notice" role="alert" hidden></div>
+      <div id="lv-result" hidden>
+        <dl id="lv-info" class="kv"></dl>
+        <div class="viz-root"><figure>
+          <figcaption>The projector's light around the colour change (0 ms), from full (100 %) to dimmed (0 %)</figcaption>
+          <svg id="lv-chart" class="chart" role="img" aria-label="Light level around the colour change"></svg>
+          <div class="legend"><span><i class="sw" style="background: var(--series-1)"></i>Closing</span>
+            <span><i class="sw" style="background: var(--series-2)"></i>Opening</span></div>
+        </figure></div>
+        <div class="row-end"><button class="btn primary" id="lv-use"></button></div>
+      </div>
     </div>
     <div class="card">
       <h2>On-screen messages</h2>

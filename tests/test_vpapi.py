@@ -753,6 +753,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(lt.view('off')['wanted'], 1.0)
         lt.set_applied({'applied': 1.0, 'age_ms': 20}, 700)
         self.assertEqual(flipped(), ['0', '1006.780'], 'the delay as set now')
+        self.assertEqual(lt.view('off')['flips'], [[1, 1003.3, 150], [0, 1006.78, 700]], 'kept for a video of the test')
         lt.pattern.clear()
         v = lt.view('off')
         self.assertEqual((v['mode'], v['timing']), ('off', None), 'over: the controller gives the light back')

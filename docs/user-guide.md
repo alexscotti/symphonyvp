@@ -389,6 +389,13 @@ Light Delay, saved as you change it. The test works with Light Modulation Off,
 ends with Stop, the remote's Back key or by itself after 15 minutes, and needs
 the controller that drives the projector to be running.
 
+**Or measure it with a phone**, on the same card: Run the phone test, record
+the screen for 30 seconds in slow motion (240 frames a second, focus and
+exposure locked, the grey not white, the phone on something steady), and choose
+the video. The page finds when the light starts and how long each of its steps
+lasts, and offers the Light Delay and Light Ramp that fit. The video is read in
+the browser and is not sent anywhere. Expect it to be right within about 15 ms.
+
 Then tune Light Ramp until a change of level does not show: on a dark scene,
 watch for a brightness step when the light moves.
 

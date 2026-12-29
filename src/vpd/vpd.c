@@ -427,6 +427,7 @@ struct opts {
 	double light_rest_s;	/* after a change none for this long, but for a rise of more than light_slack */
 	double light_slack;	/* a rise this share above the light can wait for the rest's end */
 	double light_cut_gap_s;	/* a cut to a darker scene lowers it at once, this long after the last change (0: cuts count for nothing) */
+	double light_cut_dark_s;	/* ... and only when it has been dark this long already: a scene, not a shot */
 	double light_cut_fall;	/* ... at this many stops a second */
 	double light_deep;	/* 1: a black picture lets the light go as far as it can (a second iris) */
 	double light_dark;	/* full light unless a scene needs less than this share (1: any) */
@@ -537,6 +538,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "light_rest_s", &o->light_rest_s, 0, 120 },
 		{ "light_slack", &o->light_slack, 0, 0.5 },
 		{ "light_cut_gap_s", &o->light_cut_gap_s, 0, 120 },
+		{ "light_cut_dark_s", &o->light_cut_dark_s, 0, 60 },
 		{ "light_cut_fall", &o->light_cut_fall, 0.05, 20 },
 		{ "light_dark", &o->light_dark, 0, 1 },
 		{ "light_deep", &o->light_deep, 0, 1 },
@@ -3521,6 +3523,7 @@ static void light_step(const struct opts *o, double need, int cut, double mono)
 	/* The most needed in each quarter second of the last LIGHT_WAIT_MAX. */
 	static struct { long q; double need; } past[4 * LIGHT_WAIT_MAX + 2];
 	static double since, moved, goal, rate;	/* moved: when the light last changed */
+	static double dark_from;		/* since when every frame could do with less light (0: not now) */
 	const int np = sizeof(past) / sizeof(past[0]);
 	long q = (long)(mono * 4);
 	double low = target;
@@ -3542,7 +3545,14 @@ static void light_step(const struct opts *o, double need, int cut, double mono)
 	double scene = fmin(1, target * (1 + o->light_margin));
 	/* Only for a dark scene (light_dark); 0 is not set, as 1. */
 	double dark = o->light_dark > 0 ? o->light_dark : 1;
-	if (cut && o->light_cut_gap_s > 0 && scene < dark && scene < light.wanted * (1 - o->light_hold) &&
+	/* A dark shot among bright ones is over before the light is back from it (a
+	 * projector may hear nothing for seconds after a move): the cut that counts
+	 * is one inside a dark scene. */
+	if (scene >= dark || dt <= 0 || dt >= 1)
+		dark_from = 0;
+	else if (dark_from <= 0)
+		dark_from = mono;
+	if (cut && o->light_cut_gap_s > 0 && dark_from > 0 && mono - dark_from >= o->light_cut_dark_s && scene < dark && scene < light.wanted * (1 - o->light_hold) &&
 	    (moved <= 0 || mono - moved >= o->light_cut_gap_s)) {
 		/* a cut hides the change: no wait, no rest, and faster */
 		falling = 1;

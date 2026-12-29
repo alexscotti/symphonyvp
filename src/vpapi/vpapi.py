@@ -780,10 +780,10 @@ TONEMAP_PARAMS = '/sys/module/tonemap/parameters'
 SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1.5)}
 # Light Speed: (light_fall stops a second, light_hold share, light_wait_s,
 # light_margin share, light_rest_s, light_slack share, light_cut_gap_s,
-# light_cut_fall stops a second) for vpd
-LIGHT_SPEED = {'slowest': (0.3, 0.3, 8, 0.05, 40, 0.2, 10, 4), 'very_slow': (0.3, 0.3, 4, 0.05, 20, 0.2, 5, 4),
-               'slow': (0.15, 0.25, 0, 0, 0, 0, 0, 1), 'medium': (0.25, 0.15, 0, 0, 0, 0, 0, 1),
-               'fast': (0.5, 0.05, 0, 0, 0, 0, 0, 1)}
+# light_cut_fall stops a second, light_cut_dark_s) for vpd
+LIGHT_SPEED = {'slowest': (0.3, 0.3, 8, 0.05, 40, 0.2, 10, 4, 5), 'very_slow': (0.3, 0.3, 6, 0.05, 20, 0.2, 5, 4, 3),
+               'slow': (0.15, 0.25, 0, 0, 0, 0, 0, 1, 0), 'medium': (0.25, 0.15, 0, 0, 0, 0, 0, 1, 0),
+               'fast': (0.5, 0.05, 0, 0, 0, 0, 0, 1, 0)}
 PROFILE_NAME_MAX = 40
 PROFILE_ID = re.compile(r'[A-Za-z0-9_-]{1,32}')     # what /api/profiles/<id> can address
 UNDO_DEPTH = 20
@@ -1317,6 +1317,7 @@ class Store:
                  f"light_slack={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][5]}",
                  f"light_cut_gap_s={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][6]}",
                  f"light_cut_fall={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][7]}",
+                 f"light_cut_dark_s={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][8]}",
                  f"light_deep={1 if self.data['processor'].get('light_deep') == 'on' else 0}",
                  f"light_dark={self.data['processor'].get('light_dark', 100) / 100}",
                  f"light_delay_ms={self.data['processor'].get('light_delay', 150)}",

@@ -734,7 +734,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(engine(self.run)['light_deep'], '0')
         s.change(lambda d: d['processor'].update(light_deep='on'))
         self.assertEqual(engine(self.run)['light_deep'], '1')
-        self.assertEqual((engine(self.run)['light_wait_s'], engine(self.run)['light_margin']), ('4', '0.05'))
+        self.assertEqual((engine(self.run)['light_wait_s'], engine(self.run)['light_margin']), ('6', '0.05'))
         self.assertEqual((engine(self.run)['light_rest_s'], engine(self.run)['light_slack']), ('20', '0.2'))
         s.change(lambda d: d['processor'].update(light_speed='fast'))
         self.assertEqual((engine(self.run)['light_fall'], engine(self.run)['light_hold']), ('0.5', '0.05'))

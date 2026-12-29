@@ -43,7 +43,7 @@ controller can browse for that service instead of using the name.
 
 | | |
 |---|---|
-| `PUT /api/light` | `{"applied": share}`, 0 < share <= 1: the share of full light the projector reached. Optional `age_ms`: how long ago the projector took that level (acknowledged the command), in ms; without it, the moment of the report counts. Light Delay runs from there, so send it with a new level and report at once: a controller that polls, and says no age, times the picture unevenly. Report it after each change and at least every few seconds: after 5 s without a report the box makes the picture for full light again |
+| `PUT /api/light` | `{"applied": share}`, 0 < share <= 1: the share of full light the projector reached. Optional `age_ms`: how long ago the command for that level was sent to the projector, in ms (not when it acknowledged it: some acknowledge only seconds later, with the light long since moving); without it, the moment of the report counts. Light Delay runs from there, so send it with a new level and report at once: a controller that polls, and says no age, times the picture unevenly. Report it after each change and at least every few seconds: after 5 s without a report the box makes the picture for full light again |
 | `PATCH /api/profiles/{id}` | `{key: value, ...}`, any profile keys and `name`; all or nothing |
 | `POST /api/profiles` | `{"copy_from": id?, "name": text?}`: a new profile (a copy, or defaults); answers 201 with `created`. 404 when `copy_from` names no profile, 400 for a blank name or one over 40 characters |
 | `DELETE /api/profiles/{id}` | not the last one; deleting the active profile activates the first remaining |

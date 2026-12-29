@@ -45,6 +45,8 @@ controller can browse for that service instead of using the name.
 |---|---|
 | `GET /api/light/levels` | The test of the light at each of the device's positions (`PUT /api/pattern` `{"kind": "light_levels"}`): `state` (null, `lead`, `running`, `done`, `failed`), `error`, `positions`, `shares` (the controller's present ones), `marks` (`[patch colour, when, "grey"\|"step"\|"end", grey code or position number]`), `ref`, `parts`, `lead_s` |
 | `PUT /api/light/table` | `{"shares": [1, ...]}`, one for each of the last test's positions, falling: offered to the controller as `GET /api/light` `table` (`id`, `positions`, `shares`, `taken`), which keeps it and answers `PUT /api/light` `{"table": id}` |
+| `GET /api/light/serial` | The box's own light controller on a JVC's RS-232C (see LIGHT below): `kind` (`serial`), `port`, `state` (`none`: no USB to serial adaptor; `silent`: no projector answers on it; `standby`; `ready`; `driving`; `holding`), `model`, `class` (`iris` or `laser`), `calibrated`, `value` and `target` (device values), `applied`, `lowest`, `note`, `config` |
+| `PUT /api/light/serial` | Any of `{"table": [[device value, share of full light], ...], "range": [lowest, highest device value], "class": "iris"\|"laser", "max_step": the most device values a command (0: any), "unit_ms": a value's travel time, "min_interval_ms": between two commands}`. Kept on the box; a new `table` moves the one before to `table_before`. Answers as the GET |
 | `PUT /api/light` | `{"applied": share}`, 0 < share <= 1: the share of full light the projector reached. Optional `age_ms`: how long ago the command for that level was sent to the projector, in ms (not when it acknowledged it: some acknowledge only seconds later, with the light long since moving); without it, the moment of the report counts. Optional `ramp_ms`: how long the light takes to travel to that level, used in place of Light Ramp; and with it `path`: the shares it passes in equal times, the last one `applied`, for a light that moves in steps (the picture then steps with it, each step over Light Ramp at most). Light Delay runs from the send, so send it with a new level and report at once: a controller that polls, and says no age, times the picture unevenly. Report it after each change and at least every few seconds: after 5 s without a report the box makes the picture for full light again |
 | `PATCH /api/profiles/{id}` | `{key: value, ...}`, any profile keys and `name`; all or nothing |
 | `POST /api/profiles` | `{"copy_from": id?, "name": text?}`: a new profile (a copy, or defaults); answers 201 with `created`. 404 when `copy_from` names no profile, 400 for a blank name or one over 40 characters |
@@ -421,6 +423,22 @@ iris and reports the share it reached (`PUT /api/light`), and each frame is
 tone mapped for that light. A controller maps shares to device values with a
 table it measures (the light at each value over the light at full) and rounds
 up, never giving less light than wanted.
+
+The box is its own controller for a JVC projector on RS-232C: a USB to
+serial adaptor (FTDI, Prolific, CP210x, CH341) in one of the box's USB ports or
+a hub on one, and a cross (null modem) cable to the projector (19200 bps, 8
+bits, no parity). The box looks for an adaptor every 5 s and asks who is there;
+when a JVC answers, `GET /api/light` has `controller` (as `GET
+/api/light/serial`), the box drives the projector's iris (lamp models: Lens
+Aperture with the dynamic aperture off) or laser itself, timing the picture
+from the moment each command has left the port, and `PUT /api/light` from
+another controller is answered and left aside: a network controller must stop
+driving the projector while `controller` is not null. The projector's own
+setting is kept for each of its picture modes and put back when the light is
+no longer wanted, the projector's picture mode changes, or after a restart of
+the box. It needs a table (the `light_levels` test below, or `PUT
+/api/light/serial`); a lamp JVC's range defaults to -15..0, a laser's must be
+set. A projector in standby answers only with its ECO Mode off.
 
 To set `light_delay`, show the `light_timing` pattern (`PUT /api/pattern`, or
 Light timing on the Display page). The box asks for full light and `low` % in

@@ -39,6 +39,7 @@ from http import HTTPStatus
 import edid as edidlib
 import edidedit
 import fonts
+import jvcserial
 import remote
 import scalefilter
 import tvpower
@@ -782,6 +783,7 @@ class Light:
         self.flips = []                  # this test's colour changes: [low, when, Light Delay], for a video of it
         self.flips_of = None             # the test's start
         self.report_ms = None            # the last change: how long after the projector took it its report came
+        self.serial = None               # jvcserial.SerialLight: the box's own controller, when a JVC answers it
 
     @staticmethod
     def _read(path):
@@ -811,6 +813,7 @@ class Light:
         return {'mode': mode, 'wanted': w, 'wanted_age_s': round(now - wt, 2) if wt else None,
                 'applied': a if fresh else None, 'applied_age_s': round(now - at, 2) if at else None,
                 'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
+                'controller': self.serial.view() if self.serial and self.serial.active() else None,
                 'timing': {'every_s': t['every_s'], 'low': t['low'], 'left_s': t['left_s'],
                            'report_ms': self.report_ms} if t else None}
 
@@ -4363,6 +4366,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.wfile.write(body)
         if path == '/api/light':
             return self.send_json(self.light_view())
+        if path == '/api/light/serial' and self.server.light.serial:
+            return self.send_json(self.server.light.serial.view())
         if path == '/api/light/levels':
             return self.send_json(self.server.light.levels.view())
         if path == '/api/remote':
@@ -4643,8 +4648,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(self.light_view())
             except (ValueError, TypeError, json.JSONDecodeError) as e:
                 return self.fail(400, str(e))
+        if self.path.split('?', 1)[0] == '/api/light/serial' and self.server.light.serial:
+            try:
+                self.server.light.serial.configure(self.body())
+                return self.send_json(self.server.light.serial.view())
+            except (ValueError, TypeError, json.JSONDecodeError) as e:
+                return self.fail(400, str(e))
         if self.path.split('?', 1)[0] == '/api/light':
             try:
+                if self.server.light.serial and self.server.light.serial.active():    # the box drives the projector itself
+                    return self.send_json(self.light_view())
                 self.server.light.set_applied(self.body(), self.store.data['processor'].get('light_delay', 150))
                 return self.send_json(self.light_view())
             except (ValueError, TypeError, json.JSONDecodeError) as e:
@@ -4928,6 +4941,11 @@ def main():
     srv.updater = vpupdate.Updater()
     srv.geometry = Geometry(os.path.dirname(a.settings), a.run_dir)
     srv.light = Light(a.run_dir)
+    srv.light.serial = jvcserial.SerialLight(
+        srv.light, lambda: (srv.store.data['processor'].get('light_mode', 'off'),
+                            srv.store.data['processor'].get('light_delay', 150)),
+        os.path.join(os.path.dirname(a.settings), 'light_serial.json'))
+    threading.Thread(target=srv.light.serial.run, daemon=True, name='light-serial').start()
     srv.screen = Screen(srv.store, srv.geometry, a.run_dir)
     srv.screen.refresh()
     srv.aspect = Aspect()

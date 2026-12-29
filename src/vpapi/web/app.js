@@ -802,11 +802,19 @@ function renderScreen() {
   kv($('#audio-info'), [['Now', audioText(state.status?.audio)]]);
   const lt = state.light;
   const pctOf = v => (v == null ? null : `${Math.round(v * 100)}%`);
-  kv($('#light-info'), lt && lt.mode === 'on' ? [
-    ['Wanted', pctOf(lt.wanted)],
-    ['Reached', lt.applied == null ? 'no controller reporting: the picture is made for full light'
-      : pctOf(lt.applied)],
-  ] : []);
+  const sc = lt?.controller;
+  const scText = sc && `${sc.model || 'a JVC'} on the box's serial adaptor: ` + ({
+    standby: 'the projector is not on', ready: 'ready', driving: 'driven by the box', holding: 'held for the level test',
+  }[sc.state] || sc.state) + (sc.calibrated ? '' : '; no light table yet (Display, Light timing: measure the light at each step)')
+    + (sc.note ? ` (${sc.note})` : '');
+  kv($('#light-info'), [
+    ...(sc ? [['Controller', scText]] : []),
+    ...(lt && lt.mode === 'on' ? [
+      ['Wanted', pctOf(lt.wanted)],
+      ['Reached', lt.applied == null ? 'no controller reporting: the picture is made for full light'
+        : pctOf(lt.applied)],
+    ] : []),
+  ]);
   procForm($('#screen-form'), 'SCREEN');
   const s = state.screen;
   const src = { controller: 'set by a controller', detected: 'found from the black bars', frame: 'none set or found: the whole frame' };

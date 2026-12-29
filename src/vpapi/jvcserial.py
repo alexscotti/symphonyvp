@@ -423,7 +423,7 @@ class SerialLight:
         t = self.table()
         if t is None or self.current is None:
             return
-        body = {'applied': round(t.share(self.current), 4)}
+        body = {'applied': round(t.share(self.current), 4), 'device': self.cls}
         if age_ms is not None:
             body['age_ms'] = age_ms
         if ramp_ms:

@@ -569,8 +569,10 @@ PROCESSOR_SCHEMA = [
      'help': 'The light stays full unless a scene needs less than this much of it, and goes back to '
              'full in one move when the scene no longer does. Lower: only the darkest scenes dim it.'},
     {'key': 'light_when', 'group': 'LIGHT', 'label': 'Move Light', 'type': 'choice',
-     'choices': [['any', 'Any time'], ['cuts', 'At scene changes']], 'default': 'any', 'when': {'light_mode': 'on'},
-     'help': 'At scene changes: the light moves only with a cut, where it is hidden. It comes down at a cut '
+     'choices': [['auto', 'Automatic'], ['any', 'Any time'], ['cuts', 'At scene changes']], 'default': 'auto',
+     'when': {'light_mode': 'on'},
+     'help': 'Automatic: at scene changes for an iris, any time for a laser (or when the controller does '
+             'not say which it drives). At scene changes: the light moves only with a cut, where it is hidden. It comes down at a cut '
              'inside a scene that has been dark for some seconds, and goes back up at the cut to a brighter '
              'one; between cuts only for a picture much brighter than the light allows, and for Deep Black. '
              'It needs Look-ahead of about half a second.'},
@@ -832,6 +834,8 @@ class Light:
         self.delay = lambda: 150         # Light Delay now, ms
         self.flips = []                  # this test's colour changes: [low, when, Light Delay], for a video of it
         self.flips_of = None             # the test's start
+        self.device = None               # what the controller drives, when it says: 'iris' or 'laser'
+        self.on_device = lambda device: None
         self.report_ms = None            # the last change: how long after the projector took it its report came
         self.serial = None               # jvcserial.SerialLight: the box's own controller, when a JVC answers it
 
@@ -863,7 +867,7 @@ class Light:
         fresh = at is not None and now - at <= 5
         return {'mode': mode, 'wanted': w, 'wanted_age_s': round(now - wt, 2) if wt else None,
                 'applied': a if fresh else None, 'applied_age_s': round(now - at, 2) if at else None,
-                'deep': bool(deep and not t and lv.hold is None), 'lead_ms': light_lead(self.delay()), 'due_ms': self.due(now) if not t and lv.hold is None else None, 'delay_ms': self.delay(), 'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
+                'deep': bool(deep and not t and lv.hold is None), 'lead_ms': light_lead(self.delay()), 'due_ms': self.due(now) if not t and lv.hold is None else None, 'delay_ms': self.delay(), 'device': self.device, 'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
                 'controller': self.serial.view() if self.serial and self.serial.active() else None,
                 'timing': {'every_s': t['every_s'], 'low': t['low'], 'left_s': t['left_s'],
                            'report_ms': self.report_ms} if t else None}
@@ -897,6 +901,12 @@ class Light:
         if path is not None and (ramp is None or not isinstance(path, list) or not 1 <= len(path) <= 16 or any(
                 isinstance(x, bool) or not isinstance(x, (int, float)) or not 0 < x <= 1 for x in path)):
             raise ValueError('path: 1 to 16 shares, 0 < x <= 1, with a ramp_ms')
+        device = body.get('device')
+        if device not in (None, 'iris', 'laser'):
+            raise ValueError("device: 'iris' or 'laser'")
+        if device and device != self.device:
+            self.device = device
+            self.on_device(device)
         with self.lock:
             now = self.clock()
             was, at, taken = self._read(self.applied_path)
@@ -1209,6 +1219,7 @@ class Store:
         self.undo = []
         self.on_change = None            # called after every saved change (the input EDID)
         self.rate = None                 # the input's frame rate, last seen (look-ahead in time)
+        self.light_device = None         # what the light's controller drives: 'iris', 'laser' or not said
         self.buffers = None              # vdin0's buffers for the input captured (follow_buffers)
         self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
         self.sdr = set()                 # the Auto Low Latency choices that take the input (follow_sdr)
@@ -1322,7 +1333,7 @@ class Store:
         p = self.active()
         low, high = SCENE[p['scene_cut']]
         proc = self.data['processor']
-        speed, cuts = LIGHT_SPEED[proc.get('light_speed', 'slow')], proc.get('light_when') == 'cuts'
+        speed, cuts = LIGHT_SPEED[proc.get('light_speed', 'slow')], self.light_at_cuts()
         if cuts and not speed[6]:        # the speeds that take no notice of cuts
             speed = LIGHT_SPEED['very_slow']
         lines = [f"display_peak={p['display_peak']}", f"display_black={p['display_black']}",
@@ -1586,6 +1597,21 @@ class Store:
         path = os.path.join(self.run_dir, 'audio.conf')
         if read_text(path) != text:
             write_atomic(path, text)
+
+    def light_at_cuts(self):
+        """The light moves at scene changes only: as set, or for an iris (a jump,
+        slow to follow; a laser is neither)."""
+        when = self.data['processor'].get('light_when', 'auto')
+        return when == 'cuts' or (when == 'auto' and self.light_device == 'iris')
+
+    def follow_light(self, device):
+        """What the controller says it drives ('iris', 'laser' or None)."""
+        with self.lock:
+            if device != self.light_device:
+                before = self.light_at_cuts()
+                self.light_device = device
+                if self.light_at_cuts() != before:
+                    self.write_engine()
 
     def light_delay(self):
         """Light Delay at the input's frame rate now, ms: the setting is for 60 Hz."""
@@ -5156,6 +5182,7 @@ def main():
     srv.geometry = Geometry(os.path.dirname(a.settings), a.run_dir)
     srv.light = Light(a.run_dir)
     srv.light.delay = lambda: srv.store.light_delay()
+    srv.light.on_device = srv.store.follow_light
     srv.light.serial = jvcserial.SerialLight(
         srv.light, lambda: (srv.store.data['processor'].get('light_mode', 'off'),
                             srv.store.light_delay()),

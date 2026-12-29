@@ -758,11 +758,30 @@ class StoreTest(unittest.TestCase):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         s.change(lambda d: d['processor'].update(light_mode='on'))
         self.assertEqual((engine(self.run)['light_cuts'], engine(self.run)['light_cut_gap_s']), ('0', '0'))
+        s.follow_light('laser')
+        self.assertEqual(engine(self.run)['light_cuts'], '0', 'automatic: any time for a laser')
+        s.follow_light('iris')
+        self.assertEqual(engine(self.run)['light_cuts'], '1', '... at scene changes for an iris')
+        s.change(lambda d: d['processor'].update(light_when='any'))
+        self.assertEqual(engine(self.run)['light_cuts'], '0', 'as set')
         s.change(lambda d: d['processor'].update(light_when='cuts'))
         self.assertEqual((engine(self.run)['light_cuts'], engine(self.run)['light_cut_gap_s']), ('1', '5'),
                          'every speed takes notice of cuts then')
         s.change(lambda d: d['processor'].update(light_speed='slowest'))
         self.assertEqual(engine(self.run)['light_cut_gap_s'], '10')
+
+    def test_light_device_as_the_controller_says(self):
+        os.makedirs(self.run, exist_ok=True)
+        lt, said = vpapi.Light(self.run), []
+        lt.on_device = said.append
+        lt.set_applied({'applied': 1.0})
+        self.assertIsNone(lt.view('on')['device'])
+        lt.set_applied({'applied': 0.9, 'device': 'iris'})
+        lt.set_applied({'applied': 0.8, 'device': 'iris'})
+        lt.set_applied({'applied': 0.7})
+        self.assertEqual((said, lt.view('on')['device']), (['iris'], 'iris'))
+        with self.assertRaises(ValueError):
+            lt.set_applied({'applied': 0.5, 'device': 'lamp'})
 
     def test_light_due_for_a_cut(self):
         os.makedirs(self.run, exist_ok=True)

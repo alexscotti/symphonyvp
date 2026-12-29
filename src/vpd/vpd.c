@@ -407,6 +407,7 @@ static void make_x_axis(void)
 
 #define HPC_N 13		/* opts.hpc: a film's own curve */
 #define LIGHT_WAIT_MAX 20	/* s */
+#define LIGHT_PATH_MAX 16
 
 struct opts {
 	double display_peak, display_black, percentile, smoothing, scene_low, scene_high;
@@ -859,6 +860,8 @@ static void describe_opts(const struct opts *o, double out_scale)
 
 static struct {
 	int on;
+	double path[LIGHT_PATH_MAX];	/* the levels it passes, each ramp_ms / path_n after the last */
+	int path_n;
 	double ramp_ms;			/* how long the light takes to it (-1: not said, light_ramp_ms) */
 	double wanted, applied, floor;	/* shares of full light */
 	double t, published, published_t;
@@ -3415,6 +3418,22 @@ static double light_applied_at(const struct opts *o, double t)
 	double f;
 	if (t <= start)
 		return light.prev;
+	if (light.path_n > 0 && light.ramp_ms > 0) {
+		/* A light that goes in steps: the picture steps with it, each
+		 * over light_ramp_ms at most (a smooth fade over them all would
+		 * leave every step to be seen). */
+		double unit = light.ramp_ms / light.path_n, rise = fmin(o->light_ramp_ms, unit);
+		double ms = (t - start) * 1000, from = light.prev;
+
+		for (int k = 0; k < light.path_n; k++, ms -= unit) {
+			if (ms <= 0)
+				return from;
+			if (ms < rise)
+				return from + (light.path[k] - from) * ms / rise;
+			from = light.path[k];
+		}
+		return light.tgt;
+	}
 	double ramp = light.ramp_ms >= 0 ? light.ramp_ms : o->light_ramp_ms;	/* the controller's, when it knows */
 	if (ramp <= 0)
 		return light.tgt;
@@ -3532,13 +3551,16 @@ static void light_step(const struct opts *o, double need, int cut, double mono)
 static void light_poll_applied(const struct opts *o)
 {
 	FILE *a = fopen(LIGHT_APPLIED, "r");
-	double share = 1, when = 0, taken = 0, ramp = -1, now = now_real();
+	double share = 1, when = 0, taken = 0, ramp = -1, now = now_real(), path[LIGHT_PATH_MAX];
+	int pn = 0;
 	if (a) {
 		int n = fscanf(a, "%lf %lf %lf %lf", &share, &when, &taken, &ramp);
 		if (n < 2)
 			share = 1, when = 0;
 		if (n < 3)
 			taken = when;
+		while (n == 4 && pn < LIGHT_PATH_MAX && fscanf(a, "%lf", &path[pn]) == 1)
+			pn++;
 		fclose(a);
 	}
 	if (now - when > LIGHT_APPLIED_MAX_AGE || !(share > 0 && share <= 1)) {
@@ -3550,6 +3572,8 @@ static void light_poll_applied(const struct opts *o)
 		light.tgt = share;
 		light.t_change = taken;
 		light.ramp_ms = ramp;
+		light.path_n = pn;
+		memcpy(light.path, path, pn * sizeof(path[0]));
 	}
 	light.applied = light_applied_at(o, now);
 }

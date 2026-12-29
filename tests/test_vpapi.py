@@ -702,6 +702,11 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.applied_file(), [0.5, 1001.25, 1000.94], 'reported again: still taken then')
         lt.set_applied({'applied': 0.7, 'ramp_ms': 750})
         self.assertEqual(self.applied_file()[3], 750, 'the travel time the controller says')
+        lt.set_applied({'applied': 0.6, 'ramp_ms': 500, 'path': [0.65, 0.6]})
+        self.assertEqual(self.applied_file()[3:], [500, 0.65, 0.6], 'and the steps on the way')
+        for bad in ([], [0], 'x', [0.5] * 17):
+            with self.assertRaises(ValueError):
+                lt.set_applied({'applied': 0.5, 'ramp_ms': 500, 'path': bad})
         for bad in (-1, True, '5', float('nan')):
             for k in ('age_ms', 'ramp_ms'):
                 with self.assertRaises(ValueError):

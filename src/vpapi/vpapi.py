@@ -558,10 +558,11 @@ PROCESSOR_SCHEMA = [
              "picture's compensation starts then. Set it with Light timing on the web page's "
              'Display page, which shows the two together.'},
     {'key': 'light_ramp', 'group': 'LIGHT', 'label': 'Light Ramp', 'type': 'choice', 'unit': 'ms',
-     'choices': [[n, str(n)] for n in (0, 100, 200, 300, 400, 600, 800)], 'default': 400,
+     'choices': [[n, str(n)] for n in (0, 50, 100, 150, 200, 300, 400, 600, 800)], 'default': 400,
      'when': {'light_mode': 'on'},
      'help': 'How long the compensation takes to move to the new level, to follow an iris that '
-             'travels rather than jumps. 0: at once.'},
+             'travels rather than jumps. 0: at once. With a controller that says each step the light '
+             'takes: how long each step lasts. Set it so the steps show least.'},
     {'key': 'light_min', 'group': 'LIGHT', 'label': 'Lowest Light', 'type': 'choice', 'unit': '%',
      'choices': [[n, str(n) if n else 'Unknown'] for n in (0, 15, 20, 25, 30, 35, 40, 50, 60, 70, 80)],
      'default': 0, 'when': {'light_mode': 'on'},
@@ -814,6 +815,10 @@ class Light:
         ramp = body.get('ramp_ms')
         if ramp is not None and (isinstance(ramp, bool) or not isinstance(ramp, (int, float)) or not 0 <= ramp <= 10000):
             raise ValueError('ramp_ms: milliseconds, 0 to 10000')
+        path = body.get('path')
+        if path is not None and (ramp is None or not isinstance(path, list) or not 1 <= len(path) <= 16 or any(
+                isinstance(x, bool) or not isinstance(x, (int, float)) or not 0 < x <= 1 for x in path)):
+            raise ValueError('path: 1 to 16 shares, 0 < x <= 1, with a ramp_ms')
         with self.lock:
             now = self.clock()
             was, at, taken = self._read(self.applied_path)
@@ -823,7 +828,8 @@ class Light:
             if changed:                  # a level reported again keeps the time it was taken
                 taken = now - min(age, 60000) / 1000
             write_atomic(self.applied_path, f'{share:.4f} {now:.3f} {taken:.3f}'
-                                            + ('' if ramp is None else f' {ramp:.0f}') + '\n')
+                                            + ('' if ramp is None else f' {ramp:.0f}')
+                                            + ''.join(f' {x:.4f}' for x in path or []) + '\n')
             t = self.timing() if changed else None
             if t:
                 low = share < (was if was is not None else (1 + t['low'] / 100) / 2)

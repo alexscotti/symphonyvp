@@ -424,6 +424,8 @@ struct opts {
 	double light_margin;	/* a change goes this share above the need, so the next small rise asks nothing */
 	double light_rest_s;	/* after a change none for this long, but for a rise of more than light_slack */
 	double light_slack;	/* a rise this share above the light can wait for the rest's end */
+	double light_cut_gap_s;	/* a cut to a darker scene lowers it at once, this long after the last change (0: cuts count for nothing) */
+	double light_cut_fall;	/* ... at this many stops a second */
 	double light_delay_ms;	/* compensation starts this long after a reached level is reported */
 	double light_ramp_ms;	/* ... and moves to it over this long (the iris travels) */
 	double gain_min;	/* the lowest gain written (64 = 1.0; below it attenuates) */
@@ -529,6 +531,8 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "light_margin", &o->light_margin, 0, 0.5 },
 		{ "light_rest_s", &o->light_rest_s, 0, 120 },
 		{ "light_slack", &o->light_slack, 0, 0.5 },
+		{ "light_cut_gap_s", &o->light_cut_gap_s, 0, 120 },
+		{ "light_cut_fall", &o->light_cut_fall, 0.05, 20 },
 		{ "light_delay_ms", &o->light_delay_ms, 0, 2000 },
 		{ "light_ramp_ms", &o->light_ramp_ms, 0, 4000 },
 		{ "gain_min", &o->gain_min, VP_TM_GAIN_MIN, VP_TM_GAIN_ONE },
@@ -855,12 +859,13 @@ static void describe_opts(const struct opts *o, double out_scale)
 
 static struct {
 	int on;
+	double ramp_ms;			/* how long the light takes to it (-1: not said, light_ramp_ms) */
 	double wanted, applied, floor;	/* shares of full light */
 	double t, published, published_t;
 	double shown_at;		/* monotonic s of the last frame the curve was applied to */
 	double tgt, prev, t_change;	/* reached level reported, the one before, when (realtime s) */
 	double frame_s;			/* the input's frame period (look-ahead: when a frame is shown) */
-} light = { .wanted = 1, .applied = 1, .floor = 1, .published = -1, .tgt = 1, .prev = 1, .frame_s = 1 / 24.0 };
+} light = { .wanted = 1, .applied = 1, .floor = 1, .published = -1, .tgt = 1, .prev = 1, .ramp_ms = -1, .frame_s = 1 / 24.0 };
 
 static int la_active;		/* the look-ahead is making the curves now */
 static int film_now;		/* the frame shown is mapped with the film's own curve (status) */
@@ -3410,9 +3415,10 @@ static double light_applied_at(const struct opts *o, double t)
 	double f;
 	if (t <= start)
 		return light.prev;
-	if (o->light_ramp_ms <= 0)
+	double ramp = light.ramp_ms >= 0 ? light.ramp_ms : o->light_ramp_ms;	/* the controller's, when it knows */
+	if (ramp <= 0)
 		return light.tgt;
-	f = fmin(1, (t - start) / (o->light_ramp_ms / 1000));
+	f = fmin(1, (t - start) / (ramp / 1000));
 	return light.prev + (light.tgt - light.prev) * f;
 }
 
@@ -3439,7 +3445,7 @@ static double light_need(const struct opts *o, const struct pl_tone_map_function
 }
 
 /* The next wanted share, from what the shown frame and the window need. */
-static void light_step(const struct opts *o, double need, double mono)
+static void light_step(const struct opts *o, double need, int cut, double mono)
 {
 	double target = fmin(1, fmax(light.floor, need * o->light_headroom));
 	double dt = light.t > 0 ? fmin(1, mono - light.t) : 0;
@@ -3452,7 +3458,7 @@ static void light_step(const struct opts *o, double need, double mono)
 	static int falling;
 	/* The most needed in each quarter second of the last LIGHT_WAIT_MAX. */
 	static struct { long q; double need; } past[4 * LIGHT_WAIT_MAX + 2];
-	static double since, moved, goal;	/* moved: when the light last changed */
+	static double since, moved, goal, rate;	/* moved: when the light last changed */
 	const int np = sizeof(past) / sizeof(past[0]);
 	long q = (long)(mono * 4);
 	double low = target;
@@ -3470,10 +3476,19 @@ static void light_step(const struct opts *o, double need, double mono)
 			low = fmax(low, past[i].need);
 	low = fmin(1, low * (1 + o->light_margin));
 	int resting = o->light_rest_s > 0 && moved > 0 && mono - moved < o->light_rest_s;
+	/* What the look-ahead knows of the scene a cut begins. */
+	double scene = fmin(1, target * (1 + o->light_margin));
+	if (cut && o->light_cut_gap_s > 0 && scene < light.wanted * (1 - o->light_hold) &&
+	    (moved <= 0 || mono - moved >= o->light_cut_gap_s)) {
+		/* a cut hides the change: no wait, no rest, and faster */
+		falling = 1;
+		goal = scene;
+		rate = fmax(o->light_fall, o->light_cut_fall);
+	}
 	if (target > light.wanted) {
-		/* a small rise waits for the end of the rest (its brightest are
-		 * compressed a little until then); it also ends a fall */
-		if (!resting || target > light.wanted * (1 + o->light_slack)) {
+		/* a small rise waits for the end of the rest or a cut (its brightest
+		 * are compressed a little until then); it also ends a fall */
+		if (!resting || (cut && o->light_cut_gap_s > 0) || target > light.wanted * (1 + o->light_slack)) {
 			light.wanted = fmin(1, target * (1 + o->light_margin));
 			moved = mono;
 		}
@@ -3482,11 +3497,13 @@ static void light_step(const struct opts *o, double need, double mono)
 			       mono - since >= o->light_wait_s)) {
 		/* with a rest, one move to the level it began for: following the
 		 * need further down would keep the light moving */
-		if (!falling || o->light_rest_s <= 0)
+		if (!falling || o->light_rest_s <= 0) {
 			goal = low;
+			rate = o->light_fall;
+		}
 		falling = goal < light.wanted;
 		if (falling) {
-			light.wanted = fmax(goal, light.wanted * pow(2, -o->light_fall * dt));
+			light.wanted = fmax(goal, light.wanted * pow(2, -rate * dt));
 			moved = mono;
 			if (light.wanted <= goal * 1.001)
 				falling = 0;
@@ -3515,9 +3532,9 @@ static void light_step(const struct opts *o, double need, double mono)
 static void light_poll_applied(const struct opts *o)
 {
 	FILE *a = fopen(LIGHT_APPLIED, "r");
-	double share = 1, when = 0, taken = 0, now = now_real();
+	double share = 1, when = 0, taken = 0, ramp = -1, now = now_real();
 	if (a) {
-		int n = fscanf(a, "%lf %lf %lf", &share, &when, &taken);
+		int n = fscanf(a, "%lf %lf %lf %lf", &share, &when, &taken, &ramp);
 		if (n < 2)
 			share = 1, when = 0;
 		if (n < 3)
@@ -3532,6 +3549,7 @@ static void light_poll_applied(const struct opts *o)
 		light.prev = light_applied_at(o, now);
 		light.tgt = share;
 		light.t_change = taken;
+		light.ramp_ms = ramp;
 	}
 	light.applied = light_applied_at(o, now);
 }
@@ -4229,7 +4247,7 @@ static void la_drain(int fd, struct la *la, const struct hpr *held, const struct
 				need = fmax(need, la->w[(la->head + q) % LA_MAX].lvl);
 			for (unsigned int q = 0; q < held->count; q++)
 				need = fmax(need, held->lvl[(held->head + q) % HPR_MAX]);
-			light_step(o, need, mono);
+			light_step(o, need, x.st.la_break || x.st.cut, mono);
 		}
 		/* (the frame leaving is the next one shown, not the last: timed la->count
 		 * frames on, the compensation ran a look-ahead early) */
@@ -4607,7 +4625,7 @@ int main(int argc, char **argv)
 			opts_trim(&ob, &st);
 			light_step(&o, light_need(&ob, fn, st.src_peak, eng.s_cavg, &f,
 						  curve_out(&ob, fn, st.src_peak, eng.s_cavg,
-							    pq_to_nits(st.raw_peak_pq))), mono);
+							    pq_to_nits(st.raw_peak_pq))), st.cut, mono);
 		}
 		peak_pq = st.peak_pq;
 		avg_pq = st.avg_pq;

@@ -700,9 +700,12 @@ class StoreTest(unittest.TestCase):
         now[0] = 1001.25
         lt.set_applied({'applied': 0.5})
         self.assertEqual(self.applied_file(), [0.5, 1001.25, 1000.94], 'reported again: still taken then')
+        lt.set_applied({'applied': 0.7, 'ramp_ms': 750})
+        self.assertEqual(self.applied_file()[3], 750, 'the travel time the controller says')
         for bad in (-1, True, '5', float('nan')):
-            with self.assertRaises(ValueError):
-                lt.set_applied({'applied': 0.5, 'age_ms': bad})
+            for k in ('age_ms', 'ramp_ms'):
+                with self.assertRaises(ValueError):
+                    lt.set_applied({'applied': 0.5, k: bad})
 
     def test_light_delay_in_steps_of_5(self):
         e = vpapi.PROC_BY_KEY['light_delay']

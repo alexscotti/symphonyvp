@@ -547,9 +547,9 @@ PROCESSOR_SCHEMA = [
      'help': 'How readily the light comes down: Slow waits for a clearly darker picture and '
              'dims gently (changes are hardest to see); Fast follows the picture closely. '
              'Very Slow and Slowest move the light far less often, for an iris that is slow or '
-             'heard: the picture must stay darker for 4 or 8 seconds first, and after a change the '
-             'light rests for 20 or 40 seconds, unless the picture gets much brighter. Short dark '
-             'scenes then keep more light. '
+             'heard: it comes down at a cut to a darker scene, where the change is hidden, else only '
+             'when the picture has stayed darker for 4 or 8 seconds; and after a change the light '
+             'rests, unless the picture gets much brighter. '
              'Otherwise the light rises at once, so highlights are not held back.'},
     {'key': 'light_delay', 'group': 'LIGHT', 'label': 'Light Delay', 'type': 'number', 'unit': 'ms',
      'min': 0, 'max': 1000, 'step': 5, 'stops': list(range(0, 1050, 50)), 'default': 150,
@@ -742,10 +742,11 @@ ASPECT_HOLD = {'off': 0, 'instant': 1, 'fast': 2, 'normal': 4, 'careful': 8}   #
 TONEMAP_PARAMS = '/sys/module/tonemap/parameters'
 SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1.5)}
 # Light Speed: (light_fall stops a second, light_hold share, light_wait_s,
-# light_margin share, light_rest_s, light_slack share) for vpd
-LIGHT_SPEED = {'slowest': (0.3, 0.3, 8, 0.05, 40, 0.2), 'very_slow': (0.3, 0.25, 4, 0.05, 20, 0.2),
-               'slow': (0.15, 0.25, 0, 0, 0, 0), 'medium': (0.25, 0.15, 0, 0, 0, 0),
-               'fast': (0.5, 0.05, 0, 0, 0, 0)}
+# light_margin share, light_rest_s, light_slack share, light_cut_gap_s,
+# light_cut_fall stops a second) for vpd
+LIGHT_SPEED = {'slowest': (0.3, 0.3, 8, 0.05, 40, 0.2, 10, 4), 'very_slow': (0.3, 0.3, 4, 0.05, 20, 0.2, 5, 4),
+               'slow': (0.15, 0.25, 0, 0, 0, 0, 0, 1), 'medium': (0.25, 0.15, 0, 0, 0, 0, 0, 1),
+               'fast': (0.5, 0.05, 0, 0, 0, 0, 0, 1)}
 PROFILE_NAME_MAX = 40
 PROFILE_ID = re.compile(r'[A-Za-z0-9_-]{1,32}')     # what /api/profiles/<id> can address
 UNDO_DEPTH = 20
@@ -810,6 +811,9 @@ class Light:
             raise ValueError('applied: a share of full light, 0 < x <= 1')
         if isinstance(age, bool) or not isinstance(age, (int, float)) or not age >= 0:
             raise ValueError('age_ms: milliseconds, 0 or more')
+        ramp = body.get('ramp_ms')
+        if ramp is not None and (isinstance(ramp, bool) or not isinstance(ramp, (int, float)) or not 0 <= ramp <= 10000):
+            raise ValueError('ramp_ms: milliseconds, 0 to 10000')
         with self.lock:
             now = self.clock()
             was, at, taken = self._read(self.applied_path)
@@ -818,7 +822,8 @@ class Light:
             changed = was is None or abs(was - share) > 1e-4
             if changed:                  # a level reported again keeps the time it was taken
                 taken = now - min(age, 60000) / 1000
-            write_atomic(self.applied_path, f'{share:.4f} {now:.3f} {taken:.3f}\n')
+            write_atomic(self.applied_path, f'{share:.4f} {now:.3f} {taken:.3f}'
+                                            + ('' if ramp is None else f' {ramp:.0f}') + '\n')
             t = self.timing() if changed else None
             if t:
                 low = share < (was if was is not None else (1 + t['low'] / 100) / 2)
@@ -1052,6 +1057,8 @@ class Store:
                  f"light_margin={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][3]}",
                  f"light_rest_s={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][4]}",
                  f"light_slack={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][5]}",
+                 f"light_cut_gap_s={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][6]}",
+                 f"light_cut_fall={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][7]}",
                  f"light_delay_ms={self.data['processor'].get('light_delay', 150)}",
                  f"light_ramp_ms={self.data['processor'].get('light_ramp', 400)}",
                  f"lookahead={self.lookahead_frames()}"]

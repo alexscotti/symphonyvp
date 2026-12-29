@@ -43,7 +43,7 @@ controller can browse for that service instead of using the name.
 
 | | |
 |---|---|
-| `PUT /api/light` | `{"applied": share}`, 0 < share <= 1: the share of full light the projector reached. Optional `age_ms`: how long ago the command for that level was sent to the projector, in ms (not when it acknowledged it: some acknowledge only seconds later, with the light long since moving); without it, the moment of the report counts. Light Delay runs from there, so send it with a new level and report at once: a controller that polls, and says no age, times the picture unevenly. Report it after each change and at least every few seconds: after 5 s without a report the box makes the picture for full light again |
+| `PUT /api/light` | `{"applied": share}`, 0 < share <= 1: the share of full light the projector reached. Optional `age_ms`: how long ago the command for that level was sent to the projector, in ms (not when it acknowledged it: some acknowledge only seconds later, with the light long since moving); without it, the moment of the report counts. Optional `ramp_ms`: how long the light takes to travel to that level, used in place of Light Ramp. Light Delay runs from the send, so send it with a new level and report at once: a controller that polls, and says no age, times the picture unevenly. Report it after each change and at least every few seconds: after 5 s without a report the box makes the picture for full light again |
 | `PATCH /api/profiles/{id}` | `{key: value, ...}`, any profile keys and `name`; all or nothing |
 | `POST /api/profiles` | `{"copy_from": id?, "name": text?}`: a new profile (a copy, or defaults); answers 201 with `created`. 404 when `copy_from` names no profile, 400 for a blank name or one over 40 characters |
 | `DELETE /api/profiles/{id}` | not the last one; deleting the active profile activates the first remaining |
@@ -406,7 +406,7 @@ LIGHT, Light Modulation (experimental): `light_mode` (`off`, the default, or
 dimmed light: 0.25, 0.5, 1 (default), 2, 5), `light_strength` (% of the
 picture x stops those pixels may be compressed in all: 0.1 (default), 0.25,
 0.5, 1, 2), `light_speed` (`slowest`, `very_slow`, `slow`, the default, `medium`, `fast`: how readily
-the light comes down; it always rises at once. `very_slow` and `slowest` dim only when the picture has stayed darker for 4 or 8 s, and after a change rest for 20 or 40 s, but for a picture more than 20 % above the light), `light_delay` (ms from the
+the light comes down; it always rises at once. `very_slow` and `slowest` dim at a cut to a darker scene, at least 5 or 10 s after the last change, else only when the picture has stayed darker for 4 or 8 s; after a change they rest for 20 or 40 s, but for a cut or a picture more than 20 % above the light), `light_delay` (ms from the
 projector taking a level, `PUT /api/light` `age_ms`, to the start of the
 compensation: 0 to 1000 in steps of 5, default 150),
 `light_ramp` (ms the compensation takes to reach the new level: 0, 100, 200,

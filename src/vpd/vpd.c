@@ -427,6 +427,7 @@ struct opts {
 	double light_slack;	/* a rise this share above the light can wait for the rest's end */
 	double light_cut_gap_s;	/* a cut to a darker scene lowers it at once, this long after the last change (0: cuts count for nothing) */
 	double light_cut_fall;	/* ... at this many stops a second */
+	double light_dark;	/* full light unless a scene needs less than this share (1: any) */
 	double light_delay_ms;	/* compensation starts this long after a reached level is reported */
 	double light_ramp_ms;	/* ... and moves to it over this long (the iris travels) */
 	double gain_min;	/* the lowest gain written (64 = 1.0; below it attenuates) */
@@ -534,6 +535,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "light_slack", &o->light_slack, 0, 0.5 },
 		{ "light_cut_gap_s", &o->light_cut_gap_s, 0, 120 },
 		{ "light_cut_fall", &o->light_cut_fall, 0.05, 20 },
+		{ "light_dark", &o->light_dark, 0, 1 },
 		{ "light_delay_ms", &o->light_delay_ms, 0, 2000 },
 		{ "light_ramp_ms", &o->light_ramp_ms, 0, 4000 },
 		{ "gain_min", &o->gain_min, VP_TM_GAIN_MIN, VP_TM_GAIN_ONE },
@@ -3497,7 +3499,9 @@ static void light_step(const struct opts *o, double need, int cut, double mono)
 	int resting = o->light_rest_s > 0 && moved > 0 && mono - moved < o->light_rest_s;
 	/* What the look-ahead knows of the scene a cut begins. */
 	double scene = fmin(1, target * (1 + o->light_margin));
-	if (cut && o->light_cut_gap_s > 0 && scene < light.wanted * (1 - o->light_hold) &&
+	/* Only for a dark scene (light_dark); 0 is not set, as 1. */
+	double dark = o->light_dark > 0 ? o->light_dark : 1;
+	if (cut && o->light_cut_gap_s > 0 && scene < dark && scene < light.wanted * (1 - o->light_hold) &&
 	    (moved <= 0 || mono - moved >= o->light_cut_gap_s)) {
 		/* a cut hides the change: no wait, no rest, and faster */
 		falling = 1;
@@ -3508,11 +3512,12 @@ static void light_step(const struct opts *o, double need, int cut, double mono)
 		/* a small rise waits for the end of the rest or a cut (its brightest
 		 * are compressed a little until then); it also ends a fall */
 		if (!resting || (cut && o->light_cut_gap_s > 0) || target > light.wanted * (1 + o->light_slack)) {
-			light.wanted = fmin(1, target * (1 + o->light_margin));
+			/* no longer dark: all the way, once */
+			light.wanted = dark < 1 && target > fmin(1, dark * 1.2) ? 1 : fmin(1, target * (1 + o->light_margin));
 			moved = mono;
 		}
 		falling = 0;
-	} else if (falling || (!resting && low < light.wanted * (1 - o->light_hold) &&
+	} else if (falling || (!resting && (low < dark || dark >= 1) && low < light.wanted * (1 - o->light_hold) &&
 			       mono - since >= o->light_wait_s)) {
 		/* with a rest, one move to the level it began for: following the
 		 * need further down would keep the light moving */

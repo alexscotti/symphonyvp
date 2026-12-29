@@ -551,6 +551,11 @@ PROCESSOR_SCHEMA = [
              'when the picture has stayed darker for 4 or 8 seconds; and after a change the light '
              'rests, unless the picture gets much brighter. '
              'Otherwise the light rises at once, so highlights are not held back.'},
+    {'key': 'light_dark', 'group': 'LIGHT', 'label': 'Dim Only Below', 'type': 'choice', 'unit': '%',
+     'choices': [[100, 'Any scene'], [70, '70'], [60, '60'], [50, '50'], [40, '40'], [30, '30'], [20, '20']],
+     'default': 100, 'when': {'light_mode': 'on'},
+     'help': 'The light stays full unless a scene needs less than this much of it, and goes back to '
+             'full in one move when the scene no longer does. Lower: only the darkest scenes dim it.'},
     {'key': 'light_delay', 'group': 'LIGHT', 'label': 'Light Delay', 'type': 'number', 'unit': 'ms',
      'min': 0, 'max': 1000, 'step': 5, 'stops': list(range(0, 1050, 50)), 'default': 150,
      'when': {'light_mode': 'on'},
@@ -1065,6 +1070,7 @@ class Store:
                  f"light_slack={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][5]}",
                  f"light_cut_gap_s={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][6]}",
                  f"light_cut_fall={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][7]}",
+                 f"light_dark={self.data['processor'].get('light_dark', 100) / 100}",
                  f"light_delay_ms={self.data['processor'].get('light_delay', 150)}",
                  f"light_ramp_ms={self.data['processor'].get('light_ramp', 400)}",
                  f"lookahead={self.lookahead_frames()}"]

@@ -117,6 +117,15 @@ static void test_route(void)
 	CHECK("channels_bitstream_no_count", va_input_channels(0, 0) == 2, "%d", va_input_channels(0, 0));
 }
 
+static void test_stuck(void)
+{
+	CHECK("stuck_hbr_without_a_burst", !va_stuck(1, VA_PCM, 1.9, 0) && va_stuck(1, VA_PCM, 2.0, 0), "");
+	CHECK("stuck_waits_longer_each_time", !va_stuck(1, VA_PCM, 3.9, 1) && va_stuck(1, VA_PCM, 4.0, 1) &&
+	      va_stuck_wait_s(4) == VA_STUCK_MOST_S && va_stuck_wait_s(100000) == VA_STUCK_MOST_S, "%f", va_stuck_wait_s(4));
+	CHECK("stuck_never_with_a_bitstream", !va_stuck(1, VA_TRUEHD, 1000, 0) && !va_stuck(1, VA_DTSHD, 1000, 0), "");
+	CHECK("stuck_never_plain_pcm", !va_stuck(0, VA_PCM, 1000, 0), "");
+}
+
 static void test_ring(void)
 {
 	struct va_ring r;
@@ -242,6 +251,7 @@ int main(void)
 {
 	test_detect();
 	test_route();
+	test_stuck();
 	test_ring();
 	test_servo();
 	return fails != 0;

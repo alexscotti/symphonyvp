@@ -54,6 +54,10 @@ class VpaudioLogicTest(unittest.TestCase):
                    'detect_holds_through_a_gap', 'detect_back_to_pcm', 'detect_types',
                    'detect_pause_keeps_kind', 'detect_unknown_type')
 
+    def test_stuck_capture(self):
+        self.check('stuck_hbr_without_a_burst', 'stuck_waits_longer_each_time',
+                   'stuck_never_with_a_bitstream', 'stuck_never_plain_pcm')
+
     def test_output_route(self):
         self.check('route_stereo', 'route_stereo_high_rate', 'route_ac3', 'route_dts', 'route_eac3',
                    'route_multichannel', 'route_truehd', 'route_dtshd_ma', 'route_hbr_unknown_yet',

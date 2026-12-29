@@ -123,6 +123,35 @@ static inline struct va_route va_route_of(int kind, int rate, int channels, int 
 	return r;
 }
 
+/* --- a capture that brings nothing ---------------------------------------------
+ * High bit rate packets carry a bitstream only, so a capture of them with no
+ * burst in it is a source that is paused (it may keep the packets going, all
+ * zero) or a capture that is stuck: seen 2026-12-28, TrueHD after a chapter
+ * skip and a rewind, the receiver reporting high bit rate audio, stable, and
+ * every sample captured zero for five minutes over three restarts of the
+ * source's stream. The two look the same from here, and opening the capture
+ * again costs nothing in either (there is no sound to lose), so it is opened
+ * again after this long without a burst, less often each time. Whether that
+ * frees a stuck one is not known yet: the log tells. */
+#define VA_STUCK_FIRST_S 2.0
+#define VA_STUCK_MOST_S 30.0
+
+static inline double va_stuck_wait_s(int tries)
+{
+	double s = VA_STUCK_FIRST_S;
+
+	while (tries-- > 0 && s < VA_STUCK_MOST_S)
+		s *= 2;
+	return s < VA_STUCK_MOST_S ? s : VA_STUCK_MOST_S;
+}
+
+/* 1: open the capture again. pcm_s: since the last burst was missed (or the
+ * capture opened); tries: opened again so far without a burst since. */
+static inline int va_stuck(int hbr, int kind, double pcm_s, int tries)
+{
+	return hbr && kind == VA_PCM && pcm_s >= va_stuck_wait_s(tries);
+}
+
 /* --- the delay ----------------------------------------------------------------
  * The delay is every frame between the input and the output: waiting in the
  * capture device, in the ring here, and queued in the playback device.

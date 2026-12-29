@@ -63,6 +63,7 @@ static volatile sig_atomic_t stop;
 static snd_ctl_t *ctl;
 static int verbose, forced_delay = -1;
 static long restarts;
+static int reopens;	/* the capture opened again since the last burst (va_stuck) */
 
 static void on_signal(int s) { (void)s; stop = 1; }
 
@@ -388,7 +389,7 @@ static void session(const struct input *in, struct conf *conf)
 	struct trim trim = { 0 };
 	struct status st = { .state = "starting", .in = *in };
 	struct input now;
-	double sum_frames = 0, t_servo = now_s(), t_started = 0, aim_ms = -1;
+	double sum_frames = 0, t_servo = now_s(), t_started = 0, aim_ms = -1, t_pcm;
 	long target = va_delay_frames(in->rate, conf->delay_ms), n_sum = 0, seen = 0;
 	int offset = conf->offset_ms;
 	int32_t *buf;
@@ -416,7 +417,9 @@ static void session(const struct input *in, struct conf *conf)
 		return;
 	}
 	va_detect_init(&det);
-	say("input: %d Hz, %d channels%s; delay %d ms", in->rate, in->channels, in->hbr ? ", high bit rate" : "", conf->delay_ms);
+	t_pcm = now_s();
+	if (!reopens)
+		say("input: %d Hz, %d channels%s; delay %d ms", in->rate, in->channels, in->hbr ? ", high bit rate" : "", conf->delay_ms);
 
 	while (!stop) {
 		snd_pcm_sframes_t n = snd_pcm_readi(cap, buf, period), waiting, queued = 0;
@@ -430,6 +433,12 @@ static void session(const struct input *in, struct conf *conf)
 		if (k != kind) {
 			say("%s -> %s", va_kind_name[kind], va_kind_name[k]);
 			kind = k;
+			if (kind == VA_PCM) {
+				t_pcm = now_s();
+			} else if (reopens) {
+				say("a bitstream again, %.1f s after the capture was opened again (%d times)", now_s() - t_pcm, reopens);
+				reopens = 0;
+			}
 			restart = started;	/* not playing yet: only the output to choose */
 			if (va_route_of(kind, in->rate, in->channels, in->hbr).channels != channels)
 				break;		/* (the route's channels follow the input alone today) */
@@ -496,8 +505,15 @@ static void session(const struct input *in, struct conf *conf)
 		frames_s += (int)n;
 		if (++pass % 20 == 0) {
 			read_input(&now);
-			if (!same_input(&now, in))
+			if (!same_input(&now, in)) {
+				reopens = 0;
 				break;
+			}
+			if (va_stuck(in->hbr, kind, now_s() - t_pcm, reopens)) {
+				if (++reopens <= 5)	/* (a long pause: not a line every 30 s) */
+					say("high bit rate audio with no bitstream in it: capture opened again (%d)", reopens);
+				break;
+			}
 			if (read_conf(conf)) {
 				long t = va_delay_frames(in->rate, conf->delay_ms);
 

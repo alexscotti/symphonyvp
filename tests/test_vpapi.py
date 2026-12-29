@@ -731,6 +731,9 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(e['light_dark'], '1.0', 'any scene by default')
         s.change(lambda d: d['processor'].update(light_speed='very_slow', light_dark=40))
         self.assertEqual(engine(self.run)['light_dark'], '0.4')
+        self.assertEqual(engine(self.run)['light_deep'], '0')
+        s.change(lambda d: d['processor'].update(light_deep='on'))
+        self.assertEqual(engine(self.run)['light_deep'], '1')
         self.assertEqual((engine(self.run)['light_wait_s'], engine(self.run)['light_margin']), ('4', '0.05'))
         self.assertEqual((engine(self.run)['light_rest_s'], engine(self.run)['light_slack']), ('20', '0.2'))
         s.change(lambda d: d['processor'].update(light_speed='fast'))
@@ -754,6 +757,10 @@ class StoreTest(unittest.TestCase):
             f.write(f'0.5000 {time.time() - 10:.3f}\n')
         self.assertIsNone(lt.view('on')['applied'], 'an old report does not count')
         self.assertIsNone(lt.view('on')['timing'])
+        self.assertFalse(lt.view('on')['deep'])
+        with open(os.path.join(self.run, 'light_wanted'), 'w') as f:
+            f.write(f'0.1429 {time.time():.3f} 1\n')
+        self.assertEqual((lt.view('on')['deep'], lt.view('on')['wanted']), (True, 0.1429), 'a black picture')
 
     def applied_file(self):
         with open(os.path.join(self.run, 'light_applied')) as f:

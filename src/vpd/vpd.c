@@ -428,6 +428,7 @@ struct opts {
 	double light_slack;	/* a rise this share above the light can wait for the rest's end */
 	double light_cut_gap_s;	/* a cut to a darker scene lowers it at once, this long after the last change (0: cuts count for nothing) */
 	double light_cut_fall;	/* ... at this many stops a second */
+	double light_deep;	/* 1: a black picture lets the light go as far as it can (a second iris) */
 	double light_dark;	/* full light unless a scene needs less than this share (1: any) */
 	double light_delay_ms;	/* compensation starts this long after a level's command goes out (below 0: before) */
 	double light_lead_ms;	/* a level asked for now moves the light no sooner than this */
@@ -538,6 +539,7 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "light_cut_gap_s", &o->light_cut_gap_s, 0, 120 },
 		{ "light_cut_fall", &o->light_cut_fall, 0.05, 20 },
 		{ "light_dark", &o->light_dark, 0, 1 },
+		{ "light_deep", &o->light_deep, 0, 1 },
 		{ "light_delay_ms", &o->light_delay_ms, -1000, 2000 },
 		{ "light_lead_ms", &o->light_lead_ms, 0, 2000 },
 		{ "light_ramp_ms", &o->light_ramp_ms, 0, 4000 },
@@ -874,6 +876,8 @@ static struct {
 		int path_n;
 	} change[LIGHT_CHANGES];
 	int changes;
+	int deep, deep_told;		/* the picture is black, and will be for the look-ahead */
+	double black_since;
 	double base;			/* the share before them */
 	double ramp_ms;			/* how long the light takes to it (-1: not said, light_ramp_ms) */
 	double wanted, applied, floor;	/* shares of full light */
@@ -3568,18 +3572,21 @@ static void light_step(const struct opts *o, double need, int cut, double mono)
 				falling = 0;
 		}
 	}
-	if (fabs(light.wanted - light.published) > 0.005 || mono - light.published_t > 1) {
+	if (light.deep)
+		light.wanted = light.floor;
+	if (fabs(light.wanted - light.published) > 0.005 || light.deep != light.deep_told || mono - light.published_t > 1) {
 		struct timespec rt;
 		char tmp[128];
 		FILE *w;
 		clock_gettime(CLOCK_REALTIME, &rt);
 		snprintf(tmp, sizeof(tmp), "%s.tmp", LIGHT_WANTED);
 		if ((w = fopen(tmp, "w"))) {
-			fprintf(w, "%.4f %.3f\n", light.wanted, rt.tv_sec + rt.tv_nsec / 1e9);
+			fprintf(w, "%.4f %.3f %d\n", light.wanted, rt.tv_sec + rt.tv_nsec / 1e9, light.deep);
 			if (fclose(w) == 0)
 				rename(tmp, LIGHT_WANTED);
 		}
 		light.published = light.wanted;
+		light.deep_told = light.deep;
 		light.published_t = mono;
 	}
 }
@@ -3622,6 +3629,7 @@ static void light_configure(const struct opts *o)
 		light.on = on;
 		light.wanted = light.applied = 1;
 		light.published = -1;
+		light.deep = 0;
 		if (!on)
 			unlink(LIGHT_WANTED);
 		printf("vpd: light modulation %s\n", on ? "on" : "off");
@@ -4276,6 +4284,32 @@ static double level_at_capture(const struct opts *o, const struct pl_tone_map_fu
 			  curve_out(&ob, fn, st->src_peak, e->s_cavg, pq_to_nits(st->raw_peak_pq)));
 }
 
+/* A black picture: nothing in it above LIGHT_BLACK_NITS, now, for the last
+ * second, and in every frame the look-ahead holds (half a second at least).
+ * Nothing on the screen can show the light move then. */
+#define LIGHT_BLACK_NITS 1.0
+static int black_frame(const struct la_frame *w)
+{
+	return pq_to_nits(w->st.raw_peak_pq) <= LIGHT_BLACK_NITS;
+}
+
+static void light_black(const struct opts *o, const struct la_frame *x, const struct la *la, const struct hpr *held,
+			double mono)
+{
+	int black = o->light_deep > 0 && black_frame(x);
+	double ahead = (la->count + held->count) * light.frame_s;
+
+	if (!black)
+		light.black_since = 0;
+	else if (light.black_since <= 0)
+		light.black_since = mono;
+	for (unsigned int q = 0; black && q < la->count; q++)
+		black = black_frame(&la->w[(la->head + q) % LA_MAX]);
+	for (unsigned int q = 0; black && q < held->count; q++)
+		black = held->lvl[(held->head + q) % HPR_MAX] <= 0.02;
+	light.deep = black && ahead >= 0.5 && mono - light.black_since >= 1;
+}
+
 /* `held`: the frames captured after the window's, not in it yet (hpr). */
 static void la_drain(int fd, struct la *la, const struct hpr *held, const struct opts *o,
 		     const struct pl_tone_map_function *fn,
@@ -4324,6 +4358,7 @@ static void la_drain(int fd, struct la *la, const struct hpr *held, const struct
 			}
 			for (unsigned int q = 0; q < held->count; q++)
 				need = fmax(need, held->lvl[(held->head + q) % HPR_MAX]);
+			light_black(o, &x, la, held, mono);
 			light_step(o, need, cut, mono);
 		}
 		/* (the frame leaving is the next one shown, not the last: timed la->count

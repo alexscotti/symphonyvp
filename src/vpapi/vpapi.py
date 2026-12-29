@@ -568,6 +568,11 @@ PROCESSOR_SCHEMA = [
      'default': 100, 'when': {'light_mode': 'on'},
      'help': 'The light stays full unless a scene needs less than this much of it, and goes back to '
              'full in one move when the scene no longer does. Lower: only the darkest scenes dim it.'},
+    {'key': 'light_deep', 'group': 'LIGHT', 'label': 'Deep Black', 'type': 'choice',
+     'choices': [['off', 'Off'], ['on', 'Black pictures']], 'default': 'off', 'when': {'light_mode': 'on'},
+     'help': 'While the picture is black (a fade to black, a pause between scenes) the light goes as low as '
+             'the projector can, with a second iris that is too slow for anything seen. It needs Look-ahead '
+             'of half a second or more, to be back before the picture is.'},
     {'key': 'light_delay', 'group': 'LIGHT', 'label': 'Light Delay', 'type': 'number', 'unit': 'ms',
      'min': -500, 'max': 1000, 'step': 5, 'stops': list(range(-500, 1050, 50)), 'default': 150,
      'when': {'light_mode': 'on'},
@@ -829,6 +834,7 @@ class Light:
         a, at, _ = self._read(self.applied_path)
         now = self.clock()
         t, lv = self.timing(), self.levels
+        deep = (read_text(self.wanted_path) or '').split()[2:3] == ['1'] and wt is not None and now - wt < 3
         if lv.hold is not None:          # the positions themselves are asked for
             mode, w, wt = 'off', None, None
         if t:                            # full light first, then in turns
@@ -837,7 +843,7 @@ class Light:
         fresh = at is not None and now - at <= 5
         return {'mode': mode, 'wanted': w, 'wanted_age_s': round(now - wt, 2) if wt else None,
                 'applied': a if fresh else None, 'applied_age_s': round(now - at, 2) if at else None,
-                'lead_ms': light_lead(self.delay()), 'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
+                'deep': bool(deep and not t and lv.hold is None), 'lead_ms': light_lead(self.delay()), 'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
                 'controller': self.serial.view() if self.serial and self.serial.active() else None,
                 'timing': {'every_s': t['every_s'], 'low': t['low'], 'left_s': t['left_s'],
                            'report_ms': self.report_ms} if t else None}
@@ -1311,6 +1317,7 @@ class Store:
                  f"light_slack={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][5]}",
                  f"light_cut_gap_s={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][6]}",
                  f"light_cut_fall={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][7]}",
+                 f"light_deep={1 if self.data['processor'].get('light_deep') == 'on' else 0}",
                  f"light_dark={self.data['processor'].get('light_dark', 100) / 100}",
                  f"light_delay_ms={self.data['processor'].get('light_delay', 150)}",
                  f"light_lead_ms={light_lead(self.data['processor'].get('light_delay', 150))}",

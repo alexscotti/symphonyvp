@@ -749,9 +749,34 @@ class StoreTest(unittest.TestCase):
         s.change(lambda d: d['processor'].update(light_mode='on', light_delay=-90, light_delay_frames=4,
                                                  lookahead_unit='frames', lookahead=24))
         s.follow_rate(59.94)
-        self.assertEqual((engine(self.run)['light_delay_ms'], engine(self.run)['light_lead_ms']), ('-90', '290'))
+        self.assertEqual((engine(self.run)['light_delay_ms'], engine(self.run)['light_lead_ms']), ('-90', '200'))
         s.follow_rate(23.976)
-        self.assertEqual((engine(self.run)['light_delay_ms'], engine(self.run)['light_lead_ms']), ('-190', '390'))
+        self.assertEqual((engine(self.run)['light_delay_ms'], engine(self.run)['light_lead_ms']), ('-190', '200'))
+        self.assertEqual(engine(self.run)['light_cut_ahead_ms'], '400')
+
+    def test_light_at_scene_changes(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        s.change(lambda d: d['processor'].update(light_mode='on'))
+        self.assertEqual((engine(self.run)['light_cuts'], engine(self.run)['light_cut_gap_s']), ('0', '0'))
+        s.change(lambda d: d['processor'].update(light_when='cuts'))
+        self.assertEqual((engine(self.run)['light_cuts'], engine(self.run)['light_cut_gap_s']), ('1', '5'),
+                         'every speed takes notice of cuts then')
+        s.change(lambda d: d['processor'].update(light_speed='slowest'))
+        self.assertEqual(engine(self.run)['light_cut_gap_s'], '10')
+
+    def test_light_due_for_a_cut(self):
+        os.makedirs(self.run, exist_ok=True)
+        lt = vpapi.Light(self.run, clock=lambda: 1000.0)
+        lt.delay = lambda: -190
+        def wanted(text):
+            with open(os.path.join(self.run, 'light_wanted'), 'w') as f:
+                f.write(text)
+            return lt.view('on')
+        v = wanted('0.5 1000.000 0 1000.350\n')
+        self.assertEqual((v['due_ms'], v['lead_ms'], v['wanted']), (540, 390, 0.5))
+        self.assertIsNone(wanted('0.5 1000.000 0 0.000\n')['due_ms'], 'for no cut')
+        self.assertIsNone(wanted('0.5 1000.000 0 999.000\n')['due_ms'], 'past')
+        self.assertIsNone(wanted('0.5 1000.000 0\n')['due_ms'])
 
     def test_light_exchange(self):
         lt = vpapi.Light(self.run)

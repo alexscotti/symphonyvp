@@ -525,6 +525,8 @@ class SerialLight:
         t = self.table()
         self.wanted = min(1.0, max(float(v['wanted']), t.lowest))
         self.target = t.value_for(self.wanted)
+        if self.target != self.current and (v.get('due_ms') or 0) > 25:
+            return 0.02                          # a move for a cut: not before its time
         if self.target != self.current and now - self.sent >= self.conf('min_interval_ms') / 1000:
             self.move()
         elif now - self.reported >= self.REPORT_S:

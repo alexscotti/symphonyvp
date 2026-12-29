@@ -568,6 +568,12 @@ PROCESSOR_SCHEMA = [
      'default': 100, 'when': {'light_mode': 'on'},
      'help': 'The light stays full unless a scene needs less than this much of it, and goes back to '
              'full in one move when the scene no longer does. Lower: only the darkest scenes dim it.'},
+    {'key': 'light_when', 'group': 'LIGHT', 'label': 'Move Light', 'type': 'choice',
+     'choices': [['any', 'Any time'], ['cuts', 'At scene changes']], 'default': 'any', 'when': {'light_mode': 'on'},
+     'help': 'At scene changes: the light moves only with a cut, where it is hidden. It comes down at a cut '
+             'inside a scene that has been dark for some seconds, and goes back up at the cut to a brighter '
+             'one; between cuts only for a picture much brighter than the light allows, and for Deep Black. '
+             'It needs Look-ahead of about half a second.'},
     {'key': 'light_deep', 'group': 'LIGHT', 'label': 'Deep Black', 'type': 'choice',
      'choices': [['off', 'Off'], ['on', 'Black pictures']], 'default': 'off', 'when': {'light_mode': 'on'},
      'help': 'While the picture is black (a fade to black, a pause between scenes) the light goes as low as '
@@ -857,10 +863,20 @@ class Light:
         fresh = at is not None and now - at <= 5
         return {'mode': mode, 'wanted': w, 'wanted_age_s': round(now - wt, 2) if wt else None,
                 'applied': a if fresh else None, 'applied_age_s': round(now - at, 2) if at else None,
-                'deep': bool(deep and not t and lv.hold is None), 'lead_ms': light_lead(self.delay()), 'delay_ms': self.delay(), 'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
+                'deep': bool(deep and not t and lv.hold is None), 'lead_ms': light_lead(self.delay()), 'due_ms': self.due(now) if not t and lv.hold is None else None, 'delay_ms': self.delay(), 'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
                 'controller': self.serial.view() if self.serial and self.serial.active() else None,
                 'timing': {'every_s': t['every_s'], 'low': t['low'], 'left_s': t['left_s'],
                            'report_ms': self.report_ms} if t else None}
+
+    def due(self, now):
+        """In how many ms the command must go out for `wanted` to land on the
+        cut it is for; None when it is for none, or that is past."""
+        try:
+            at = float((read_text(self.wanted_path) or '').split()[3])
+        except (ValueError, IndexError):
+            return None
+        ms = round((at - now) * 1000 - self.delay())
+        return ms if at > 0 and 0 < ms < 5000 else None
 
     def set_applied(self, body, delay_ms=0):
         """A controller's report. `age_ms`: how long ago the projector took the
@@ -1080,6 +1096,15 @@ class LightLevels:
         self.wait(me, self.light.clock() + 2.0)
 
 
+def light_lands(delay_ms):
+    """How long after vpd asks for a level its picture can change at the
+    soonest: the announcement, then Light Delay."""
+    return light_lead(delay_ms) + round(delay_ms)
+
+
+CUT_SPARE_MS = 200       # a cut's move is asked for this much sooner still: the controller's polling, a slow first move
+
+
 def light_lead(delay_ms):
     """How long before it goes out a controller announces a command: the
     picture starts Light Delay after it, its curves are made a few frames
@@ -1296,6 +1321,10 @@ class Store:
         self.write_audio()
         p = self.active()
         low, high = SCENE[p['scene_cut']]
+        proc = self.data['processor']
+        speed, cuts = LIGHT_SPEED[proc.get('light_speed', 'slow')], proc.get('light_when') == 'cuts'
+        if cuts and not speed[6]:        # the speeds that take no notice of cuts
+            speed = LIGHT_SPEED['very_slow']
         lines = [f"display_peak={p['display_peak']}", f"display_black={p['display_black']}",
                  f"curve={p['curve']}", f"brightness={p['brightness']}", f"contrast={p['contrast']}",
                  f"knee={KNEE[p['knee']]}", f"percentile={p['peak_percentile']}",
@@ -1323,19 +1352,21 @@ class Store:
                  f"light={1 if self.data['processor'].get('light_mode') == 'on' else 0}",
                  f"light_max_area={self.data['processor'].get('light_max_area', 1)}",
                  f"light_strength={self.data['processor'].get('light_strength', 0.1)}",
-                 f"light_fall={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][0]}",
-                 f"light_hold={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][1]}",
-                 f"light_wait_s={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][2]}",
-                 f"light_margin={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][3]}",
-                 f"light_rest_s={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][4]}",
-                 f"light_slack={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][5]}",
-                 f"light_cut_gap_s={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][6]}",
-                 f"light_cut_fall={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][7]}",
-                 f"light_cut_dark_s={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][8]}",
+                 f"light_fall={speed[0]}",
+                 f"light_hold={speed[1]}",
+                 f"light_wait_s={speed[2]}",
+                 f"light_margin={speed[3]}",
+                 f"light_rest_s={speed[4]}",
+                 f"light_slack={speed[5]}",
+                 f"light_cut_gap_s={speed[6]}",
+                 f"light_cut_fall={speed[7]}",
+                 f"light_cut_dark_s={speed[8]}",
                  f"light_deep={1 if self.data['processor'].get('light_deep') == 'on' else 0}",
                  f"light_dark={self.data['processor'].get('light_dark', 100) / 100}",
                  f'light_delay_ms={self.light_delay()}',
-                 f'light_lead_ms={light_lead(self.light_delay())}',
+                 f'light_lead_ms={light_lands(self.light_delay())}',
+                 f'light_cut_ahead_ms={light_lands(self.light_delay()) + CUT_SPARE_MS}',
+                 f'light_cuts={int(cuts)}', 'light_cut_slack=0.4',
                  f"light_ramp_ms={self.data['processor'].get('light_ramp', 400)}",
                  f"lookahead={self.lookahead_frames()}"]
         os.makedirs(self.run_dir, exist_ok=True)

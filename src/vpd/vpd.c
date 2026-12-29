@@ -422,6 +422,8 @@ struct opts {
 	double light_hold;	/* the light falls only when the need is this share lower */
 	double light_wait_s;	/* ... and has been for this long (0: at once) */
 	double light_margin;	/* a change goes this share above the need, so the next small rise asks nothing */
+	double light_rest_s;	/* after a change none for this long, but for a rise of more than light_slack */
+	double light_slack;	/* a rise this share above the light can wait for the rest's end */
 	double light_delay_ms;	/* compensation starts this long after a reached level is reported */
 	double light_ramp_ms;	/* ... and moves to it over this long (the iris travels) */
 	double gain_min;	/* the lowest gain written (64 = 1.0; below it attenuates) */
@@ -525,6 +527,8 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "light_hold", &o->light_hold, 0, 0.9 },
 		{ "light_wait_s", &o->light_wait_s, 0, LIGHT_WAIT_MAX },
 		{ "light_margin", &o->light_margin, 0, 0.5 },
+		{ "light_rest_s", &o->light_rest_s, 0, 120 },
+		{ "light_slack", &o->light_slack, 0, 0.5 },
 		{ "light_delay_ms", &o->light_delay_ms, 0, 2000 },
 		{ "light_ramp_ms", &o->light_ramp_ms, 0, 4000 },
 		{ "gain_min", &o->gain_min, VP_TM_GAIN_MIN, VP_TM_GAIN_ONE },
@@ -3448,7 +3452,7 @@ static void light_step(const struct opts *o, double need, double mono)
 	static int falling;
 	/* The most needed in each quarter second of the last LIGHT_WAIT_MAX. */
 	static struct { long q; double need; } past[4 * LIGHT_WAIT_MAX + 2];
-	static double since;
+	static double since, moved, goal;	/* moved: when the light last changed */
 	const int np = sizeof(past) / sizeof(past[0]);
 	long q = (long)(mono * 4);
 	double low = target;
@@ -3465,17 +3469,28 @@ static void light_step(const struct opts *o, double need, double mono)
 		if (past[i].q <= q && past[i].q >= q - (long)(o->light_wait_s * 4))
 			low = fmax(low, past[i].need);
 	low = fmin(1, low * (1 + o->light_margin));
+	int resting = o->light_rest_s > 0 && moved > 0 && mono - moved < o->light_rest_s;
 	if (target > light.wanted) {
-		light.wanted = fmin(1, target * (1 + o->light_margin));
+		/* a small rise waits for the end of the rest (its brightest are
+		 * compressed a little until then); it also ends a fall */
+		if (!resting || target > light.wanted * (1 + o->light_slack)) {
+			light.wanted = fmin(1, target * (1 + o->light_margin));
+			moved = mono;
+		}
 		falling = 0;
-	} else if (low < light.wanted &&
-		   (falling || (low < light.wanted * (1 - o->light_hold) && mono - since >= o->light_wait_s))) {
-		falling = 1;
-		light.wanted = fmax(low, light.wanted * pow(2, -o->light_fall * dt));
-		if (light.wanted <= low * 1.001)
-			falling = 0;
-	} else {
-		falling = 0;
+	} else if (falling || (!resting && low < light.wanted * (1 - o->light_hold) &&
+			       mono - since >= o->light_wait_s)) {
+		/* with a rest, one move to the level it began for: following the
+		 * need further down would keep the light moving */
+		if (!falling || o->light_rest_s <= 0)
+			goal = low;
+		falling = goal < light.wanted;
+		if (falling) {
+			light.wanted = fmax(goal, light.wanted * pow(2, -o->light_fall * dt));
+			moved = mono;
+			if (light.wanted <= goal * 1.001)
+				falling = 0;
+		}
 	}
 	if (fabs(light.wanted - light.published) > 0.005 || mono - light.published_t > 1) {
 		struct timespec rt;

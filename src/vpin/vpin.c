@@ -1069,11 +1069,51 @@ static double now_s(void)
 static struct fstamp osd_stamp;
 static long fp_shift;		/* frame packing out: the picture's shift in eye lines */
 
+/* The light timing pattern (vpapi's Light): a patch over the layer vposd drew,
+ * one colour at the projector's full light and another at low light. vposd
+ * says where and which ("x y w h argb argb"); vpapi says when it changes
+ * ("<0|1> <realtime s>": Light Delay after the projector took a level). Drawn
+ * here, at that moment: a whole layer from vposd would come late and unevenly. */
+#define OSD_TIMING "/run/symphonyvp/osd_timing"
+#define LIGHT_FLIP "/run/symphonyvp/light_flip"
+static struct {
+	int have, x, y, w, h;
+	uint32_t colour[2];
+	int state;			/* the colour drawn */
+	int pending, next;
+	double when;
+	struct fstamp patch, flip;
+} timing;
+
+/* The second eye's first line (0: a buffer that is not both eyes high). */
+static int fb_eye2(void)
+{
+	return out_3d == 1 && fp_eye && 2 * fp_eye + fp_gap <= (int)drm_fb_h ? fp_eye + fp_gap : 0;
+}
+
+static void fb_dirty(void)
+{
+	struct drm_mode_fb_dirty_cmd dirty = { .fb_id = drm_fb_id };
+	ioctl(drm_fd, DRM_IOCTL_MODE_DIRTYFB, &dirty);		/* where a driver needs it */
+}
+
+static void timing_draw(void)
+{
+	int eye2 = fb_eye2();
+
+	if (!timing.have || !drm_fb_map)
+		return;
+	osd_fill(drm_fb_map, drm_fb_pitch, drm_fb_w, drm_fb_h, timing.x, timing.y, timing.w, timing.h,
+		 timing.colour[timing.state]);
+	if (eye2)
+		osd_fill(drm_fb_map, drm_fb_pitch, drm_fb_w, drm_fb_h, timing.x, timing.y + eye2, timing.w,
+			 timing.h, timing.colour[timing.state]);
+}
+
 static void osd_apply(int force)
 {
 	int px = osd_px, py = osd_py, pw = osd_pw, ph = osd_ph, my = osd_my, mh = osd_mh;
-	/* the second eye's first line (0: a buffer that is not both eyes high) */
-	int eye2 = out_3d == 1 && fp_eye && 2 * fp_eye + fp_gap <= (int)drm_fb_h ? fp_eye + fp_gap : 0;
+	int eye2 = fb_eye2();
 	int changed = file_changed(OSD_FILE, &osd_stamp);
 
 	if (!drm_fb_map || (!force && !changed))
@@ -1112,18 +1152,60 @@ static void osd_apply(int force)
 	if (f)
 		fclose(f);
 	osd_px = px; osd_py = py; osd_pw = pw; osd_ph = ph; osd_my = my; osd_mh = mh;
-	struct drm_mode_fb_dirty_cmd dirty = { .fb_id = drm_fb_id };
-	ioctl(drm_fd, DRM_IOCTL_MODE_DIRTYFB, &dirty);		/* where a driver needs it */
+	timing_draw();
+	fb_dirty();
 }
 
-/* Sleep `ms`, applying a changed menu every 20 ms meanwhile. */
+/* The light timing files, when they changed. */
+static void timing_poll(void)
+{
+	char s[96] = "";
+
+	if (file_changed(OSD_TIMING, &timing.patch)) {
+		int had = timing.have;
+
+		timing.have = read_file(OSD_TIMING, s, sizeof(s)) == 0 &&
+			      sscanf(s, "%d %d %d %d %x %x", &timing.x, &timing.y, &timing.w, &timing.h,
+				     &timing.colour[0], &timing.colour[1]) == 6;
+		if (had || timing.have)
+			osd_apply(1);		/* the patch on, or off, the layer */
+	}
+	if (file_changed(LIGHT_FLIP, &timing.flip)) {
+		timing.pending = read_file(LIGHT_FLIP, s, sizeof(s)) == 0 &&
+				 sscanf(s, "%d %lf", &timing.next, &timing.when) == 2;
+		timing.next = !!timing.next;
+		if (!timing.pending)
+			timing.state = 0;	/* a new test starts at full light */
+	}
+}
+
+/* Sleep `ms`, applying a changed menu every 20 ms meanwhile, and the light
+ * timing patch's change at its own moment. */
 static void osd_wait(int ms)
 {
-	struct timespec t = { 0, 20 * 1000000L };
-
 	for (int waited = 0; waited < ms && !stop_requested; waited += 20) {
+		struct timespec t = { 0, 20 * 1000000L };
+		long ns = -1;
+
+		timing_poll();
 		osd_apply(0);
+		if (timing.pending) {
+			struct timespec rt;
+
+			clock_gettime(CLOCK_REALTIME, &rt);
+			ns = flip_sleep_ns(timing.when, rt.tv_sec + rt.tv_nsec / 1e9, 0.020);
+			if (ns >= 0)
+				t.tv_nsec = ns;
+		}
 		nanosleep(&t, NULL);
+		if (ns >= 0) {
+			timing.pending = 0;
+			timing.state = timing.next;
+			if (timing.have) {
+				timing_draw();
+				fb_dirty();
+			}
+		}
 	}
 }
 

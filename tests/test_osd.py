@@ -518,6 +518,29 @@ class MenuPagesTest(unittest.TestCase):
                 x, y, w, h = map(int, f.readline().split())
         self.assertGreater(w * h, 0, 'something drawn')
 
+    def test_light_timing_pattern(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = vposd.Painter(d)
+            pat, timing = os.path.join(d, 'pattern.json'), os.path.join(d, 'osd_timing')
+            with open(pat, 'w') as f:
+                json.dump({'kind': 'light_timing', 'until': time.time() + 60}, f)
+            p.draw(self.m, {}, False)
+            with open(timing) as f:
+                x, y, w, h, full, low = f.read().split()
+            x, y, w, h = int(x), int(y), int(w), int(h)
+            self.assertEqual((x + w / 2, y + h / 2), (960, 540), 'centred')
+            self.assertNotEqual(full, low)
+            with open(os.path.join(d, 'osd'), 'rb') as f:
+                self.assertEqual(f.readline(), b'0 0 1920 1080\n', 'the whole screen')
+                px = f.read()
+            at = lambda cx, cy: px[(cy * 1920 + cx) * 4:][:4][::-1].hex()
+            self.assertEqual((at(x, y), at(x + w - 1, y + h - 1)), (full, full), 'the patch as at full light')
+            grey = at(0, 0)
+            self.assertEqual((at(x - 1, y), at(x + w, y), at(x, y - 1), at(x, y + h)), (grey,) * 4, 'on grey')
+            os.unlink(pat)
+            p.draw(self.m, {}, False)
+            self.assertFalse(os.path.exists(timing), 'gone with the pattern')
+
     def test_system(self):
         self.go('System')
         rows = self.m.rows()

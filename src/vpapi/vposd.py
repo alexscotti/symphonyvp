@@ -932,6 +932,25 @@ def read_pattern(path):
     return d if d.get('until', 0) > time.time() else None
 
 
+# The light_timing pattern: a patch on grey (the grey shows the light, the
+# patch the picture) that vpin fills with one colour or the other at the moment
+# vpapi names (run/light_flip), since a whole layer takes too long to draw.
+TIMING_GREY = 55                         # %
+TIMING_COLOURS = ((205, 120, 0), (0, 110, 255))      # full light, low light
+
+
+def timing_rect(W, H):
+    """The patch: x, y, w, h."""
+    w, h = int(W * 0.4) & ~1, int(H * 0.4) & ~1
+    return (W - w) // 2 & ~1, (H - h) // 2, w, h
+
+
+def timing_text(W, H):
+    """What vpin needs of the patch: its place and its two colours (ARGB)."""
+    return ('%d %d %d %d' % timing_rect(W, H) +
+            ''.join(' ff%02x%02x%02x' % c for c in TIMING_COLOURS) + '\n')
+
+
 def draw_pattern(img, p):
     """A test pattern filling the image (levels are % of full code value)."""
     W, H = img.size
@@ -945,6 +964,11 @@ def draw_pattern(img, p):
         f = (p.get('size', 10) / 100) ** 0.5
         w, h = W * f, H * f
         d.rectangle([(W - w) / 2, (H - h) / 2, (W + w) / 2, (H + h) / 2], fill=(v(level),) * 3 + (255,))
+    elif kind == 'light_timing':
+        g = v(TIMING_GREY)
+        d.rectangle([0, 0, W, H], fill=(g, g, g, 255))
+        x, y, w, h = timing_rect(W, H)
+        d.rectangle([x, y, x + w - 1, y + h - 1], fill=TIMING_COLOURS[0] + (255,))
     elif kind == 'ramp':
         for i in range(21):
             g = v(i * 5)
@@ -1127,6 +1151,7 @@ class Painter:
     def __init__(self, run_dir, font_dirs=()):
         self.path = os.path.join(run_dir, 'osd')
         self.pattern_path = os.path.join(run_dir, 'pattern.json')
+        self.timing_path = os.path.join(run_dir, 'osd_timing')
         self.messages_path = os.path.join(run_dir, 'osd_draw.json')
         self.size_path = os.path.join(run_dir, 'osd_size')
         self.lut_state_path = LUT3D_STATE
@@ -1241,13 +1266,23 @@ class Painter:
             x, y = bbox[0] & ~1, bbox[1]
             crop = encode_layer(img.crop((x, y, bbox[2], bbox[3])), enc)
             data = f'{x} {y} {crop.width} {crop.height}\n'.encode() + crop.tobytes('raw', 'BGRA')
-        if data == self.last:
-            return
-        self.last = data
-        tmp = self.path + '.tmp'
-        with open(tmp, 'wb') as f:
+        timing = pattern and pattern.get('kind') == 'light_timing' and not show_menu
+        if not timing:                   # before the layer: vpin draws the patch over it
+            try:
+                os.unlink(self.timing_path)
+            except FileNotFoundError:
+                pass
+        if data != self.last:
+            self.last = data
+            self.replace(self.path, data)
+        if timing:
+            self.replace(self.timing_path, timing_text(W, H).encode())
+
+    @staticmethod
+    def replace(path, data):
+        with open(path + '.tmp', 'wb') as f:
             f.write(data)
-        os.replace(tmp, self.path)
+        os.replace(path + '.tmp', path)
 
     def draw_message(self, d, m, u, area):
         f = self.font(max(8, int(m['font_size'] * u)))

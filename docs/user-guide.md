@@ -371,15 +371,25 @@ controller drives it.
 | Max Compressed Area | At most this much of the picture (0.25 to 5 %, default 1 %) may be brighter than the dimmed light allows. Those pixels are tone mapped into the dimmer light, never clipped; a large bright area keeps the light up. |
 | Strength | How much those pixels may be compressed in all, in % of the picture x stops (0.1, the default, to 2). Higher: deeper blacks, dimmer small highlights. |
 | Light Speed | How readily the light comes down. Slow (the default) waits for a clearly darker picture and dims gently, so changes are hardest to see; Fast follows the picture closely. The light always rises at once, so highlights are never held back. |
-| Light Delay | How long after the controller reports a new level the picture's compensation starts (0 to 600 ms, default 150), for a projector that reaches the level a moment after it reports it. |
+| Light Delay | How long after the projector takes a new level its light starts to change (0 to 1000 ms, default 150): the picture's compensation starts then. Set it with **Display > Light timing**, below. |
 | Light Ramp | How long the compensation takes to move to the new level (0 to 800 ms, default 400), to follow an iris that travels rather than jumps. 0: at once. |
 | Lowest Light | The least light the projector can give, in % of full: its iris closed as far as it goes, or its lowest laser level. The box never asks for less, and it keeps for the highlights the precision it would spend on levels the projector cannot reach. Unknown (the default): down to 20 nits of white. |
 
 The defaults were set by eye on a JVC RS540 (a lamp projector with a
-mechanical iris). Tune Light Delay and Light Ramp on your projector until a
-change of level does not show: on a dark scene, watch for a brightness step
-when the light moves. The Light section shows the level wanted and the level
+mechanical iris). The Light section shows the level wanted and the level
 reached.
+
+**Set Light Delay by eye**, with **Display > Light timing** on the web page.
+Start shows a coloured patch on grey, and every few seconds dims or brightens
+the projector's light and changes the patch's colour. Adjust the latency while
+it runs, until the light starts to change at the moment the colour does: raise
+it when the colour changes first, lower it when the light does. The value is
+Light Delay, saved as you change it. The test works with Light Modulation Off,
+ends with Stop, the remote's Back key or by itself after 15 minutes, and needs
+the controller that drives the projector to be running.
+
+Then tune Light Ramp until a change of level does not show: on a dark scene,
+watch for a brightness step when the light moves.
 
 ## Screen
 

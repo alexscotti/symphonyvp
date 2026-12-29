@@ -77,7 +77,7 @@ function render() {
   if (state.page === 'profiles') renderProfiles();
   if (state.page === 'setup') renderSetup();
   if (state.page === 'system') renderSystem();
-  if (state.page === 'display') { loadPattern(); loadOsd(); }
+  if (state.page === 'display') { loadPattern(); loadOsd(); loadTiming(); }
   if (state.page === 'recorder') { loadRecord(); if (state.replay) drawReplay(state.replay); }
 }
 
@@ -173,7 +173,7 @@ async function loadPattern() {
 }
 
 function renderPattern(p) {
-  const names = { window: 'Window', field: 'Full field', ramp: 'Grey ramp', bars: 'Colour bars' };
+  const names = { window: 'Window', field: 'Full field', ramp: 'Grey ramp', bars: 'Colour bars', light_timing: 'Light timing' };
   const on = p && p.kind;
   $('#pat-state').hidden = !on;
   $('#pat-state').textContent = on ? `Showing: ${names[p.kind]}${p.kind === 'window' || p.kind === 'field' ? `, level ${p.level} %` : ''}` +
@@ -182,6 +182,55 @@ function renderPattern(p) {
 
 async function showPattern(body) {
   try { renderPattern(await api('PUT', '/api/pattern', body)); } catch (err) { toast(err.message); }
+}
+
+// Light timing (Display page): the light_timing pattern, and Light Delay set while it runs.
+async function loadTiming() {
+  try { renderTiming(await api('GET', '/api/light')); } catch { /* the box is not answering */ }
+}
+
+function timingDelay() { return state.ltDelay ?? state.settings.processor.light_delay; }
+
+function renderTiming(lt) {
+  if (lt) state.light = lt;
+  const t = state.light?.timing, v = timingDelay();
+  $('#lt-range').value = v;
+  if (document.activeElement !== $('#lt-delay')) $('#lt-delay').value = v;
+  $('#lt-stop').disabled = !t;
+  const box = $('#lt-state');
+  box.hidden = !t;
+  if (!t) return;
+  const words = [];
+  if (state.light.applied == null) words.push('Waiting for the projector: no controller has reported a light level yet.');
+  else {
+    words.push(`Running. Projector light: ${Math.round(state.light.applied * 100)} %.`);
+    if (t.report_ms != null && v < t.report_ms) {
+      words.push(`The box hears of each change ${t.report_ms} ms after the projector takes it, so a latency below that has no effect.`);
+    }
+  }
+  if (state.settings.processor.light_mode !== 'on') words.push('Light Modulation is Off in Setup: the latency is used once it is On.');
+  words.push(`Ends in ${Math.ceil(t.left_s / 60)} min.`);
+  box.textContent = words.join(' ');
+}
+
+// One save at a time, the newest value last, however fast the slider moves.
+async function setTiming(value) {
+  const v = Math.max(0, Math.min(1000, Math.round(Number(value) / 5) * 5));
+  if (!Number.isFinite(v)) return;
+  state.ltDelay = v;
+  renderTiming();
+  if (state.ltSaving) return;
+  state.ltSaving = true;
+  try {
+    let sent;
+    do {
+      sent = state.ltDelay;
+      state.settings = await api('PATCH', '/api/processor', { light_delay: sent });
+    } while (state.ltDelay !== sent);
+  } catch (err) { toast(err.message); }
+  state.ltSaving = false;
+  state.ltDelay = null;
+  renderTiming();
 }
 
 // On-screen messages (Display page): the box's areas and what they show.
@@ -976,6 +1025,16 @@ async function main() {
     if (!await confirmDialog(`Delete the area "${state.osdArea}"? A controller showing text in it gets an error.`, 'Delete')) return;
     try { state.osdArea = null; renderOsd(await api('DELETE', `/api/osd/areas/${encodeURIComponent($('#osd-area').value)}`)); } catch (err) { toast(err.message); }
   });
+  $('#lt-start').addEventListener('click', async () => {
+    await showPattern({ kind: 'light_timing', every_s: Number($('#lt-every').value), low: Number($('#lt-low').value) });
+    loadTiming();
+  });
+  $('#lt-stop').addEventListener('click', async () => { renderPattern(await api('DELETE', '/api/pattern').catch(() => null)); loadTiming(); });
+  $('#lt-range').addEventListener('input', e => setTiming(e.target.value));
+  $('#lt-delay').addEventListener('change', e => { setTiming(e.target.value); e.target.value = timingDelay(); });
+  $('#lt-less').addEventListener('click', () => setTiming(timingDelay() - 5));
+  $('#lt-more').addEventListener('click', () => setTiming(timingDelay() + 5));
+  setInterval(() => { if (!document.hidden && state.page === 'display') loadTiming(); }, 1000);
   $('#pat-stop').addEventListener('click', async () => { renderPattern(await api('DELETE', '/api/pattern').catch(() => null)); });
   $('#sys-reboot').addEventListener('click', async () => {
     if (!await confirmDialog('Restart the box? The picture stops for about a minute.', 'Restart')) return;

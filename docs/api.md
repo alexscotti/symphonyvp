@@ -24,7 +24,7 @@ controller can browse for that service instead of using the name.
 |---|---|
 | `GET /api/info` | `api_version`, `version` (firmware), `model` |
 | `GET /api/schema` | every setting a UI may show: `processor` and `profile` lists, `groups` (order). Each entry: `key`, `label`, `group`, `type` (`number`, `choice`, `text`), `default`, and `min`/`max`/`step` (+ `stops` for button UIs) or `choices` (`[value, label]`), optional `unit`, `help`, `when` (`{key: value}`: shown only then) |
-| `GET /api/light` | Light Modulation (see LIGHT below): `mode` (`on`/`off`), `wanted` (the share of full light the box wants, 0 to 1), `wanted_age_s`, `applied` (the share last reported, or null when no report came in the last 5 s), `applied_age_s` |
+| `GET /api/light` | Light Modulation (see LIGHT below): `mode` (`on`/`off`), `wanted` (the share of full light the box wants, 0 to 1), `wanted_age_s`, `applied` (the share last reported, or null when no report came in the last 5 s), `timing` (null, or while the `light_timing` pattern shows: `every_s`, `low`, `left_s`, and `report_ms`, how long after the projector took the last change its report arrived; `mode` then reads `on` whatever the setting, and `wanted` goes between 1 and `low`), `applied_age_s` |
 | `GET /api/settings` | `processor`, `profiles` (each: `id`, `name` + every profile key), `active_profile`, `can_undo` |
 | `GET /api/status` | `api_version`, `version`, `processing`, `setting` and `compare_s` (see PROCESSING below), `lookahead` (`frames`, `ms`: 0 during a `POST /api/lowlatency`; `sdr_low_latency`: true while the `sdr_low_latency` setting holds nothing for an SDR input), `low_latency_s` (seconds of it left, 0: none), `geometry` (as `GET /api/geometry`), `input` (`present`, `source` (what the source says it is, or null: see [For a player](#for-a-player-feeding-the-box)), `width`, `height`, `rate`, `colour_format`, `depth` (bits a component on the link: 12 for YUV422, which HDMI always carries at 12; a progressive 2D YUV422 picture keeps all 12 into the processing, unless it is above 1920x1080 with a width that is not a multiple of 6 (4096 wide); that and any other format 10), `eotf` PQ/HLG/SDR (PQ for Dolby Vision of either kind, which carries no HDR infoframe), `dolby_vision`, `lldv` (Dolby Vision low latency: PQ video the source mapped to the target in the EDID's Dolby Vision block, `lldv_target_nits`), `dolby_vision_picture` (only for a Dolby Vision input that is not low latency, once known: `ok` when the metadata inside its picture is read whole, `damaged` when the source still sends the picture through a conversion after the input was re-announced, `no_metadata` when frames with metadata came and have stopped: none for 2 seconds now, the last read still in use), `hdr10plus` (the source signals HDR10+: an HDR10 picture with each scene's own figures beside it, which the tone mapping uses), `hdr10plus_figures` (with `hdr10plus`, once known: `ok` while frames arrive with figures the box takes, `unusable` while every packet fails its checksum, as a Dune Real Vision 4K's do; the picture is then mapped as HDR10), `frame_packed` (frame packed 3D: 1080p, 720p, 576p or 480p with both eyes and the space between them), `three_d` (3D of any kind the source names, side by side and top and bottom too; null: not known), `colorimetry` (the colours the source names: `none` (not said), `bt601`, `bt709`, `bt2020`, `xvycc601`, `xvycc709`, `sycc601`, `opycc601`, `oprgb` or `other`; null: not known), and when the source sends HDR static metadata `max_cll`, `max_fall`, `mastering_peak`, `mastering_black` (nits)), `output` (`mode`, `colour_format`, `depth`, `signal` as the transmitter reports its EOTF, `colorimetry`, `frame_packing`; sent as an `output` event when it changes), `aspect` (as `GET /api/aspect`), `source_direct` (null unless the active profile's `output_mode` is `source` and the processing is not bypassed; else what the picture on the input is sent as: `dolby_vision` (a standard Dolby Vision picture passed on as one), `hdr10plus` (an HDR10+ input, each frame's packet sent with it), `as_input` (anything else: HDR10 as HDR10, SDR as SDR), `none` (no picture)), `restart` (as in `GET /api/restart`: the box restarted itself and nobody has dismissed it yet; null otherwise), `engine_running`, and while it runs `engine`: `frame`, `fps` (frames shown a second) and `lost` (measurement records the engine missed because it was slow; the few frames a minute the black bar search measures through another window are neither), `scene_cuts`, `curve_applied` (share of frames that got the engine's curve; `lost`, `scene_cuts` and `curve_applied` are of the last 2 seconds or so, not totals), `frame_peak_nits`, `frame_avg_nits` (above black), `smoothed_peak_nits`, `source_peak_nits`, `picture_share` (non-black share), `curve`, `display_peak`, `display_black`, `display_gamma` (the gamma the display is set to: `2.2`, the default, `2.4` or `bt1886`, which uses `display_peak` and `display_black`; the output curve follows it from the next frame), `output_curve` (`normal`/`scaled`), `output_scale`, `gamut` (`bt2020`, `p3`, `bt709`: what the 3D table maps the colours into; `bt2020`: no table) and `gamut_map`, `dark_boost_ev` (the Dark Scene Boost on the frame now, stops), `curve_source` (`lookahead`: `lut_out`, `smoothed_peak_nits`, `source_peak_nits` and `dark_boost_ev` are those of the curve made ahead for the frame now; `reacting`: of the curve made as it is shown), `hist` (128 bins of max(R,G,B), PQ-uniform: bin i = PQ [i/128, (i+1)/128)), `lut_in_nits` and `lut_out` (the curve's 149 points: input nits, output as a share of display white) |
 | | `measured`: the part of the frame the brightness is measured in (`left`, `right`, `top`, `bottom` in frame pixels, `width`, `height`) and the black `bars` found (`top`, `bottom`, `left`, `right`), when the processor reports them |
@@ -43,7 +43,7 @@ controller can browse for that service instead of using the name.
 
 | | |
 |---|---|
-| `PUT /api/light` | `{"applied": share}`, 0 < share <= 1: the share of full light the projector reached. Report it after each change and at least every few seconds: after 5 s without a report the box makes the picture for full light again |
+| `PUT /api/light` | `{"applied": share}`, 0 < share <= 1: the share of full light the projector reached. Optional `age_ms`: how long ago the projector took that level (acknowledged the command), in ms; without it, the moment of the report counts. Light Delay runs from there, so send it with a new level and report at once: a controller that polls, and says no age, times the picture unevenly. Report it after each change and at least every few seconds: after 5 s without a report the box makes the picture for full light again |
 | `PATCH /api/profiles/{id}` | `{key: value, ...}`, any profile keys and `name`; all or nothing |
 | `POST /api/profiles` | `{"copy_from": id?, "name": text?}`: a new profile (a copy, or defaults); answers 201 with `created`. 404 when `copy_from` names no profile, 400 for a blank name or one over 40 characters |
 | `DELETE /api/profiles/{id}` | not the last one; deleting the active profile activates the first remaining |
@@ -67,7 +67,7 @@ controller can browse for that service instead of using the name.
 | `POST /api/remote/pair` | `{"mac": "AA:BB:..."}`: pair a device the scan found |
 | `DELETE /api/remote/<mac>` | forget a paired remote |
 | `GET /api/pattern` | the test pattern showing: `kind` (null: none), `level`, `size`, `left_s` |
-| `PUT /api/pattern` | `{"kind": "window"\|"field"\|"ramp"\|"bars", "level": 0-100, "size": 1-100}`: a test pattern over the picture, in the box's output signal (window: a centred patch of `size` % of the screen at `level` % on black; field: the whole screen at `level` %; ramp: 0-100 % in 21 steps; bars: 75 % colour bars). Ends after 15 min, or from the remote's Back key |
+| `PUT /api/pattern` | `{"kind": "light_timing", "every_s": 2-10 (3), "low": 10-90 (50)}`: the Light timing test (a patch that changes colour with the projector's light; see LIGHT below). Or `{"kind": "window"\|"field"\|"ramp"\|"bars", "level": 0-100, "size": 1-100}`: a test pattern over the picture, in the box's output signal (window: a centred patch of `size` % of the screen at `level` % on black; field: the whole screen at `level` %; ramp: 0-100 % in 21 steps; bars: 75 % colour bars). Ends after 15 min, or from the remote's Back key |
 | `DELETE /api/pattern` | end the test pattern |
 | `GET /api/osd` | on-screen messages: `areas`, `showing`, `anchors` (see [On-screen messages](#on-screen-messages)) |
 | `POST /api/osd/show` | `{"area", "text", "seconds"}`: show text in an area (see [On-screen messages](#on-screen-messages)) |
@@ -406,8 +406,9 @@ LIGHT, Light Modulation (experimental): `light_mode` (`off`, the default, or
 dimmed light: 0.25, 0.5, 1 (default), 2, 5), `light_strength` (% of the
 picture x stops those pixels may be compressed in all: 0.1 (default), 0.25,
 0.5, 1, 2), `light_speed` (`slow`, the default, `medium`, `fast`: how readily
-the light comes down; it always rises at once), `light_delay` (ms after a
-report before the compensation starts: 0 to 600 in steps of 50, default 150),
+the light comes down; it always rises at once), `light_delay` (ms from the
+projector taking a level, `PUT /api/light` `age_ms`, to the start of the
+compensation: 0 to 1000 in steps of 5, default 150),
 `light_ramp` (ms the compensation takes to reach the new level: 0, 100, 200,
 300, 400 (default), 600, 800), `light_min` (% of full light: the least the
 projector can give; 0, the default, unknown: the box then allows down to 20
@@ -417,6 +418,14 @@ iris and reports the share it reached (`PUT /api/light`), and each frame is
 tone mapped for that light. A controller maps shares to device values with a
 table it measures (the light at each value over the light at full) and rounds
 up, never giving less light than wanted.
+
+To set `light_delay`, show the `light_timing` pattern (`PUT /api/pattern`, or
+Light timing on the Display page). The box asks for full light and `low` % in
+turns through the same exchange, whatever `light_mode` is, and changes the
+patch's colour `light_delay` after the projector took each level. Change
+`light_delay` (`PATCH /api/processor`) while it runs, until the colour and the
+light change together; each change of the pattern uses the value of that
+moment. The controller needs nothing new for it.
 
 When what the input presents changes, the box re-announces it (a hot-plug
 pulse), and the source reads the new EDID; otherwise it never does by itself,

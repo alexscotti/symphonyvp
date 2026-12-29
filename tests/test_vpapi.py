@@ -678,6 +678,73 @@ class StoreTest(unittest.TestCase):
         with open(os.path.join(self.run, 'light_applied'), 'w') as f:
             f.write(f'0.5000 {time.time() - 10:.3f}\n')
         self.assertIsNone(lt.view('on')['applied'], 'an old report does not count')
+        self.assertIsNone(lt.view('on')['timing'])
+
+    def applied_file(self):
+        with open(os.path.join(self.run, 'light_applied')) as f:
+            return [float(x) for x in f.read().split()]
+
+    def test_light_report_age(self):
+        os.makedirs(self.run, exist_ok=True)
+        now = [1000.0]
+        lt = vpapi.Light(self.run, clock=lambda: now[0])
+        lt.set_applied({'applied': 1.0})
+        self.assertEqual(self.applied_file(), [1.0, 1000.0, 1000.0], 'no age: taken when reported')
+        now[0] = 1001.0
+        lt.set_applied({'applied': 0.5, 'age_ms': 60})
+        self.assertEqual(self.applied_file(), [0.5, 1001.0, 1000.94], 'taken 60 ms before the report')
+        now[0] = 1001.25
+        lt.set_applied({'applied': 0.5})
+        self.assertEqual(self.applied_file(), [0.5, 1001.25, 1000.94], 'reported again: still taken then')
+        for bad in (-1, True, '5', float('nan')):
+            with self.assertRaises(ValueError):
+                lt.set_applied({'applied': 0.5, 'age_ms': bad})
+
+    def test_light_delay_in_steps_of_5(self):
+        e = vpapi.PROC_BY_KEY['light_delay']
+        self.assertEqual(vpapi.check_value(e, 183), 185)
+        self.assertEqual([vpapi.check_value(e, n) for n in range(0, 650, 50)], list(range(0, 650, 50)),
+                         'every value stored before is still one')
+        with self.assertRaises(ValueError):
+            vpapi.check_value(e, 1005)
+
+    def test_light_timing(self):
+        os.makedirs(self.run, exist_ok=True)
+        now = [1000.0]
+        lt = vpapi.Light(self.run, clock=lambda: now[0])
+        flip = os.path.join(self.run, 'light_flip')
+
+        def flipped():
+            with open(flip) as f:
+                return f.read().split()
+        with open(flip, 'w') as f:
+            f.write('1 5.0\n')
+        lt.pattern.set({'kind': 'light_timing', 'every_s': 3, 'low': 40})
+        self.assertFalse(os.path.exists(flip), 'an earlier test leaves no colour behind')
+        v = lt.view('off')
+        self.assertEqual((v['mode'], v['wanted'], v['wanted_age_s']), ('on', 1.0, 0), 'asked for with the setting off')
+        lt.set_applied({'applied': 1.0}, 150)
+        now[0] = 1003.1
+        self.assertEqual(lt.view('off')['wanted'], 0.4)
+        now[0] = 1003.2
+        lt.set_applied({'applied': 0.44, 'age_ms': 50}, 150)
+        self.assertEqual(flipped(), ['1', '1003.300'], 'Light Delay after the projector took it')
+        self.assertEqual(lt.view('off')['timing']['report_ms'], 50)
+        now[0] = 1003.5
+        lt.set_applied({'applied': 0.44, 'age_ms': 350}, 700)
+        self.assertEqual(flipped(), ['1', '1003.300'], 'the same level again changes nothing')
+        now[0] = 1006.1
+        self.assertEqual(lt.view('off')['wanted'], 1.0)
+        lt.set_applied({'applied': 1.0, 'age_ms': 20}, 700)
+        self.assertEqual(flipped(), ['0', '1006.780'], 'the delay as set now')
+        lt.pattern.clear()
+        v = lt.view('off')
+        self.assertEqual((v['mode'], v['timing']), ('off', None), 'over: the controller gives the light back')
+        lt.set_applied({'applied': 0.4}, 150)
+        self.assertEqual(flipped()[0], '0', 'no colour change without the pattern')
+        for bad in ({'every_s': 1}, {'low': 95}, {'low': True}):
+            with self.assertRaises(ValueError):
+                lt.pattern.set(dict(bad, kind='light_timing'))
 
     def test_kernel_without_the_parameter_is_tolerated(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=os.path.join(self.tmp.name, 'none'))

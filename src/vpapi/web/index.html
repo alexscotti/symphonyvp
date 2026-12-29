@@ -208,6 +208,29 @@
       </div>
     </div>
     <div class="card">
+      <h2>Light timing</h2>
+      <p class="help">For Light Modulation, on a projector whose laser or iris a controller sets. The test dims and brightens the
+        projector's light every few seconds and changes the colour of a patch in the middle of the screen. Watch the grey around
+        the patch and adjust the latency until the light starts to change at the moment the colour does. If the colour changes
+        first, raise it; if the light changes first, lower it. The value is Light Delay in Setup, saved as you change it.</p>
+      <div class="form">
+        <div class="field"><span>Latency (ms)</span>
+          <div class="slider">
+            <button class="btn" id="lt-less" aria-label="5 ms less">&minus;5</button>
+            <input id="lt-range" type="range" min="0" max="1000" step="5" aria-label="Latency">
+            <button class="btn" id="lt-more" aria-label="5 ms more">+5</button>
+            <input id="lt-delay" type="number" min="0" max="1000" step="5" aria-label="Latency in ms">
+          </div></div>
+        <label class="field"><span>Change every (seconds)</span><input id="lt-every" type="number" min="2" max="10" step="1" value="3"></label>
+        <label class="field"><span>Dimmed light (% of full)</span><input id="lt-low" type="number" min="10" max="90" step="5" value="50"></label>
+      </div>
+      <div id="lt-state" class="notice" role="status" hidden></div>
+      <div class="row-end">
+        <button class="btn" id="lt-stop" disabled>Stop</button>
+        <button class="btn primary" id="lt-start">Start</button>
+      </div>
+    </div>
+    <div class="card">
       <h2>On-screen messages</h2>
       <p class="help">Text a controller puts over the picture for a while (API <code>POST /api/osd/show</code>
         with an area, the text and the seconds), such as the volume or the film's format. Each area says where

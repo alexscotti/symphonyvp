@@ -194,6 +194,35 @@ static inline void osd_clear(uint8_t *map, size_t pitch, int w, int h, int x, in
 		memset(map + (size_t)r * pitch + (size_t)x * 4, 0, (size_t)rw * 4);
 }
 
+/* A w x h rectangle of one ARGB colour, clipped to the buffer as osd_clear. */
+static inline void osd_fill(uint8_t *map, size_t pitch, int w, int h, int x, int y, int rw, int rh, uint32_t argb)
+{
+	if (!map || rw <= 0 || rh <= 0 || x >= w || y >= h)
+		return;
+	if (x < 0) { rw += x; x = 0; }
+	if (y < 0) { rh += y; y = 0; }
+	if (x + rw > w)
+		rw = w - x;
+	if (y + rh > h)
+		rh = h - y;
+	for (int r = y; r < y + rh; r++) {
+		uint32_t *row = (uint32_t *)(map + (size_t)r * pitch) + x;
+		for (int c = 0; c < rw; c++)
+			row[c] = argb;
+	}
+}
+
+/* The light timing patch's change is due at `when`: how long to sleep for it
+ * (ns), or -1 when it is further off than this wait's `slice` (s). */
+static inline long flip_sleep_ns(double when, double now, double slice)
+{
+	double left = when - now;
+
+	if (left > slice)
+		return -1;
+	return left > 0 ? (long)(left * 1e9) : 0;
+}
+
 /* While capturing: the input's rate class and lines, read once a second.
  * The receiver's own status need not change when a source moves between
  * 23.976 and 24 (it tolerates 0.4 Hz, and its fps is whole Hz): three

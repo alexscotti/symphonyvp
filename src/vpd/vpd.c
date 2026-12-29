@@ -3391,9 +3391,9 @@ static double now_real(void)
 }
 
 /* The share the projector gives at time t (realtime s): the reached level
- * reported, from light_delay_ms after the report, moved to over
+ * reported, from light_delay_ms after the projector took it, moved to over
  * light_ramp_ms (the iris travels): tuned by eye so the compensation lands
- * with the light (user 2026-12-06, RS540). */
+ * with the light (vpapi's light_timing pattern). */
 static double light_applied_at(const struct opts *o, double t)
 {
 	double start = light.t_change + o->light_delay_ms / 1000;
@@ -3465,25 +3465,29 @@ static void light_step(const struct opts *o, double need, double mono)
 }
 
 /* The reached level vpapi last wrote (each frame): a new one starts a
- * change at its report time; none fresh for LIGHT_APPLIED_MAX_AGE: full
+ * change when the projector took it (the third figure; without one, when it
+ * was reported); none fresh for LIGHT_APPLIED_MAX_AGE: full
  * light, at once. */
 static void light_poll_applied(const struct opts *o)
 {
 	FILE *a = fopen(LIGHT_APPLIED, "r");
-	double share = 1, when = 0, now = now_real();
+	double share = 1, when = 0, taken = 0, now = now_real();
 	if (a) {
-		if (fscanf(a, "%lf %lf", &share, &when) != 2)
+		int n = fscanf(a, "%lf %lf %lf", &share, &when, &taken);
+		if (n < 2)
 			share = 1, when = 0;
+		if (n < 3)
+			taken = when;
 		fclose(a);
 	}
 	if (now - when > LIGHT_APPLIED_MAX_AGE || !(share > 0 && share <= 1)) {
 		share = 1;
-		when = now - 10;		/* no delay: the picture is right for full light now */
+		taken = now - 10;		/* no delay: the picture is right for full light now */
 	}
 	if (fabs(share - light.tgt) > 1e-4) {
 		light.prev = light_applied_at(o, now);
 		light.tgt = share;
-		light.t_change = when;
+		light.t_change = taken;
 	}
 	light.applied = light_applied_at(o, now);
 }

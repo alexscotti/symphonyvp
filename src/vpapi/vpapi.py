@@ -547,11 +547,12 @@ PROCESSOR_SCHEMA = [
      'help': 'How readily the light comes down: Slow waits for a clearly darker picture and '
              'dims gently (changes are hardest to see); Fast follows the picture closely. '
              'The light always rises at once, so highlights are never held back.'},
-    {'key': 'light_delay', 'group': 'LIGHT', 'label': 'Light Delay', 'type': 'choice', 'unit': 'ms',
-     'choices': [[n, str(n)] for n in range(0, 650, 50)], 'default': 150, 'when': {'light_mode': 'on'},
-     'help': "How long after the projector reports a new light level the picture's compensation "
-             'starts: set it so the change does not show (a mechanical iris takes a moment to move; '
-             '150 ms suits a JVC RS540 lamp iris).'},
+    {'key': 'light_delay', 'group': 'LIGHT', 'label': 'Light Delay', 'type': 'number', 'unit': 'ms',
+     'min': 0, 'max': 1000, 'step': 5, 'stops': list(range(0, 1050, 50)), 'default': 150,
+     'when': {'light_mode': 'on'},
+     'help': "How long after the projector takes a new light level its light starts to change: the "
+             "picture's compensation starts then. Set it with Light timing on the web page's "
+             'Display page, which shows the two together.'},
     {'key': 'light_ramp', 'group': 'LIGHT', 'label': 'Light Ramp', 'type': 'choice', 'unit': 'ms',
      'choices': [[n, str(n)] for n in (0, 100, 200, 300, 400, 600, 800)], 'default': 400,
      'when': {'light_mode': 'on'},
@@ -747,35 +748,75 @@ class Light:
     """Light modulation's exchange with a controller (plan R-L): vpd publishes the
     wanted share of full light (run/light_wanted); the controller drives the
     projector and reports the share it reached (PUT /api/light), which vpd
-    compensates for (run/light_applied, ignored after 5 s without a report)."""
+    compensates for (run/light_applied: the share, when it was last reported
+    and when the projector took it; ignored after 5 s without a report).
 
-    def __init__(self, run_dir):
+    While the `light_timing` test pattern shows (Pattern), the box asks for
+    full light and the pattern's `low` in turns instead, by the same exchange,
+    and changes the pattern's colour Light Delay after the projector took each
+    level (run/light_flip, drawn by vpin): what vpd does with the picture."""
+
+    def __init__(self, run_dir, clock=time.time):
         self.wanted_path = os.path.join(run_dir, 'light_wanted')
         self.applied_path = os.path.join(run_dir, 'light_applied')
+        self.flip_path = os.path.join(run_dir, 'light_flip')
+        self.pattern = Pattern(run_dir, clock)
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.report_ms = None            # the last change: how long after the projector took it its report came
 
     @staticmethod
     def _read(path):
+        """(share, when written, when the projector took it), or Nones."""
         try:
-            share, when = (read_text(path) or '').split()[:2]
-            return float(share), float(when)
-        except (ValueError, TypeError):
-            return None, None
+            v = [float(x) for x in (read_text(path) or '').split()[:3]]
+            return v[0], v[1], v[2] if len(v) > 2 else v[1]
+        except (ValueError, IndexError):
+            return None, None, None
+
+    def timing(self):
+        """The light_timing pattern showing now, or None."""
+        p = self.pattern.view()
+        return p if p.get('kind') == 'light_timing' else None
 
     def view(self, mode):
-        w, wt = self._read(self.wanted_path)
-        a, at = self._read(self.applied_path)
-        now = time.time()
+        w, wt, _ = self._read(self.wanted_path)
+        a, at, _ = self._read(self.applied_path)
+        now = self.clock()
+        t = self.timing()
+        if t:                            # full light first, then in turns
+            low = int((now - t['start']) / t['every_s']) % 2 == 1
+            mode, w, wt = 'on', t['low'] / 100 if low else 1.0, now
         fresh = at is not None and now - at <= 5
         return {'mode': mode, 'wanted': w, 'wanted_age_s': round(now - wt, 2) if wt else None,
-                'applied': a if fresh else None, 'applied_age_s': round(now - at, 2) if at else None}
+                'applied': a if fresh else None, 'applied_age_s': round(now - at, 2) if at else None,
+                'timing': {'every_s': t['every_s'], 'low': t['low'], 'left_s': t['left_s'],
+                           'report_ms': self.report_ms} if t else None}
 
-    def set_applied(self, body):
+    def set_applied(self, body, delay_ms=0):
+        """A controller's report. `age_ms`: how long ago the projector took the
+        level (0 when the controller does not say). `delay_ms`: Light Delay."""
         if not isinstance(body, dict):
             raise ValueError('a JSON object is needed')
-        share = body.get('applied')
+        share, age = body.get('applied'), body.get('age_ms', 0)
         if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < share <= 1:
             raise ValueError('applied: a share of full light, 0 < x <= 1')
-        write_atomic(self.applied_path, f'{share:.4f} {time.time():.3f}\n')
+        if isinstance(age, bool) or not isinstance(age, (int, float)) or not age >= 0:
+            raise ValueError('age_ms: milliseconds, 0 or more')
+        with self.lock:
+            now = self.clock()
+            was, at, taken = self._read(self.applied_path)
+            if was is None or now - at > 5:
+                was = None
+            changed = was is None or abs(was - share) > 1e-4
+            if changed:                  # a level reported again keeps the time it was taken
+                taken = now - min(age, 60000) / 1000
+            write_atomic(self.applied_path, f'{share:.4f} {now:.3f} {taken:.3f}\n')
+            t = self.timing() if changed else None
+            if t:
+                low = share < (was if was is not None else (1 + t['low'] / 100) / 2)
+                self.report_ms = round((now - taken) * 1000) if was is not None else None
+                write_atomic(self.flip_path, f'{int(low)} {taken + delay_ms / 1000:.3f}\n')
 
 
 def write_atomic(path, text):
@@ -2493,7 +2534,7 @@ def support_bundle(live, settings_path, run_dir, restarts=None):
 
 # ---- test patterns ---------------------------------------------------------------
 
-PATTERN_KINDS = ('window', 'field', 'ramp', 'bars')
+PATTERN_KINDS = ('window', 'field', 'ramp', 'bars', 'light_timing')
 PATTERN_S = 15 * 60
 
 
@@ -2502,10 +2543,14 @@ class Pattern:
     vposd on the graphics layer, in the output's own signal): `window` (a
     centred patch of `size` % of the screen at `level` % on black), `field`
     (the whole screen at `level` %), `ramp` (0-100 % in 21 steps), `bars`
-    (75 % colour bars). Ends after PATTERN_S, or from the remote's Back key."""
+    (75 % colour bars), `light_timing` (a patch on grey that changes colour
+    with the projector's light, every `every_s` seconds between full light and
+    `low` %: Light). Ends after PATTERN_S, or from the remote's Back key."""
 
-    def __init__(self, run_dir):
+    def __init__(self, run_dir, clock=time.time):
         self.path = os.path.join(run_dir, 'pattern.json')
+        self.flip_path = os.path.join(run_dir, 'light_flip')
+        self.clock = clock
 
     def view(self):
         try:
@@ -2513,20 +2558,28 @@ class Pattern:
                 d = json.load(f)
         except (OSError, ValueError):
             return {'kind': None}
-        if d.get('until', 0) <= time.time():
+        if d.get('until', 0) <= self.clock():
             return {'kind': None}
-        d['left_s'] = round(d['until'] - time.time())
+        d['left_s'] = round(d['until'] - self.clock())
         return d
 
     def set(self, body):
         if not isinstance(body, dict) or body.get('kind') not in PATTERN_KINDS:
             raise ValueError(f'kind: one of {", ".join(PATTERN_KINDS)}')
-        d = {'kind': body['kind'], 'until': time.time() + PATTERN_S}
-        for k, lo, hi, dflt in (('level', 0, 100, 100), ('size', 1, 100, 10)):
+        d = {'kind': body['kind'], 'until': self.clock() + PATTERN_S}
+        fields = (('level', 0, 100, 100), ('size', 1, 100, 10))
+        if d['kind'] == 'light_timing':
+            d['start'] = self.clock()
+            fields = (('every_s', 2, 10, 3), ('low', 10, 90, 50))
+        for k, lo, hi, dflt in fields:
             v = body.get(k, dflt)
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
                 raise ValueError(f'{k}: {lo} to {hi}')
             d[k] = float(v)
+        try:
+            os.unlink(self.flip_path)    # an earlier test's last colour
+        except FileNotFoundError:
+            pass
         write_atomic(self.path, json.dumps(d))
         return self.view()
 
@@ -4396,7 +4449,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(400, str(e))
         if self.path.split('?', 1)[0] == '/api/light':
             try:
-                self.server.light.set_applied(self.body())
+                self.server.light.set_applied(self.body(), self.store.data['processor'].get('light_delay', 150))
                 return self.send_json(self.light_view())
             except (ValueError, TypeError, json.JSONDecodeError) as e:
                 return self.fail(400, str(e))

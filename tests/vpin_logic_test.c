@@ -79,6 +79,24 @@ int main(void)
 		      "guard bytes touched %d", touched);
 		free(buf);
 	}
+	{	/* the light timing patch: filled inside its rectangle and the buffer only */
+		enum { W = 16, H = 8 };
+		uint32_t buf[W * (H + 1)];
+		int in = 0, out = 0;
+
+		memset(buf, 0, sizeof(buf));
+		osd_fill((uint8_t *)buf, W * 4, W, H, 12, 5, 20, 20, 0xff0000ffu);
+		for (int i = 0; i < W * (H + 1); i++) {
+			int inside = i % W >= 12 && i / W >= 5 && i / W < H;
+			in += inside && buf[i] == 0xff0000ffu;
+			out += !inside && buf[i] != 0;
+		}
+		CHECK("osd_fill_clipped", in == 4 * 3 && !out, "%d inside, %d outside", in, out);
+		long due = flip_sleep_ns(100.015, 100.0, 0.020);
+		CHECK("flip_in_this_wait", due > 14900000 && due < 15100000, "%ld", due);
+		CHECK("flip_past_is_now", flip_sleep_ns(99.0, 100.0, 0.020) == 0, "%ld", flip_sleep_ns(99.0, 100.0, 0.020));
+		CHECK("flip_later", flip_sleep_ns(100.5, 100.0, 0.020) == -1, "%ld", flip_sleep_ns(100.5, 100.0, 0.020));
+	}
 	{	/* the rate watch: three readings in a row */
 		struct rate_watch w;
 		rate_watch_start(&w, 2397, 1080);

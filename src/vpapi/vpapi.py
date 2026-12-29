@@ -556,30 +556,20 @@ PROCESSOR_SCHEMA = [
     {'key': 'light_speed', 'group': 'LIGHT', 'label': 'Light Speed', 'type': 'choice',
      'choices': [['slowest', 'Slowest'], ['very_slow', 'Very Slow'], ['slow', 'Slow'], ['medium', 'Medium'],
                  ['fast', 'Fast']], 'default': 'slow', 'when': {'light_mode': 'on'},
-     'help': 'How readily the light comes down: Slow waits for a clearly darker picture and '
-             'dims gently (changes are hardest to see); Fast follows the picture closely. '
-             'Very Slow and Slowest move the light far less often, for an iris that is slow or '
-             'heard: it comes down at a cut to a darker scene, where the change is hidden, else only '
-             'when the picture has stayed darker for 4 or 8 seconds; and after a change the light '
-             'rests, unless the picture gets much brighter. '
-             'Otherwise the light rises at once, so highlights are not held back.'},
+     'help': 'How readily the light comes down. An iris moves at scene changes only, where it is hidden: the '
+             'slower, the longer a scene must have been dark, and the longer between two moves. A laser '
+             'does so too with a curve made for each scene (Dolby Vision, HDR10+) or a fixed one; with '
+             'a curve that follows the picture it also moves within a scene, for large changes only: the '
+             'slower, the longer the picture must have been darker. Needs Look-ahead of about half a second.'},
     {'key': 'light_dark', 'group': 'LIGHT', 'label': 'Dim Only Below', 'type': 'choice', 'unit': '%',
      'choices': [[100, 'Any scene'], [70, '70'], [60, '60'], [50, '50'], [40, '40'], [30, '30'], [20, '20']],
      'default': 100, 'when': {'light_mode': 'on'},
      'help': 'The light stays full unless a scene needs less than this much of it, and goes back to '
              'full in one move when the scene no longer does. Lower: only the darkest scenes dim it.'},
-    {'key': 'light_when', 'group': 'LIGHT', 'label': 'Move Light', 'type': 'choice',
-     'choices': [['auto', 'Automatic'], ['any', 'Any time'], ['cuts', 'At scene changes']], 'default': 'auto',
-     'when': {'light_mode': 'on'},
-     'help': 'Automatic: at scene changes for an iris, any time for a laser (or when the controller does '
-             'not say which it drives). At scene changes: the light moves only with a cut, where it is hidden. It comes down at a cut '
-             'inside a scene that has been dark for some seconds, and goes back up at the cut to a brighter '
-             'one; between cuts only for a picture much brighter than the light allows, and for Deep Black. '
-             'It needs Look-ahead of about half a second.'},
     {'key': 'light_deep', 'group': 'LIGHT', 'label': 'Deep Black', 'type': 'choice',
-     'choices': [['off', 'Off'], ['on', 'Black pictures']], 'default': 'off', 'when': {'light_mode': 'on'},
+     'choices': [['off', 'Off'], ['on', 'Black pictures']], 'default': 'on', 'when': {'light_mode': 'on'},
      'help': 'While the picture is black (a fade to black, a pause between scenes) the light goes as low as '
-             'the projector can, with a second iris that is too slow for anything seen. It needs Look-ahead '
+             'the projector can, an iris also with a second one that is too slow for anything seen. It needs Look-ahead '
              'of half a second or more, to be back before the picture is.'},
     {'key': 'light_delay', 'group': 'LIGHT', 'label': 'Light Delay', 'type': 'number', 'unit': 'ms',
      'min': -500, 'max': 1000, 'step': 5, 'stops': list(range(-500, 1050, 50)), 'default': 150,
@@ -800,12 +790,13 @@ WINDOW_MODE = {'frame': 4, 'bars': 1, 'bars_subs': 2}
 ASPECT_HOLD = {'off': 0, 'instant': 1, 'fast': 2, 'normal': 4, 'careful': 8}   # tonemap.ko aspect_hold
 TONEMAP_PARAMS = '/sys/module/tonemap/parameters'
 SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1.5)}
-# Light Speed: (light_fall stops a second, light_hold share, light_wait_s,
-# light_margin share, light_rest_s, light_slack share, light_cut_gap_s,
-# light_cut_fall stops a second, light_cut_dark_s) for vpd
-LIGHT_SPEED = {'slowest': (0.3, 0.3, 8, 0.05, 40, 0.2, 10, 4, 5), 'very_slow': (0.3, 0.3, 6, 0.05, 20, 0.2, 5, 4, 3),
-               'slow': (0.15, 0.25, 0, 0, 0, 0, 0, 1, 0), 'medium': (0.25, 0.15, 0, 0, 0, 0, 0, 1, 0),
-               'fast': (0.5, 0.05, 0, 0, 0, 0, 0, 1, 0)}
+# Light Speed for vpd. An iris: (light_hold share, light_cut_gap_s,
+# light_cut_dark_s); Slowest and Very Slow tuned by eye on a JVC RS500. A laser:
+# (light_hold share, light_wait_s, light_fall stops a second): not tuned on one yet.
+LIGHT_SPEED = {'slowest': (0.3, 10, 5), 'very_slow': (0.3, 5, 3), 'slow': (0.3, 4, 2), 'medium': (0.25, 3, 1),
+               'fast': (0.2, 3, 0)}
+LASER_SPEED = {'slowest': (0.4, 8, 0.3), 'very_slow': (0.35, 4, 0.3), 'slow': (0.3, 2, 0.3), 'medium': (0.3, 1, 0.5),
+               'fast': (0.25, 0.5, 1)}
 PROFILE_NAME_MAX = 40
 PROFILE_ID = re.compile(r'[A-Za-z0-9_-]{1,32}')     # what /api/profiles/<id> can address
 UNDO_DEPTH = 20
@@ -1333,9 +1324,11 @@ class Store:
         p = self.active()
         low, high = SCENE[p['scene_cut']]
         proc = self.data['processor']
-        speed, cuts = LIGHT_SPEED[proc.get('light_speed', 'slow')], self.light_at_cuts()
-        if cuts and not speed[6]:        # the speeds that take no notice of cuts
-            speed = LIGHT_SPEED['very_slow']
+        speed, laser = proc.get('light_speed', 'slow'), self.light_device == 'laser'
+        hold, gap, dark = LIGHT_SPEED[speed]
+        wait, fall = 0, 0.3              # not for an iris
+        if laser:
+            (hold, wait, fall), gap, dark = LASER_SPEED[speed], 1, 0
         lines = [f"display_peak={p['display_peak']}", f"display_black={p['display_black']}",
                  f"curve={p['curve']}", f"brightness={p['brightness']}", f"contrast={p['contrast']}",
                  f"knee={KNEE[p['knee']]}", f"percentile={p['peak_percentile']}",
@@ -1363,21 +1356,13 @@ class Store:
                  f"light={1 if self.data['processor'].get('light_mode') == 'on' else 0}",
                  f"light_max_area={self.data['processor'].get('light_max_area', 1)}",
                  f"light_strength={self.data['processor'].get('light_strength', 0.1)}",
-                 f"light_fall={speed[0]}",
-                 f"light_hold={speed[1]}",
-                 f"light_wait_s={speed[2]}",
-                 f"light_margin={speed[3]}",
-                 f"light_rest_s={speed[4]}",
-                 f"light_slack={speed[5]}",
-                 f"light_cut_gap_s={speed[6]}",
-                 f"light_cut_fall={speed[7]}",
-                 f"light_cut_dark_s={speed[8]}",
+                 f'light_fall={fall}', f'light_hold={hold}', f'light_wait_s={wait}', 'light_margin=0.05',
+                 'light_big=0.25', f'light_cuts={int(not laser)}', f'light_cut_gap_s={gap}', f'light_cut_dark_s={dark}',
                  f"light_deep={1 if self.data['processor'].get('light_deep') == 'on' else 0}",
                  f"light_dark={self.data['processor'].get('light_dark', 100) / 100}",
                  f'light_delay_ms={self.light_delay()}',
                  f'light_lead_ms={light_lands(self.light_delay())}',
                  f'light_cut_ahead_ms={light_lands(self.light_delay()) + CUT_SPARE_MS}',
-                 f'light_cuts={int(cuts)}', 'light_cut_slack=0.4',
                  f"light_ramp_ms={self.data['processor'].get('light_ramp', 400)}",
                  f"lookahead={self.lookahead_frames()}"]
         os.makedirs(self.run_dir, exist_ok=True)
@@ -1598,20 +1583,12 @@ class Store:
         if read_text(path) != text:
             write_atomic(path, text)
 
-    def light_at_cuts(self):
-        """The light moves at scene changes only: as set, or for an iris (a jump,
-        slow to follow; a laser is neither)."""
-        when = self.data['processor'].get('light_when', 'auto')
-        return when == 'cuts' or (when == 'auto' and self.light_device == 'iris')
-
     def follow_light(self, device):
-        """What the controller says it drives ('iris', 'laser' or None)."""
+        """What the controller says it drives: 'iris' or 'laser' (not said: taken for an iris)."""
         with self.lock:
             if device != self.light_device:
-                before = self.light_at_cuts()
                 self.light_device = device
-                if self.light_at_cuts() != before:
-                    self.write_engine()
+                self.write_engine()
 
     def light_delay(self):
         """Light Delay at the input's frame rate now, ms: the setting is for 60 Hz."""

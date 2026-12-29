@@ -424,13 +424,10 @@ struct opts {
 	double light_hold;	/* the light falls only when the need is this share lower */
 	double light_wait_s;	/* ... and has been for this long (0: at once) */
 	double light_margin;	/* a change goes this share above the need, so the next small rise asks nothing */
-	double light_rest_s;	/* after a change none for this long, but for a rise of more than light_slack */
-	double light_slack;	/* a rise this share above the light can wait for the rest's end */
-	double light_cut_gap_s;	/* a cut to a darker scene lowers it at once, this long after the last change (0: cuts count for nothing) */
+	double light_big;	/* between cuts the light rises only for a picture this share brighter than it */
+	double light_cuts;	/* 1: the light moves at cuts only, whatever the picture (an iris); 0: as the curve does (light_at_cuts) */
+	double light_cut_gap_s;	/* a cut lowers it no sooner than this after the last change */
 	double light_cut_dark_s;	/* ... and only when it has been dark this long already: a scene, not a shot */
-	double light_cuts;	/* 1: the light moves at cuts only, but for a picture light_cut_slack brighter than it */
-	double light_cut_slack;
-	double light_cut_fall;	/* ... at this many stops a second */
 	double light_deep;	/* 1: a black picture lets the light go as far as it can (a second iris) */
 	double light_dark;	/* full light unless a scene needs less than this share (1: any) */
 	double light_delay_ms;	/* compensation starts this long after a level's command goes out (below 0: before) */
@@ -538,13 +535,10 @@ static int set_opt(struct opts *o, const char *k, const char *v)
 		{ "light_hold", &o->light_hold, 0, 0.9 },
 		{ "light_wait_s", &o->light_wait_s, 0, LIGHT_WAIT_MAX },
 		{ "light_margin", &o->light_margin, 0, 0.5 },
-		{ "light_rest_s", &o->light_rest_s, 0, 120 },
-		{ "light_slack", &o->light_slack, 0, 0.5 },
+		{ "light_big", &o->light_big, 0, 20 },
+		{ "light_cuts", &o->light_cuts, 0, 1 },
 		{ "light_cut_gap_s", &o->light_cut_gap_s, 0, 120 },
 		{ "light_cut_dark_s", &o->light_cut_dark_s, 0, 60 },
-		{ "light_cuts", &o->light_cuts, 0, 1 },
-		{ "light_cut_slack", &o->light_cut_slack, 0, 20 },
-		{ "light_cut_fall", &o->light_cut_fall, 0.05, 20 },
 		{ "light_dark", &o->light_dark, 0, 1 },
 		{ "light_deep", &o->light_deep, 0, 1 },
 		{ "light_delay_ms", &o->light_delay_ms, -1000, 2000 },
@@ -3402,8 +3396,8 @@ static int replay(const char *path, const struct opts *o)
 /* ---- light modulation (plan R-L) ----------------------------------------------
  * With light=1 vpd chooses the projector's light level live, as a share of full
  * light: each frame needs the level frame_level() gives (Max Compressed Area /
- * Strength, or its peak), the light rises at once to what the look-ahead window
- * needs and falls at most light_fall stops a second. It publishes the wanted
+ * Strength, or its peak), and light_step() moves the light for what the look-ahead
+ * window needs: at cuts, or within a scene too (light_at_cuts). It publishes the wanted
  * share in LIGHT_WANTED; a controller (Symphony's vp driver) drives the
  * projector and reports the share it reached through vpapi, in LIGHT_APPLIED.
  * The curves are made for a display of applied x peak (the compressed
@@ -3521,29 +3515,39 @@ static double light_need(const struct opts *o, const struct pl_tone_map_function
 	return lv >= 0 ? lv : omax;
 }
 
-/* The next wanted share, from what the shown frame and the window need. */
+/* A picture that needs this many times the light is another scene, come without
+ * a cut: a fade in, a dissolve. (Without this the light stayed down, closed for
+ * a black picture, through a film's opening titles, 2 stops short.) */
+#define LIGHT_FADE 2.0
+
+/* Does the light move at cuts only? An iris always: each of its moves is a
+ * jump. A laser as the curve does: with one made for each scene or shot
+ * (Dolby's own, HDR10+'s) or fixed, at cuts; with one that follows the picture
+ * within a scene, there too, but for large changes only (the curve makes up
+ * the small ones). */
+static int light_at_cuts(const struct opts *o)
+{
+	return o->light_cuts > 0 || dolby_now || film_now || hp_shape_now || fixed_of(o) > 0;
+}
+
+/* The next wanted share, from what the shown frame and the window need. A black
+ * picture (light_deep) is the exception to every rule here. */
 static void light_step(const struct opts *o, double need, int cut, double mono)
 {
 	double target = fmin(1, fmax(light.floor, need * o->light_headroom));
 	double dt = light.t > 0 ? fmin(1, mono - light.t) : 0;
 	light.t = mono;
-	/* Rise at once (a late rise compresses highlights); fall only once the
-	 * need is light_hold lower than the light, then all the way down at
-	 * light_fall stops a second, to the most needed in the last light_wait_s:
-	 * fewer, steadier changes (user 2026-12-06,
-	 * RS540: the changes were visible). */
-	static int falling;
 	/* The most needed in each quarter second of the last LIGHT_WAIT_MAX. */
 	static struct { long q; double need; } past[4 * LIGHT_WAIT_MAX + 2];
-	static double since, moved, goal, rate;	/* moved: when the light last changed */
-	static double dark_from;		/* since when every frame could do with less light (0: not now) */
-	static int was_deep;
+	static double since, moved;	/* moved: when the light last changed */
+	static double dark_from;	/* since when every frame could do with less light (0: not now) */
+	static int falling, was_deep;
 	const int np = sizeof(past) / sizeof(past[0]);
+	int cuts_only = light_at_cuts(o), gap = dt <= 0 || dt >= 1;	/* the first frame, or the first after a gap */
 	long q = (long)(mono * 4);
-	double was = light.wanted;
-	double low = target;
+	double was = light.wanted, low = target;
 
-	if (dt <= 0 || dt >= 1)		/* the first frame, or the first after a gap */
+	if (gap)
 		since = mono;
 	if (past[q % np].q != q) {
 		past[q % np].q = q;
@@ -3555,62 +3559,50 @@ static void light_step(const struct opts *o, double need, int cut, double mono)
 		if (past[i].q <= q && past[i].q >= q - (long)(o->light_wait_s * 4))
 			low = fmax(low, past[i].need);
 	low = fmin(1, low * (1 + o->light_margin));
-	int resting = o->light_rest_s > 0 && moved > 0 && mono - moved < o->light_rest_s;
-	/* What the look-ahead knows of the scene a cut begins. */
+	/* What the look-ahead knows of the scene now, or that a cut begins. */
 	double scene = fmin(1, target * (1 + o->light_margin));
 	/* Only for a dark scene (light_dark); 0 is not set, as 1. */
 	double dark = o->light_dark > 0 ? o->light_dark : 1;
-	/* A dark shot among bright ones is over before the light is back from it (a
+	/* A dark shot among bright ones is over before an iris is back from it (a
 	 * projector may hear nothing for seconds after a move): the cut that counts
 	 * is one inside a dark scene. */
-	if (scene >= dark || dt <= 0 || dt >= 1)
+	if ((scene >= dark && dark < 1) || gap)
 		dark_from = 0;
 	else if (dark_from <= 0)
 		dark_from = mono;
-	if (cut && o->light_cut_gap_s > 0 && dark_from > 0 && mono - dark_from >= o->light_cut_dark_s && scene < dark && scene < light.wanted * (1 - o->light_hold) &&
-	    (moved <= 0 || mono - moved >= o->light_cut_gap_s)) {
-		/* a cut hides the change: no wait, no rest, and faster */
-		falling = 1;
-		goal = scene;
-		rate = fmax(o->light_fall, o->light_cut_fall);
-	}
 	if (target > light.wanted) {
-		/* a small rise waits for the end of the rest or a cut (its brightest
-		 * are compressed a little until then); it also ends a fall */
-		int go = !resting || (cut && o->light_cut_gap_s > 0) || target > light.wanted * (1 + o->light_slack);
-
-		if (o->light_cuts > 0)	/* else its highlights are compressed until the cut */
-			go = cut || target > light.wanted * (1 + o->light_cut_slack);
-		if (go) {
+		/* its brightest are compressed until the cut, or a large change */
+		if (cut || gap || target > light.wanted * (cuts_only ? LIGHT_FADE : 1 + o->light_big)) {
 			/* no longer dark: all the way, once */
-			light.wanted = dark < 1 && target > dark ? 1 : fmin(1, target * (1 + o->light_margin));
+			light.wanted = dark < 1 && target > dark ? 1 : scene;
 			moved = mono;
 		}
 		falling = 0;
-	} else if (falling || (!resting && o->light_cuts <= 0 && (low < dark || dark >= 1) && low < light.wanted * (1 - o->light_hold) &&
-			       mono - since >= o->light_wait_s)) {
-		/* with a rest, one move to the level it began for: following the
-		 * need further down would keep the light moving */
-		if (!falling || o->light_rest_s <= 0) {
-			goal = low;
-			rate = o->light_fall;
-		}
-		falling = goal < light.wanted;
-		if (falling) {
-			/* With a rest it is one move: at once, a glide would be many
-			 * small ones to a light that jumps (the picture jumps with it). */
-			light.wanted = o->light_rest_s > 0 ? goal : fmax(goal, light.wanted * pow(2, -rate * dt));
+	} else if (cut) {
+		falling = 0;
+		if (dark_from > 0 && mono - dark_from >= o->light_cut_dark_s && scene < light.wanted * (1 - o->light_hold) &&
+		    (moved <= 0 || mono - moved >= o->light_cut_gap_s)) {
+			light.wanted = scene;		/* at once: the cut hides it */
 			moved = mono;
-			if (light.wanted <= goal * 1.001)
+		}
+	} else if (cuts_only) {
+		falling = 0;
+	} else if (falling || ((low < dark || dark >= 1) && low < light.wanted * (1 - o->light_hold) &&
+			       mono - since >= o->light_wait_s)) {
+		/* gently, to the most needed in the last light_wait_s */
+		falling = low < light.wanted;
+		if (falling) {
+			light.wanted = fmax(low, light.wanted * pow(2, -o->light_fall * dt));
+			moved = mono;
+			if (light.wanted <= low * 1.001)
 				falling = 0;
 		}
 	}
-	/* Between cuts there is no other move: back to full light while the
-	 * picture is still black, whatever comes after it. */
-	if (o->light_cuts > 0 && was_deep && !light.deep) {
-		light.wanted = 1;
+	/* Where only cuts move it: back to full light while the picture is still
+	 * black, whatever comes after it. */
+	if (was_deep && !light.deep) {
+		light.wanted = cuts_only ? 1 : fmax(light.wanted, scene);
 		moved = mono;
-		falling = 0;
 	}
 	if (light.wanted != was)
 		light.at = cut ? light.cut_at : 0;
@@ -4397,7 +4389,7 @@ static void la_drain(int fd, struct la *la, const struct hpr *held, const struct
 			int all = (int)(la->count + held->count), shown = (int)la_shown_in(o, all);
 			int start = (int)lround(o->light_lead_ms / 1000 / light.frame_s) - shown;
 			int ahead = (int)lround(o->light_cut_ahead_ms / 1000 / light.frame_s) - shown;
-			int cut = 0, end = (int)la->count + 1;
+			int cut = 0, end = (int)la->count + 1, cuts_only = light_at_cuts(o);
 			double need = 0, first = now_real() + shown * light.frame_s + light.show_off;
 
 			start = start > all ? all : start < 0 ? 0 : start;
@@ -4416,7 +4408,7 @@ static void la_drain(int fd, struct la *la, const struct hpr *held, const struct
 				}
 				if (w->f.seq == cut_seen)
 					start = n > start ? n : start;
-				else if (n > start && o->light_cuts > 0) {
+				else if (n > start && cuts_only) {
 					end = n;	/* the scene after the next cut waits for that cut */
 					break;
 				}
@@ -4424,7 +4416,7 @@ static void la_drain(int fd, struct la *la, const struct hpr *held, const struct
 			for (int n = start; n < end; n++)
 				need = fmax(need, n ? la->w[(la->head + n - 1) % LA_MAX].lvl : x.lvl);
 			/* (cuts among those held are not known yet) */
-			for (unsigned int q = 0; q < held->count && (o->light_cuts <= 0 || start > (int)la->count); q++)
+			for (unsigned int q = 0; q < held->count && (!cuts_only || start > (int)la->count); q++)
 				need = fmax(need, held->lvl[(held->head + q) % HPR_MAX]);
 			light_black(o, &x, la, held, mono);
 			light_step(o, need, cut, mono);

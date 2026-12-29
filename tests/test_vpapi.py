@@ -741,6 +741,18 @@ class StoreTest(unittest.TestCase):
         s.change(lambda d: d['processor'].update(light_delay=200, light_ramp=300))
         self.assertEqual((engine(self.run)['light_delay_ms'], engine(self.run)['light_ramp_ms']), ('200', '300'))
 
+    def test_light_delay_follows_the_frame_rate(self):
+        self.assertEqual([vpapi.light_delay_at(-90, 4, r) for r in (60, 59.94, 50, 30, 25, 24, 23.976, None)],
+                         [-90, -90, -103, -157, -183, -190, -190, -90])
+        self.assertEqual(vpapi.light_delay_at(-90, 0, 24), -90, 'not set: one delay for all')
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        s.change(lambda d: d['processor'].update(light_mode='on', light_delay=-90, light_delay_frames=4,
+                                                 lookahead_unit='frames', lookahead=24))
+        s.follow_rate(59.94)
+        self.assertEqual((engine(self.run)['light_delay_ms'], engine(self.run)['light_lead_ms']), ('-90', '290'))
+        s.follow_rate(23.976)
+        self.assertEqual((engine(self.run)['light_delay_ms'], engine(self.run)['light_lead_ms']), ('-190', '390'))
+
     def test_light_exchange(self):
         lt = vpapi.Light(self.run)
         self.assertEqual(lt.view('off')['wanted'], None)

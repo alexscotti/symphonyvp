@@ -203,11 +203,12 @@ function renderTiming(lt) {
   const box = $('#lt-state');
   box.hidden = !t;
   if (!t) return;
-  const words = [];
+  const words = [], now = state.light.delay_ms;
+  if (now != null && now !== state.settings.processor.light_delay) words.push(`At this frame rate the delay is ${now} ms (Projector Picture Delay).`);
   if (state.light.applied == null) words.push('Waiting for the projector: no controller has reported a light level yet.');
   else {
     words.push(`Running. Projector light: ${Math.round(state.light.applied * 100)} %.`);
-    if (t.report_ms != null && v < t.report_ms) {
+    if (t.report_ms != null && (now ?? v) < t.report_ms) {
       words.push(`The box hears of each change ${t.report_ms} ms after the projector takes it, so a latency below that has no effect.`);
     }
   }
@@ -250,10 +251,12 @@ async function measureVideo(file) {
   show('#lv-error', false); show('#lv-result', false); show('#lv-work', true);
   $('#lv-file').disabled = true;
   try {
-    const { flips } = await api('GET', '/api/light');
+    const { flips, delay_ms } = await api('GET', '/api/light');
     if (!flips?.length) throw new Error('The box has no test to compare with: press Run the phone test, then record it.');
     const film = await readFilm($('#lv-video'), file, (part, text) => { $('#lv-bar').value = part * 100; $('#lv-msg').textContent = text; }, tapToRead('#lv'));
-    renderMeasured(analyseFilm(film, flips));
+    const r = analyseFilm(film, flips), own = state.settings.processor.light_delay;
+    // the setting is for 60 Hz: what the frame rate makes of it is taken off again
+    renderMeasured({ ...r, set: Math.round((r.delay - ((delay_ms ?? own) - own)) / 5) * 5 });
   } catch (err) { $('#lv-error').textContent = err.message; show('#lv-error', true); }
   show('#lv-work', false);
   $('#lv-file').disabled = false;
@@ -278,11 +281,11 @@ function renderMeasured(r) {
     `<line class="cross" x1="${x(0)}" x2="${x(0)}" y1="8" y2="${H - 22}"/>` +
     (r.down ? `<path class="line-1" d="${path(r.down.curve)}"/>` : '') + (r.up ? `<path class="line-2" d="${path(r.up.curve)}"/>` : '');
   const use = $('#lv-use');
-  use.textContent = `Use Light Delay ${r.delay} ms and Light Ramp ${r.ramp} ms`;
+  use.textContent = `Use Light Delay ${r.set} ms and Light Ramp ${r.ramp} ms`;
   use.disabled = false;
   use.onclick = async () => {
     try {
-      state.settings = await api('PATCH', '/api/processor', { light_delay: r.delay, light_ramp: r.ramp });
+      state.settings = await api('PATCH', '/api/processor', { light_delay: r.set, light_ramp: r.ramp });
       use.disabled = true; toast('Set'); renderTiming();
     } catch (err) { toast(err.message); }
   };

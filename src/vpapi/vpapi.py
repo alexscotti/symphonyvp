@@ -580,6 +580,11 @@ PROCESSOR_SCHEMA = [
              "picture's compensation starts then. Below 0: the picture starts first, for a projector "
              "whose light moves before its picture gets to the screen. Set it with Light timing on the web page's "
              'Display page, which shows the two together.'},
+    {'key': 'light_delay_frames', 'group': 'LIGHT', 'label': 'Projector Picture Delay', 'type': 'choice', 'unit': 'frames',
+     'choices': [[n, str(n) if n else 'None'] for n in range(9)], 'default': 0, 'when': {'light_mode': 'on'},
+     'help': "How many frames the projector takes to show a picture. A frame lasts longer at 24 Hz than "
+             "at 60, but the light's own time is the same, so Light Delay (set at 60 Hz) becomes this many "
+             "frames' difference earlier at a lower frame rate: 4 frames are 100 ms at 24 Hz. A JVC RS500 measured 4."},
     {'key': 'light_ramp', 'group': 'LIGHT', 'label': 'Light Ramp', 'type': 'choice', 'unit': 'ms',
      'choices': [[n, str(n)] for n in (0, 50, 100, 150, 200, 300, 400, 600, 800)], 'default': 400,
      'when': {'light_mode': 'on'},
@@ -657,6 +662,15 @@ def clock_of(text):
                 'steps': int(vals['steps'])}
     except (KeyError, ValueError):
         return None
+
+
+def light_delay_at(delay_ms, frames, rate):
+    """Light Delay (ms, set at 60 Hz) at another frame rate: a projector shows its
+    picture some frames late and moves its light some time after a command, so
+    what is left between the two depends on how long a frame lasts. The rate's
+    class (24 for 23.976): readings that waver change nothing."""
+    rate = round(rate or 60)
+    return delay_ms - round(frames * (1000 / rate - 1000 / 60)) if rate > 0 else delay_ms
 
 
 def lookahead_frames_of(proc, rate, buffers=None):
@@ -843,7 +857,7 @@ class Light:
         fresh = at is not None and now - at <= 5
         return {'mode': mode, 'wanted': w, 'wanted_age_s': round(now - wt, 2) if wt else None,
                 'applied': a if fresh else None, 'applied_age_s': round(now - at, 2) if at else None,
-                'deep': bool(deep and not t and lv.hold is None), 'lead_ms': light_lead(self.delay()), 'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
+                'deep': bool(deep and not t and lv.hold is None), 'lead_ms': light_lead(self.delay()), 'delay_ms': self.delay(), 'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
                 'controller': self.serial.view() if self.serial and self.serial.active() else None,
                 'timing': {'every_s': t['every_s'], 'low': t['low'], 'left_s': t['left_s'],
                            'report_ms': self.report_ms} if t else None}
@@ -1320,8 +1334,8 @@ class Store:
                  f"light_cut_dark_s={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][8]}",
                  f"light_deep={1 if self.data['processor'].get('light_deep') == 'on' else 0}",
                  f"light_dark={self.data['processor'].get('light_dark', 100) / 100}",
-                 f"light_delay_ms={self.data['processor'].get('light_delay', 150)}",
-                 f"light_lead_ms={light_lead(self.data['processor'].get('light_delay', 150))}",
+                 f'light_delay_ms={self.light_delay()}',
+                 f'light_lead_ms={light_lead(self.light_delay())}',
                  f"light_ramp_ms={self.data['processor'].get('light_ramp', 400)}",
                  f"lookahead={self.lookahead_frames()}"]
         os.makedirs(self.run_dir, exist_ok=True)
@@ -1542,6 +1556,11 @@ class Store:
         if read_text(path) != text:
             write_atomic(path, text)
 
+    def light_delay(self):
+        """Light Delay at the input's frame rate now, ms: the setting is for 60 Hz."""
+        p = self.data['processor']
+        return light_delay_at(p.get('light_delay', 150), p.get('light_delay_frames', 0), self.rate)
+
     def lookahead_frames(self, rate=None):
         if self.low_latency_left() > 0:
             return 0
@@ -1684,9 +1703,9 @@ class Store:
         if not rate or rate == self.rate:
             return
         with self.lock:
-            before = self.lookahead_frames()
+            before = self.lookahead_frames(), self.light_delay()
             self.rate = rate
-            if self.lookahead_frames() != before:
+            if (self.lookahead_frames(), self.light_delay()) != before:
                 self.write_engine()
             self.write_audio()           # the box's own frames are a time that follows the rate
 
@@ -4792,7 +4811,7 @@ class Handler(BaseHTTPRequestHandler):
                 if out.get('kind') == 'light_levels':
                     self.server.light.levels.begin(
                         2.2 if self.store.active().get('display_gamma') == '2.2' else 2.4,
-                        self.store.data['processor'].get('light_delay', 150), self.store.data['processor'].get('light_ramp', 100))
+                        self.store.light_delay(), self.store.data['processor'].get('light_ramp', 100))
                 return self.send_json(out)
             except ValueError as e:
                 return self.fail(400, str(e))
@@ -4822,7 +4841,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if self.server.light.serial and self.server.light.serial.active():    # the box drives the projector itself
                     return self.send_json(self.light_view())
-                self.server.light.set_applied(self.body(), self.store.data['processor'].get('light_delay', 150))
+                self.server.light.set_applied(self.body(), self.store.light_delay())
                 return self.send_json(self.light_view())
             except (ValueError, TypeError, json.JSONDecodeError) as e:
                 return self.fail(400, str(e))
@@ -5105,10 +5124,10 @@ def main():
     srv.updater = vpupdate.Updater()
     srv.geometry = Geometry(os.path.dirname(a.settings), a.run_dir)
     srv.light = Light(a.run_dir)
-    srv.light.delay = lambda: srv.store.data['processor'].get('light_delay', 150)
+    srv.light.delay = lambda: srv.store.light_delay()
     srv.light.serial = jvcserial.SerialLight(
         srv.light, lambda: (srv.store.data['processor'].get('light_mode', 'off'),
-                            srv.store.data['processor'].get('light_delay', 150)),
+                            srv.store.light_delay()),
         os.path.join(os.path.dirname(a.settings), 'light_serial.json'))
     threading.Thread(target=srv.light.serial.run, daemon=True, name='light-serial').start()
     srv.screen = Screen(srv.store, srv.geometry, a.run_dir)

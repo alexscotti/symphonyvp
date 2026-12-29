@@ -569,10 +569,11 @@ PROCESSOR_SCHEMA = [
      'help': 'The light stays full unless a scene needs less than this much of it, and goes back to '
              'full in one move when the scene no longer does. Lower: only the darkest scenes dim it.'},
     {'key': 'light_delay', 'group': 'LIGHT', 'label': 'Light Delay', 'type': 'number', 'unit': 'ms',
-     'min': 0, 'max': 1000, 'step': 5, 'stops': list(range(0, 1050, 50)), 'default': 150,
+     'min': -500, 'max': 1000, 'step': 5, 'stops': list(range(-500, 1050, 50)), 'default': 150,
      'when': {'light_mode': 'on'},
      'help': "How long after the projector takes a new light level its light starts to change: the "
-             "picture's compensation starts then. Set it with Light timing on the web page's "
+             "picture's compensation starts then. Below 0: the picture starts first, for a projector "
+             "whose light moves before its picture gets to the screen. Set it with Light timing on the web page's "
              'Display page, which shows the two together.'},
     {'key': 'light_ramp', 'group': 'LIGHT', 'label': 'Light Ramp', 'type': 'choice', 'unit': 'ms',
      'choices': [[n, str(n)] for n in (0, 50, 100, 150, 200, 300, 400, 600, 800)], 'default': 400,
@@ -803,6 +804,7 @@ class Light:
         self.levels = LightLevels(self)
         self.clock = clock
         self.lock = threading.Lock()
+        self.delay = lambda: 150         # Light Delay now, ms
         self.flips = []                  # this test's colour changes: [low, when, Light Delay], for a video of it
         self.flips_of = None             # the test's start
         self.report_ms = None            # the last change: how long after the projector took it its report came
@@ -835,7 +837,7 @@ class Light:
         fresh = at is not None and now - at <= 5
         return {'mode': mode, 'wanted': w, 'wanted_age_s': round(now - wt, 2) if wt else None,
                 'applied': a if fresh else None, 'applied_age_s': round(now - at, 2) if at else None,
-                'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
+                'lead_ms': light_lead(self.delay()), 'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
                 'controller': self.serial.view() if self.serial and self.serial.active() else None,
                 'timing': {'every_s': t['every_s'], 'low': t['low'], 'left_s': t['left_s'],
                            'report_ms': self.report_ms} if t else None}
@@ -850,8 +852,8 @@ class Light:
         share, age = body.get('applied'), body.get('age_ms', 0)
         if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < share <= 1:
             raise ValueError('applied: a share of full light, 0 < x <= 1')
-        if isinstance(age, bool) or not isinstance(age, (int, float)) or not age >= 0:
-            raise ValueError('age_ms: milliseconds, 0 or more')
+        if isinstance(age, bool) or not isinstance(age, (int, float)) or not age >= -5000:
+            raise ValueError('age_ms: milliseconds, -5000 or more (below 0: the command goes out that much later)')
         ramp = body.get('ramp_ms')
         if ramp is not None and (isinstance(ramp, bool) or not isinstance(ramp, (int, float)) or not 0 <= ramp <= 10000):
             raise ValueError('ramp_ms: milliseconds, 0 to 10000')
@@ -909,6 +911,7 @@ class LightLevels:
         self.state, self.error = None, None      # None, lead, running, done, failed
         self.hold = self.at = None
         self.taken, self.lag = 0.0, 0.2          # when the last position's command went out; the light's lag
+        self.delay_ms = None                     # Light Delay in the test
         self.gamma = 2.2                         # the display's, as the picture is made for it
         self.positions, self.shares, self.marks = [], [], []
         self.table = None                        # {"id", "positions", "shares", "taken"}: for the controller to keep
@@ -917,7 +920,7 @@ class LightLevels:
     def view(self):
         with self.lock:
             return {'state': self.state, 'error': self.error, 'positions': list(self.positions),
-                    'shares': list(self.shares), 'marks': [list(m) for m in self.marks], 'nudge': self.NUDGE, 'ref': self.REF, 'gamma': self.gamma,
+                    'shares': list(self.shares), 'marks': [list(m) for m in self.marks], 'nudge': self.NUDGE, 'delay_ms': self.delay_ms, 'ref': self.REF, 'gamma': self.gamma,
                     'parts': self.parts,
                     'lead_s': max(0, round(self.start + self.LEAD_S - self.light.clock())) if self.state == 'lead' else 0}
 
@@ -939,8 +942,8 @@ class LightLevels:
             if isinstance(body['hold'], bool) or body['hold'] not in range(len(pos)):
                 raise ValueError('hold: the number of a position')
             age = body.get('age_ms') or 0
-            if not is_real(age) or age < 0:
-                raise ValueError('age_ms: milliseconds, 0 or more')
+            if not is_real(age) or age < -5000:
+                raise ValueError('age_ms: milliseconds, -5000 or more')
             if self.at != body['hold']:
                 self.taken = self.light.clock() - min(age, 5000) / 1000
             self.positions, self.shares, self.at, self.error = pos, now, body['hold'], None
@@ -959,6 +962,7 @@ class LightLevels:
 
     def begin(self, gamma=2.2, delay_ms=150, ramp_ms=100):
         with self.lock:
+            self.delay_ms = delay_ms
             self.gamma, self.lag = gamma, (delay_ms + min(ramp_ms, 250) / 2) / 1000
             self.starts += 1
             me = self.starts
@@ -1016,11 +1020,12 @@ class LightLevels:
         moves = self.at != pos
         self.reach(me, pos)
         # With the light, as a film's picture: its first step is half done Light
-        # Delay and half a Light Ramp after the command went out. (A nudge: now.)
-        when = self.taken + self.lag if moves else self.light.clock() + 0.05
+        # Delay and half a Light Ramp after the command goes out. A nudge comes
+        # as long after its beginning, for one rhythm.
+        ahead = light_lead(self.light.delay()) / 1000 + self.lag
+        when = self.taken + self.lag if moves else self.light.clock() + ahead + 0.05
         self.show(when, pos, self.code(pos, nudge), None, block)
-        # (a move's command takes a moment to go out: a nudge waits as long, for one rhythm)
-        self.wait(me, when + self.PART_S - (self.lag if moves else -0.08))
+        self.wait(me, when + self.PART_S - ahead)
 
     def sync(self, me):
         """The patch in one colour and the other: the video's clock."""
@@ -1053,6 +1058,13 @@ class LightLevels:
         self.wait(me, self.light.clock() + 6.0)      # all the way back, the picture ahead of it
         self.sync(me)
         self.wait(me, self.light.clock() + 2.0)
+
+
+def light_lead(delay_ms):
+    """How long before it goes out a controller announces a command: the
+    picture starts Light Delay after it, its curves are made a few frames
+    before they are shown, and the announcement takes a moment to arrive."""
+    return max(0, 200 - round(delay_ms))
 
 
 def is_real(x):
@@ -1301,6 +1313,7 @@ class Store:
                  f"light_cut_fall={LIGHT_SPEED[self.data['processor'].get('light_speed', 'slow')][7]}",
                  f"light_dark={self.data['processor'].get('light_dark', 100) / 100}",
                  f"light_delay_ms={self.data['processor'].get('light_delay', 150)}",
+                 f"light_lead_ms={light_lead(self.data['processor'].get('light_delay', 150))}",
                  f"light_ramp_ms={self.data['processor'].get('light_ramp', 400)}",
                  f"lookahead={self.lookahead_frames()}"]
         os.makedirs(self.run_dir, exist_ok=True)
@@ -5084,6 +5097,7 @@ def main():
     srv.updater = vpupdate.Updater()
     srv.geometry = Geometry(os.path.dirname(a.settings), a.run_dir)
     srv.light = Light(a.run_dir)
+    srv.light.delay = lambda: srv.store.data['processor'].get('light_delay', 150)
     srv.light.serial = jvcserial.SerialLight(
         srv.light, lambda: (srv.store.data['processor'].get('light_mode', 'off'),
                             srv.store.data['processor'].get('light_delay', 150)),

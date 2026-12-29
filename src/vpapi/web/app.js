@@ -218,7 +218,7 @@ function renderTiming(lt) {
 
 // One save at a time, the newest value last, however fast the slider moves.
 async function setTiming(value) {
-  const v = Math.max(0, Math.min(1000, Math.round(Number(value) / 5) * 5));
+  const v = Math.max(-500, Math.min(1000, Math.round(Number(value) / 5) * 5));
   if (!Number.isFinite(v)) return;
   state.ltDelay = v;
   renderTiming();
@@ -302,7 +302,7 @@ async function loadLevels() {
 
 async function measureLevels(file) {
   const show = (id, on) => { $(id).hidden = !on; };
-  show('#ll-error', false); show('#ll-result', false); show('#ll-work', true);
+  show('#ll-error', false); show('#ll-delay', false); show('#ll-result', false); show('#ll-work', true);
   $('#ll-file').disabled = true;
   try {
     const test = await api('GET', '/api/light/levels');
@@ -310,6 +310,9 @@ async function measureLevels(file) {
     const film = await readFilm($('#ll-video'), file, (part, text) => { $('#ll-bar').value = part * 100; $('#ll-msg').textContent = text; }, tapToRead('#ll'));
     renderLevels(analyseLevels(film, test));
   } catch (err) {
+    $('#ll-delay').hidden = err.delay === undefined;
+    $('#ll-delay').textContent = `Set Light Delay ${err.delay} ms`;
+    $('#ll-delay').onclick = async () => { $('#ll-delay').hidden = true; await setTiming(err.delay); toast('Set'); };
     $('#ll-error').textContent = err.message + (err.details ? ` Details: ${JSON.stringify(err.details)}` : '');
     show('#ll-error', true);
   }

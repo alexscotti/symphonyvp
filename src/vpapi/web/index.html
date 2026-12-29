@@ -212,14 +212,14 @@
       <p class="help">For Light Modulation, on a projector whose laser or iris a controller sets. The test dims and brightens the
         projector's light every few seconds and changes the colour of a patch in the middle of the screen. Watch the grey around
         the patch and adjust the latency until the light starts to change at the moment the colour does. If the colour changes
-        first, raise it; if the light changes first, lower it. The value is Light Delay in Setup, saved as you change it.</p>
+        first, raise it; if the light changes first, lower it (below 0 the picture starts before the light is told to move). The value is Light Delay in Setup, saved as you change it.</p>
       <div class="form">
         <div class="field"><span>Latency (ms)</span>
           <div class="slider">
             <button class="btn" id="lt-less" aria-label="5 ms less">&minus;5</button>
-            <input id="lt-range" type="range" min="0" max="1000" step="5" aria-label="Latency">
+            <input id="lt-range" type="range" min="-500" max="1000" step="5" aria-label="Latency">
             <button class="btn" id="lt-more" aria-label="5 ms more">+5</button>
-            <input id="lt-delay" type="number" min="0" max="1000" step="5" aria-label="Latency in ms">
+            <input id="lt-delay" type="number" min="-500" max="1000" step="5" aria-label="Latency in ms">
           </div></div>
         <label class="field"><span>Change every (seconds)</span><input id="lt-every" type="number" min="2" max="10" step="1" value="3"></label>
         <label class="field"><span>Dimmed light (% of full)</span><input id="lt-low" type="number" min="10" max="90" step="5" value="50"></label>
@@ -282,6 +282,7 @@
         <progress id="ll-bar" max="100" value="0"></progress> <span id="ll-msg" role="status"></span>
       </div>
       <div id="ll-error" class="notice" role="alert" hidden></div>
+      <div class="row-end"><button class="btn primary" id="ll-delay" hidden></button></div>
       <div id="ll-result" hidden>
         <p id="ll-note" class="help"></p>
         <table id="ll-table" class="table"></table>

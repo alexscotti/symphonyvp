@@ -274,12 +274,11 @@ export function analyseFilm(film, flips) {
       : 'The projector\'s light did not change with the colour. Is Reached going up and down above, and was the exposure locked?');
   }
   const mean = f => both.reduce((s, x) => s + f(x), 0) / both.length;
-  r.delay = Math.min(1000, Math.max(0, 5 * Math.round(mean(x => x.delay) / 5)));
+  r.delay = Math.min(1000, Math.max(-500, 5 * Math.round(mean(x => x.delay) / 5)));
   r.ramp = RAMPS.reduce((a, b) => (Math.abs(b - mean(x => x.rise)) < Math.abs(a - mean(x => x.rise)) ? b : a));
   if (r.fps < 100) warn.push(`Only ${Math.round(r.fps)} frames a second: slow motion at 240 is more exact.`);
   if (both.length < 2) warn.push(`Only ${r.down ? 'closing' : 'opening'} was measured: a longer video has both.`);
   else if (Math.abs(r.down.delay - r.up.delay) > 25) warn.push('Closing and opening differ by more than 25 ms: this value is between them.');
-  if (mean(x => x.delay) < 0) warn.push('The light moves before the picture can: 0 is the least.');
   return r;
 }
 
@@ -352,12 +351,50 @@ export function analyseLevels(film, test) {
     const a = at.t[i] + 450 * at.slow, b = at.t[i] + 900 * at.slow;
     const v = a < film.t[0] || b > end ? [] : code.filter((_, k) => film.t[k] >= a && film.t[k] < b);
     if (!blocks.has(block)) blocks.set(block, []);
-    blocks.get(block).push({ pos, c, t: (a + b) / 2 / at.slow, v: v.length >= 4 ? v.reduce((s, x) => s + x, 0) / v.length : null });
+    blocks.get(block).push({ pos, c, at: at.t[i] / at.slow, t: (a + b) / 2 / at.slow, v: v.length >= 4 ? v.reduce((s, x) => s + x, 0) / v.length : null });
   });
   const details = { seen: seen.length, found: at.found, of: at.of,
     read: [...blocks].map(([b, r]) => `${b}:${r.map(x => (x.v === null ? '-' : x.v.toFixed(1))).join(',')}`).join(' ') };
-  try { return { ...levelsOf(blocks, positions, now, gamma), details }; } catch (err) { err.details = details; throw err; }
+  try {
+    const values = [...blocks.values()].flat().map(p => p.v).filter(v => v !== null);
+    if (!values.length) throw new Error('The measured part of the test is not in the video: record from the start to the end.');
+    if (Math.max(...values) > 246) throw new Error('The grey is white in the video. Lower the exposure and record again.');
+    if (Math.min(...values) < 12) throw new Error('The grey is black in the video. Raise the exposure and record again.');
+    const a = apart(film.t.map(t => t / at.slow), code, blocks, now, gamma);
+    if (a) {
+      const delay = Math.min(1000, Math.max(-500, 5 * Math.round((test.delay_ms + a.ms) / 5)));
+      const err = new Error(`The light changes ${Math.abs(a.ms)} ms ${a.ms < 0 ? 'before' : 'after'} the picture, so the levels cannot be measured. Light Delay should be about ${delay} ms (it was ${test.delay_ms}): set it, or run the timing test, then run this one again.`);
+      err.delay = delay;
+      throw err;
+    }
+    return { ...levelsOf(blocks, positions, now, gamma), details };
+  } catch (err) { err.details = details; throw err; }
 }
+
+/** How long after the picture the light changes (ms, below 0: before it), or
+ *  null when the two cannot be told apart, which is what is wanted: they undo
+ *  each other. `sharp`: the light's own edge against what its size would show. */
+export function apart(times, code, blocks, now, gamma) {
+  const at = (a, b) => { let s = 0, n = 0; for (let i = lower(times, a); i < times.length && times[i] < b; i++) { s += Math.log(code[i]); n++; } return n ? s / n : NaN; };
+  const moves = [];
+  for (const [b, r] of blocks) if (b[0] === 's') for (let i = 1; i < r.length; i++) {
+    const step = Math.log((now[r[i].pos] ?? 1) / (now[r[i - 1].pos] ?? 1));
+    if (step) moves.push([r[i].at, Math.sign(step), Math.abs(step)]);
+  }
+  const edge = (l, list) => median(list.map(([t, s]) => s * (at(t + l + 45, t + l + 130) - at(t + l - 130, t + l - 45))).filter(Number.isFinite));
+  // What an edge of the test's own nudges shows, measured the same way.
+  const nudges = [...blocks].filter(([b]) => b[0] === 'n').flatMap(([, r]) => r.slice(1).map((p, i) => [p.at, Math.sign(p.c - r[i].c), gamma * Math.abs(Math.log(p.c / r[i].c))]));
+  const K = edge(0, nudges) / median(nudges.map(m => m[2])), size = median(moves.map(m => m[2]));
+  let best = { v: 0 };
+  for (let l = -600; l <= 500; l += 10) {
+    const v = edge(l, moves);
+    if (v > best.v) best = { v, l };
+  }
+  const sharp = best.v / (K * size);
+  return sharp > 0.55 && Math.abs(best.l) > 60 ? { ms: best.l, sharp } : null;
+}
+
+const lower = (xs, v) => { let a = 0, b = xs.length; while (a < b) { const m = (a + b) >> 1; if (xs[m] < v) a = m + 1; else b = m; } return a; };
 
 /** How much log(camera) goes up and down with a block's two states, beside a
  *  bent drift. The first two parts are left out: the camera is not in the
@@ -370,19 +407,21 @@ function swing(parts, light) {
   return { a: x[0], err: err[0], known: light(parts[1]) - light(parts[0]) };
 }
 
-/** The camera's swing with a nudge of a known size gives K; the swing between
- *  two positions / K, less what the picture's rounding makes, is how far the
- *  present table is off between them. */
-function levelsOf(blocks, positions, now, gamma) {
-  const values = [...blocks.values()].flat().map(p => p.v).filter(v => v !== null), n = positions.length;
-  if (!values.length) throw new Error('The measured part of the test is not in the video: record from the start to the end.');
-  if (Math.max(...values) > 246) throw new Error('The grey is white in the video. Lower the exposure and record again.');
-  if (Math.min(...values) < 12) throw new Error('The grey is black in the video. Raise the exposure and record again.');
+/** How much of a change of the light the camera shows (K), from the nudges. */
+function response(blocks, now, gamma) {
   const light = p => gamma * Math.log(p.c) + Math.log(now[p.pos] ?? 1);
   const nudges = [...blocks].filter(([b]) => b[0] === 'n').map(([, r]) => swing(r, light)).filter(Boolean);
   if (nudges.length < 2) throw new Error('Too little of the test is in the video: record from the start to the end.');
   const ks = nudges.map(s => s.a / s.known), K = median(ks);
-  const kErr = Math.sqrt(ks.reduce((s, k) => s + (k - K) ** 2, 0) / (ks.length - 1) / ks.length) / K;
+  return { K, kErr: Math.sqrt(ks.reduce((s, k) => s + (k - K) ** 2, 0) / (ks.length - 1) / ks.length) / K, light };
+}
+
+/** The camera's swing with a nudge of a known size gives K; the swing between
+ *  two positions / K, less what the picture's rounding makes, is how far the
+ *  present table is off between them. */
+function levelsOf(blocks, positions, now, gamma) {
+  const n = positions.length;
+  const { K, kErr, light } = response(blocks, now, gamma);
   if (!(K > 0.01) || kErr > 0.25) {
     throw new Error('The test\'s small known changes of brightness do not show clearly in the video. Make the grey clearly grey (not white), keep the phone still and the room dark.');
   }

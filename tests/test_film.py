@@ -80,7 +80,7 @@ LEVELS = r'''async o => {
     f.t.push((at - start) * 1000); f.px.push(p);
   }
   if (o.from || o.to) { f.t = f.t.slice(o.from, o.to || undefined); f.px = f.px.slice(o.from, o.to || undefined); }
-  try { return m.analyseLevels(f, { marks, positions: pos, shares: now, gamma: 2.2 }); } catch (e) { return e.message; }
+  try { return m.analyseLevels(f, { marks, positions: pos, shares: now, gamma: 2.2, delay_ms: 145 }); } catch (e) { return e.message; }
 }'''
 SHARES = [1, .9594, .9187, .8781, .83, .7819, .7338, .6948, .6559, .6169, .558, .4992, .4403, .3814, .3226, .2637]
 
@@ -161,6 +161,13 @@ class FilmTest(unittest.TestCase):
     def test_levels_of_part_of_the_video(self):
         for o in ({'from': 400}, dict(to=6300)):       # one end's colours are missing
             self.assertLess(self.worst(self.levels(**o)), 0.04, o)
+
+    def test_light_and_picture_apart(self):
+        for ms in (-280, 220):
+            r = self.levels(apart=ms / 1000 + .01)
+            self.assertIsInstance(r, str, r)
+            self.assertIn('before the picture' if ms < 0 else 'after the picture', r)
+            self.assertAlmostEqual(int(r.split('about ')[1].split(' ms')[0]), 145 + ms, delta=30, msg=r)
 
     def test_levels_that_cannot_be_measured(self):
         for o, word in ((dict(expose=30), 'white'), (dict(to=250), 'recognised'), (dict(to=2500), 'from the start to the end')):

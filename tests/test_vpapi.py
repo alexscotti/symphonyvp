@@ -781,7 +781,11 @@ class StoreTest(unittest.TestCase):
         for bad in (-1, True, '5', float('nan')):
             for k in ('age_ms', 'ramp_ms'):
                 with self.assertRaises(ValueError):
-                    lt.set_applied({'applied': 0.5, k: bad})
+                    lt.set_applied({'applied': 0.5, k: -6000 if bad == -1 else bad})
+        lt.set_applied({'applied': 0.9, 'age_ms': -300})
+        self.assertAlmostEqual(self.applied_file()[2], now[0] + .3, msg='a command announced before it goes out')
+        lt.delay = lambda: -125
+        self.assertEqual(lt.view('on')['lead_ms'], 325)
 
     def test_light_levels(self):
         os.makedirs(self.run, exist_ok=True)

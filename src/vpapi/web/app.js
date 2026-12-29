@@ -199,7 +199,7 @@ function renderTiming(lt) {
   $('#lt-range').value = v;
   if (state.light?.hold != null || state.levelsOn) loadLevels();
   if (document.activeElement !== $('#lt-delay')) $('#lt-delay').value = v;
-  $('#lt-stop').disabled = !t;
+  $('#lt-stop').disabled = !t && state.light?.hold == null && !state.levelsOn;
   const box = $('#lt-state');
   box.hidden = !t;
   if (!t) return;
@@ -236,6 +236,14 @@ async function setTiming(value) {
   renderTiming();
 }
 
+// A browser that starts no video by itself needs a tap for it.
+const tapToRead = id => play => {
+  const b = $(`${id}-tap`);
+  b.hidden = false;
+  $(`${id}-msg`).textContent = 'Ready: tap to read the video.';
+  b.onclick = () => { b.hidden = true; play(); };
+};
+
 // The light timing test measured from a phone's slow motion video of it.
 async function measureVideo(file) {
   const show = (id, on) => { $(id).hidden = !on; };
@@ -244,7 +252,7 @@ async function measureVideo(file) {
   try {
     const { flips } = await api('GET', '/api/light');
     if (!flips?.length) throw new Error('The box has no test to compare with: press Run the phone test, then record it.');
-    const film = await readFilm($('#lv-video'), file, (part, text) => { $('#lv-bar').value = part * 100; $('#lv-msg').textContent = text; });
+    const film = await readFilm($('#lv-video'), file, (part, text) => { $('#lv-bar').value = part * 100; $('#lv-msg').textContent = text; }, tapToRead('#lv'));
     renderMeasured(analyseFilm(film, flips));
   } catch (err) { $('#lv-error').textContent = err.message; show('#lv-error', true); }
   show('#lv-work', false);
@@ -299,7 +307,7 @@ async function measureLevels(file) {
   try {
     const test = await api('GET', '/api/light/levels');
     if (test.state !== 'done') throw new Error('The box has no finished level test to compare with: run it to its end while recording.');
-    const g = activeProfile().display_gamma, film = await readFilm($('#ll-video'), file, (part, text) => { $('#ll-bar').value = part * 100; $('#ll-msg').textContent = text; });
+    const g = activeProfile().display_gamma, film = await readFilm($('#ll-video'), file, (part, text) => { $('#ll-bar').value = part * 100; $('#ll-msg').textContent = text; }, tapToRead('#ll'));
     renderLevels(analyseLevels(film, test, g === '2.2' ? 2.2 : 2.4));
   } catch (err) { $('#ll-error').textContent = err.message; show('#ll-error', true); }
   show('#ll-work', false);

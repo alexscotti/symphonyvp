@@ -12,8 +12,9 @@ const median = xs => { const s = Float64Array.from(xs).sort(); return s.length ?
 const quantile = (xs, q) => { const s = Float64Array.from(xs).sort(); return s[Math.round(q * (s.length - 1))]; };
 
 /** Plays the video once, slowly enough for every frame to be seen, and keeps
- *  each small: { w, h, t: [ms], px: [Uint8Array rgb] }. */
-export async function readFilm(video, file, progress = () => {}) {
+ *  each small: { w, h, t: [ms], px: [Uint8Array rgb] }. `tap`: asks for a tap,
+ *  for a browser that plays nothing by itself (an iPhone in Low Power Mode). */
+export async function readFilm(video, file, progress = () => {}, tap = null) {
   if (!('requestVideoFrameCallback' in HTMLVideoElement.prototype)) {
     throw new Error('This browser cannot read a video frame by frame. Use a current Chrome, Edge or Safari.');
   }
@@ -33,7 +34,7 @@ export async function readFilm(video, file, progress = () => {}) {
     cv.width = film.w; cv.height = film.h;
     const ctx = cv.getContext('2d', { willReadFrequently: true });
     video.playbackRate = 0.1;                   // until the frame rate is known
-    let last = performance.now();
+    let last = performance.now(), waiting = false;
     await new Promise((ok, no) => {
       const frame = (_, meta) => {
         last = performance.now();
@@ -48,17 +49,21 @@ export async function readFilm(video, file, progress = () => {}) {
             video.playbackRate = Math.min(2, Math.max(0.0625, 0.045 * gap));   // about 45 frames a second shown
           }
         }
-        progress(t / 1000 / video.duration, `Reading the video: ${Math.round(100 * t / 1000 / video.duration)} %`);
+        if (!waiting) progress(t / 1000 / video.duration, `Reading the video: ${Math.round(100 * t / 1000 / video.duration)} %`);
         if (film.t.length > 30000) return no(new Error('The video is too long: record about 30 seconds.'));
         video.requestVideoFrameCallback(frame);
       };
       video.requestVideoFrameCallback(frame);
       video.onended = ok;
       video.onerror = () => no(new Error('The video stopped being readable part way.'));
-      video.play().catch(no);
+      video.play().catch(async err => {
+        if (err.name !== 'NotAllowedError' || !tap) return no(err);
+        waiting = true;
+        await tap(() => video.play().then(() => { waiting = false; last = performance.now(); }, no));
+      });
       const watch = setInterval(() => {
         if (video.ended || !video.src) return clearInterval(watch);
-        if (document.hidden) { last = performance.now(); return; }
+        if (document.hidden || waiting) { last = performance.now(); return; }
         if (video.paused) video.play().catch(() => {});
         if (performance.now() - last > 20000) { clearInterval(watch); no(new Error('The video stopped playing. Keep this page open and try again.')); }
       }, 1000);

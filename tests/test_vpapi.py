@@ -733,6 +733,8 @@ class StoreTest(unittest.TestCase):
         now[0] = 1003.5
         lt.set_applied({'applied': 0.44, 'age_ms': 350}, 700)
         self.assertEqual(flipped(), ['1', '1003.300'], 'the same level again changes nothing')
+        lt.set_applied({'applied': 0.4}, 700)
+        self.assertEqual(flipped(), ['1', '1003.300'], 'an iris step further: the first one counts')
         now[0] = 1006.1
         self.assertEqual(lt.view('off')['wanted'], 1.0)
         lt.set_applied({'applied': 1.0, 'age_ms': 20}, 700)

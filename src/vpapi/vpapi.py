@@ -816,7 +816,9 @@ class Light:
             if t:
                 low = share < (was if was is not None else (1 + t['low'] / 100) / 2)
                 self.report_ms = round((now - taken) * 1000) if was is not None else None
-                write_atomic(self.flip_path, f'{int(low)} {taken + delay_ms / 1000:.3f}\n')
+                # An iris goes step by step: the colour changes with the first.
+                if (read_text(self.flip_path) or '0').split()[0] != str(int(low)):
+                    write_atomic(self.flip_path, f'{int(low)} {taken + delay_ms / 1000:.3f}\n')
 
 
 def write_atomic(path, text):

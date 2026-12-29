@@ -34,7 +34,7 @@ export async function readFilm(video, file, progress = () => {}, tap = null) {
     cv.width = film.w; cv.height = film.h;
     const ctx = cv.getContext('2d', { willReadFrequently: true });
     video.playbackRate = 0.1;                   // until the frame rate is known
-    let last = performance.now(), waiting = false;
+    let last = performance.now(), waiting = false, least = 1000;
     await new Promise((ok, no) => {
       const frame = (_, meta) => {
         last = performance.now();
@@ -44,9 +44,13 @@ export async function readFilm(video, file, progress = () => {}, tap = null) {
           const d = ctx.getImageData(0, 0, film.w, film.h).data, px = new Uint8Array(film.w * film.h * 3);
           for (let i = 0, j = 0; i < d.length; i += 4) { px[j++] = d[i]; px[j++] = d[i + 1]; px[j++] = d[i + 2]; }
           film.t.push(t); film.px.push(px);
-          if (n === 8) {
-            const gap = median(film.t.slice(1).map((x, i) => x - film.t[i]));
-            video.playbackRate = Math.min(2, Math.max(0.0625, 0.045 * gap));   // about 45 frames a second shown
+          // The film's own frame gap is the smallest seen: this browser may skip some.
+          if (n) least = Math.min(least, Math.max(2, t - film.t[n - 1]));
+          if (n === 12) video.playbackRate = Math.min(2, Math.max(0.0625, 0.045 * least));   // about 45 frames a second shown
+          else if (n > 12 && n % 40 === 0) {
+            // Too many skipped: slower (a phone saving its battery shows half as many).
+            const gap = median(film.t.slice(-40).map((x, i, a) => (i ? x - a[i - 1] : least)));
+            if (gap > 2.5 * least && gap > 12) video.playbackRate = Math.max(0.0625, video.playbackRate * 0.6);
           }
         }
         if (!waiting) progress(t / 1000 / video.duration, `Reading the video: ${Math.round(100 * t / 1000 / video.duration)} %`);
@@ -242,6 +246,7 @@ export function steps(raw, width) {
 export function analyseFilm(film, flips) {
   const { light, patch } = signals(film), seen = changes(film.t, patch), { slow, delay } = speed(seen, flips);
   const t = film.t.map(v => v / slow), gap = median(t.slice(1).map((v, i) => v - t[i])), even = deflicker(t, light);
+  if (gap > 22) throw new Error(`Only ${Math.round(1000 / gap)} frames a second could be read, too few to time the light. Turn Low Power Mode off and choose the video again, or choose it on a computer.`);
   const width = Math.max(17, Math.round(3 * gap)), groups = { down: [], up: [] }, warn = [];
   for (const c of seen) {
     const tp = c.t / slow;

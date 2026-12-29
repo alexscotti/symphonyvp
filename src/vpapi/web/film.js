@@ -79,14 +79,14 @@ export async function readFilm(video, file, progress = () => {}, tap = null) {
 const tint = (p, i) => (p[i] - p[i + 2]) / (p[i] + p[i + 1] + p[i + 2] + 30);
 
 /** Where the patch is in the picture, and the lit grey around it. */
-function regions(film) {
-  const { w, h, px } = film, N = w * h, step = Math.max(1, Math.floor(px.length / 240));
+function regions(film, rare = 0.1) {
+  const { w, h, px } = film, N = w * h, step = Math.max(1, Math.floor(px.length / (rare < 0.1 ? 700 : 240)));
   const some = px.filter((_, i) => i % step === 0);
   if (some.length < 30) throw new Error('The video is too short: record about 30 seconds.');
   const range = new Float64Array(N), bright = new Float64Array(N);
   for (let k = 0; k < N; k++) {
     const q = some.map(p => tint(p, 3 * k));
-    range[k] = quantile(q, 0.9) - quantile(q, 0.1);
+    range[k] = quantile(q, 1 - rare) - quantile(q, rare);
     bright[k] = quantile(some.map(p => (p[3 * k] + p[3 * k + 1] + p[3 * k + 2]) / 3), 0.9);
   }
   // The room glows in the patch's colour too, but dimly.
@@ -119,8 +119,8 @@ export function signals(film) {
 }
 
 /** When the patch changed: [{ t, low }], in the video's time. */
-export function changes(t, patch) {
-  const lo = quantile(patch, 0.1), hi = quantile(patch, 0.9), at = f => lo + f * (hi - lo), out = [];
+export function changes(t, patch, rare = 0.1) {
+  const lo = quantile(patch, rare), hi = quantile(patch, 1 - rare), at = f => lo + f * (hi - lo), out = [];
   let state = null;
   for (let i = 0; i < t.length; i++) {
     const now = patch[i] > at(0.7) ? 0 : patch[i] < at(0.3) ? 1 : state;
@@ -286,98 +286,120 @@ export function analyseFilm(film, flips) {
 // ---- the light at each of the projector's steps (vpapi's LightLevels) ----------------
 
 /** The parts of the test in the video: when each starts (video ms), and the
- *  video's speed. `marks`: [[colour, when (s), kind, what], ...]. A change that
+ *  video's speed. `marks`: [[colour, when (s), position's number, grey code, block], ...]. A change that
  *  is not seen (before the recording, after it, or missed) is placed by the
  *  others: all of them lie on one line of time. */
 function parts(seen, marks) {
-  const y = marks.map(m => m[1] * 1000), NEAR = 450;
+  const sync = marks.filter(m => m[0] !== null), y = sync.map(m => m[1] * 1000), NEAR = 250;
   let best = { n: 0 };
   for (const slow of [1, 8, 4, 2]) {
-    for (const s0 of seen) for (let j = 0; j < marks.length; j++) {
-      if (marks[j][0] !== s0.low) continue;
+    for (const s0 of seen) for (let j = 0; j < y.length; j++) {
+      if (sync[j][0] !== s0.low) continue;
       const off = s0.t / slow - y[j], pairs = [];
       let sum = 0, k = 0;
       for (const s of seen) {
         const t = s.t / slow - off;
         while (k < y.length && y[k] < t - NEAR) k++;
-        if (k < y.length && Math.abs(y[k] - t) <= NEAR && marks[k][0] === s.low) { pairs.push([s.t, y[k]]); sum += Math.abs(y[k] - t); k++; }
+        if (k < y.length && Math.abs(y[k] - t) <= NEAR && sync[k][0] === s.low) { pairs.push([s.t, y[k]]); sum += Math.abs(y[k] - t); k++; }
       }
       if (pairs.length > best.n || (pairs.length === best.n && sum < best.sum)) best = { n: pairs.length, sum, slow, pairs };
     }
   }
-  if (best.n < 0.5 * marks.length) {
-    throw new Error(`Only ${best.n} of the test's ${marks.length} colour changes were recognised in the video (${seen.length} seen): is it of the last level test, with the whole screen in view?`);
+  // One end's colours are enough: the video's clock and the box's run alike.
+  if (best.n < 5) {
+    throw new Error(`The patch's colour changes at the start and the end of the test were not recognised (${best.n} of ${y.length}): is it the video of the last level test, with the middle of the screen in view?`);
   }
-  // The changes are drawn up to a third of a second late: the middle of that.
   const off = median(best.pairs.map(([t, w]) => t / best.slow - w));
-  const by = new Map(best.pairs.map(([t, w]) => [w, t]));
-  return { slow: best.slow, found: best.n, t: y.map(w => by.get(w) ?? (w + off) * best.slow) };
+  return { slow: best.slow, found: best.n, of: y.length, t: marks.map(m => (m[1] * 1000 + off) * best.slow) };
 }
 
-/** Each position's share of the full light, from a video of the whole test:
- *  the grey that looked the same with the light full (`gamma`: the display's). */
-export function analyseLevels(film, test, gamma) {
-  const { marks, positions, shares: now, ref } = test, { w, h, greyAt, tints } = regions(film), grey = [];
+/** Least squares: the x that makes rows * x nearest to y, and its variances. */
+function solve(rows, y, ridge) {
+  const n = rows[0].length, A = Array.from({ length: n }, (_, i) => [...Array(n)].map((__, j) => (i === j ? ridge[i] : 0)).concat(0, ...Array(n).fill(0)));
+  rows.forEach((r, k) => { for (let i = 0; i < n; i++) { if (r[i]) { for (let j = 0; j < n; j++) A[i][j] += r[i] * r[j]; A[i][n] += r[i] * y[k]; } } });
+  for (let i = 0; i < n; i++) A[i][n + 1 + i] = 1;
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let i = c + 1; i < n; i++) if (Math.abs(A[i][c]) > Math.abs(A[p][c])) p = i;
+    [A[c], A[p]] = [A[p], A[c]];
+    const d = A[c][c];
+    if (Math.abs(d) < 1e-12) throw new Error('Too little of the test is in the video: record from the start to the end.');
+    for (let j = c; j < 2 * n + 1; j++) A[c][j] /= d;
+    for (let i = 0; i < n; i++) if (i !== c && A[i][c]) { const f = A[i][c]; for (let j = c; j < 2 * n + 1; j++) A[i][j] -= f * A[c][j]; }
+  }
+  const x = A.map(r => r[n]), left = y.map((v, k) => v - rows[k].reduce((s, r, i) => s + r * x[i], 0));
+  const s2 = left.reduce((s, v) => s + v * v, 0) / Math.max(1, y.length - n);
+  return { x, err: A.map((r, i) => Math.sqrt(s2 * Math.abs(r[n + 1 + i]))), rms: Math.sqrt(s2) };
+}
+
+/** Each position's share of the full light, from a video of the test. The
+ *  picture was made brighter as the light went down, so the screen stays
+ *  nearly the same: what the camera still shows is how far the present table
+ *  is off, as large as it shows the test's nudges. */
+export function analyseLevels(film, test) {
+  const { marks, positions, shares: now, gamma } = test, { w, h, greyAt, tints } = regions(film, 0.02), grey = [];
   for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
     const k = y * w + x;
     if ([-2, -1, 0, 1, 2].every(d => greyAt(k + d) && greyAt(k + d * w))) grey.push(k);
   }
   if (grey.length < 20) throw new Error('The grey was not found. Have the whole screen in view, larger.');
   const code = film.px.map(p => { let s = 0; for (const k of grey) s += p[3 * k] + p[3 * k + 1] + p[3 * k + 2]; return s / grey.length / 3; });
-  const seen = changes(film.t, tints), at = parts(seen, marks), end = film.t[film.t.length - 1], details = { seen: seen.length, found: at.found };
-  // Read from 0.25 to 0.95 s into each part: the light and the picture stand still.
-  const all = marks.map(([, , kind, what], i) => {
-    const a = at.t[i] + 250 * at.slow, b = at.t[i] + 950 * at.slow, v = code.filter((_, k) => film.t[k] >= a && film.t[k] <= b);
-    const inside = a >= film.t[0] && b <= end && kind !== 'end';
-    if (inside && v.length < 5) throw new Error('Too few frames were read: choose the video again, with nothing else running on this device.');
-    return { kind, what, t: at.t[i], v: inside ? v.reduce((s, x) => s + x, 0) / v.length : null };
+  const seen = changes(film.t, tints, 0.02), at = parts(seen, marks), end = film.t[film.t.length - 1];
+  const blocks = new Map();
+  marks.forEach(([patch, , pos, c, block], i) => {
+    if (patch !== null || !block) return;
+    // The second half of each part: the light has arrived, the next change has not begun.
+    const a = at.t[i] + 450 * at.slow, b = at.t[i] + 900 * at.slow;
+    const v = a < film.t[0] || b > end ? [] : code.filter((_, k) => film.t[k] >= a && film.t[k] < b);
+    if (!blocks.has(block)) blocks.set(block, []);
+    blocks.get(block).push({ pos, c, t: (a + b) / 2 / at.slow, v: v.length >= 4 ? v.reduce((s, x) => s + x, 0) / v.length : null });
   });
-  const read = all.filter(r => r.v !== null);
-  details.read = read.map(r => `${r.kind[0]}${r.what}:${r.v.toFixed(1)}`).join(' ');
-  try { return { ...levelsOf(read, test, gamma), details }; } catch (err) { err.details = details; throw err; }
+  const details = { seen: seen.length, found: at.found, of: at.of,
+    read: [...blocks].map(([b, r]) => `${b}:${r.map(x => (x.v === null ? '-' : x.v.toFixed(1))).join(',')}`).join(' ') };
+  try { return { ...levelsOf(blocks, positions, now, gamma), details }; } catch (err) { err.details = details; throw err; }
 }
 
-/** The shares from the camera's reading of each part. */
-function levelsOf(read, { positions, shares: now, ref }, gamma) {
-  if (!read.some(r => r.kind === 'step')) throw new Error('The steps are not in the video.');
-  const first = read.findIndex(r => r.kind === 'step'), last = read.length - 1 - [...read].reverse().findIndex(r => r.kind === 'step');
-  // How the camera shows each grey at full light, before and after the steps.
-  const curve = list => {
-    const by = {};
-    const has = new Set(list.filter(r => r.kind === 'grey').map(r => r.what));
-    if (has.size < 7 || !has.has(ref)) return null;
-    for (const r of list) if (r.kind === 'grey') (by[r.what] ||= []).push(r.v);
-    const c = Object.entries(by).map(([g, v]) => [v.reduce((a, b) => a + b) / v.length, Math.log(+g / ref)]).sort((a, b) => a[1] - b[1]);
-    if (c.some((p, i) => i && p[0] <= c[i - 1][0] + 0.3)) throw new Error('The greys cannot be told apart in the video: the phone may be adjusting its exposure, or it is too dark or too bright.');
-    return { t: list.reduce((s, r) => s + r.t, 0) / list.length, share: v => {
-      let i = 1;
-      while (i < c.length - 1 && v > c[i][0]) i++;
-      const [a, b] = [c[i - 1], c[i]];
-      return Math.exp(gamma * (a[1] + (Math.log(v) - Math.log(a[0])) / (Math.log(b[0]) - Math.log(a[0])) * (b[1] - a[1])));
-    } };
-  };
-  let before = curve(read.slice(0, first)), after = curve(read.slice(last + 1));
-  const one = !before || !after;
-  before ||= after; after ||= before;
-  if (!before) throw new Error('Neither the greys at the start nor those at the end are whole in the video: record from the start to the end.');
-  const refs = read.filter(r => r.kind === 'grey' && r.what === ref);
-  if (refs.some(r => r.v > 247)) throw new Error('The grey is white in the video. Lower the exposure and record again.');
-  if (Math.min(...read.map(r => r.v)) < 8) throw new Error('The darkest steps are black in the video. Raise the exposure and record again.');
-  const drift = before.share(refs[refs.length - 1].v) / before.share(refs[0].v) - 1;
-  if (Math.abs(drift) > 0.08) throw new Error(`The same grey looks ${Math.round(Math.abs(drift) * 100)} % ${drift > 0 ? 'brighter' : 'darker'} at the end: the phone changed its exposure, or the lamp was still warming up. Lock focus and exposure and record again.`);
-  const got = positions.map(() => []);
-  for (const r of read.slice(first, last + 1)) {
-    const f = one ? 0 : Math.min(1, Math.max(0, (r.t - before.t) / (after.t - before.t)));
-    got[r.what].push(before.share(r.v) ** (1 - f) * after.share(r.v) ** f);
+/** How much log(camera) goes up and down with a block's two states, beside a
+ *  bent drift. The first two parts are left out: the camera is not in the
+ *  rhythm yet. */
+function swing(parts, light) {
+  const use = parts.slice(2).map((p, i) => ({ ...p, s: i % 2 ? 0.5 : -0.5 })).filter(p => p.v !== null);
+  if (use.length < 5) return null;
+  const t0 = use[0].t, span = use[use.length - 1].t - t0, k = use.map(p => 2 * (p.t - t0) / span - 1);
+  const { x, err } = solve(use.map((p, i) => [p.s, 1, k[i], k[i] ** 2]), use.map(p => Math.log(p.v)), [0, 0, 0, 0]);
+  return { a: x[0], err: err[0], known: light(parts[1]) - light(parts[0]) };
+}
+
+/** The camera's swing with a nudge of a known size gives K; the swing between
+ *  two positions / K, less what the picture's rounding makes, is how far the
+ *  present table is off between them. */
+function levelsOf(blocks, positions, now, gamma) {
+  const values = [...blocks.values()].flat().map(p => p.v).filter(v => v !== null), n = positions.length;
+  if (!values.length) throw new Error('The measured part of the test is not in the video: record from the start to the end.');
+  if (Math.max(...values) > 246) throw new Error('The grey is white in the video. Lower the exposure and record again.');
+  if (Math.min(...values) < 12) throw new Error('The grey is black in the video. Raise the exposure and record again.');
+  const light = p => gamma * Math.log(p.c) + Math.log(now[p.pos] ?? 1);
+  const nudges = [...blocks].filter(([b]) => b[0] === 'n').map(([, r]) => swing(r, light)).filter(Boolean);
+  if (nudges.length < 2) throw new Error('Too little of the test is in the video: record from the start to the end.');
+  const ks = nudges.map(s => s.a / s.known), K = median(ks);
+  const kErr = Math.sqrt(ks.reduce((s, k) => s + (k - K) ** 2, 0) / (ks.length - 1) / ks.length) / K;
+  if (!(K > 0.01) || kErr > 0.25) {
+    throw new Error('The test\'s small known changes of brightness do not show clearly in the video. Make the grey clearly grey (not white), keep the phone still and the room dark.');
   }
-  const miss = positions.filter((_, i) => i && !got[i].length);
-  if (miss.length) throw new Error(`Position ${miss.join(', ')} is not in the video: record from the start to the end.`);
-  const full = got[0].length ? got[0][0] : before.share(refs[0].v), rows = positions.map((p, i) => {
-    const s = i ? got[i].reduce((a, b) => a + b) / got[i].length / full : 1;
-    return { position: p, share: +s.toFixed(4), now: now[i] ?? null, apart: i && got[i].length > 1 ? Math.abs(got[i][0] - got[i][1]) / full / s : 0 };
-  });
-  const warn = one ? ['Only one of the two sets of greys is in the video, so a drift of the phone or lamp is not corrected.'] : [], bad = rows.findIndex((r, i) => i && r.share >= rows[i - 1].share), apart = Math.max(...rows.map(r => r.apart));
-  if (bad > 0) throw new Error(`Position ${rows[bad].position} did not come out darker than ${rows[bad - 1].position}: the video is too noisy. Use a steadier phone and a darker room.`);
-  if (apart > 0.05) warn.push(`Down and up differ by up to ${Math.round(apart * 100)} %: the light may not stop at the same place both ways.`);
-  return { rows, drift, apart, warn };
+  let sum = 0, var_ = 0, scale = 0;
+  const rows = [{ position: positions[0], share: 1, now: now[0] ?? null, sure: 0 }];
+  for (let i = 1; i < n; i++) {
+    const s = blocks.has(`s${i - 1}`) && swing(blocks.get(`s${i - 1}`), light);
+    if (!s) throw new Error(`Position ${positions[i]} is not in the video: record from the start to the end.`);
+    const off = s.a / K - s.known;
+    sum += off; var_ += (s.err / K) ** 2; scale += s.a / K;
+    rows.push({ position: positions[i], share: +(Math.exp(sum) * (now[i] ?? 1)).toFixed(4), now: now[i] ?? null,
+      sure: 2 * Math.sqrt(var_ + (scale * kErr) ** 2) });
+  }
+  const worst = Math.max(...rows.map(r => r.sure)), off = Math.max(...rows.map(r => (r.now ? Math.abs(r.share / r.now - 1) : 1))), warn = [];
+  if (worst > 0.12) throw new Error(`The levels are only known to within ${Math.round(worst * 100)} %, too rough to use. Keep the phone still, the room dark, and nothing moving in view.`);
+  const bad = rows.findIndex((r, i) => i && r.share >= rows[i - 1].share);
+  if (bad > 0) throw new Error(`Position ${positions[bad]} came out no darker than ${positions[bad - 1]}: the video is too rough to use.`);
+  if (off > 0.05) warn.push('The present levels were well off: use these, then run the test once more for a finer result.');
+  return { rows, sure: worst, off, response: K, warn };
 }

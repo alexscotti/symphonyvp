@@ -787,7 +787,7 @@ class StoreTest(unittest.TestCase):
         os.makedirs(self.run, exist_ok=True)
         now = [1000.0]
         lt = vpapi.Light(self.run, clock=lambda: now[0])
-        lv, grey, pos = lt.levels, [], [0, -1, -2]
+        lv, sent, pos = lt.levels, [], [0, -1, -2]
 
         def sleep(s):                    # the controller, polled as the time goes by
             now[0] += s
@@ -795,19 +795,23 @@ class StoreTest(unittest.TestCase):
             if v['hold'] is not None:
                 self.assertEqual((v['mode'], v['wanted']), ('off', None))
                 if v['hold'] != lv.at:
-                    lt.set_applied({'hold': v['hold'], 'positions': pos, 'shares': [1, .9, .8]})
-            grey.append((round(lt.pattern.view().get('level', 0) * 2.55), lv.hold))
+                    lt.set_applied({'hold': v['hold'], 'positions': pos, 'shares': [1, .9, .8], 'age_ms': 30})
+                    sent.append((v['hold'], now[0] - .03))
         lv.sleep = sleep
         lt.pattern.set({'kind': 'light_levels'})
         with unittest.mock.patch.object(vpapi.threading, 'Thread') as th:
-            lv.begin()
+            lv.begin(2.2, 145, 100)
         lv.run(*th.call_args.kwargs['args'])
         v = lv.view()
         self.assertEqual((v['state'], v['error'], v['positions'], len(v['marks'])), ('done', None, pos, v['parts']))
-        self.assertEqual([m[3] for m in v['marks'] if m[2] == 'step'], [1, 2, 1, 0], 'down and up again')
-        self.assertTrue(all(a[0] != b[0] for a, b in zip(v['marks'], v['marks'][1:])), 'the patch changes at each part')
-        self.assertTrue({(g, 0) for g in lv.GREYS} <= set(grey), 'the greys at full light')
-        self.assertTrue(all(g == lv.REF for g, h in grey if h), 'the steps at one grey')
+        order = [(b, [m[2] for m in v['marks'] if m[4] == b]) for b in dict.fromkeys(m[4] for m in v['marks']) if b]
+        self.assertEqual([b for b, _ in order], ['n0', 's0', 'n1', 's1', 'n2'])
+        self.assertEqual(order[1][1], [0, 1] * lv.CYCLES + [0], 'back and forth')
+        k = len(lv.SYNC_S)
+        self.assertEqual([m[0] for m in v['marks'][:k]], [1, 0] * (k // 2), 'the colours at the start')
+        self.assertEqual([m[0] for m in v['marks'][-k:]], [1, 0] * (k // 2), 'and at the end')
+        for _, _, p, c, b in v['marks']:    # as bright as at full light, but for the nudges
+            self.assertTrue(any(abs((c / lv.REF) ** 2.2 * [1, .9, .8][p] - f) < .012 for f in (1, lv.NUDGE)), (p, c, b))
         self.assertEqual((lt.view('off')['hold'], lt.pattern.view()), (None, {'kind': None}), 'the light and the picture given back')
         for bad in ([1, .9], [1, .9, .95], [.9, .8, .7], [1, .5, 0]):
             with self.assertRaises(ValueError):

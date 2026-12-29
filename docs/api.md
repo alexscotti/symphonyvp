@@ -43,7 +43,7 @@ controller can browse for that service instead of using the name.
 
 | | |
 |---|---|
-| `GET /api/light/levels` | The test of the light at each of the device's positions (`PUT /api/pattern` `{"kind": "light_levels"}`): `state` (null, `lead`, `running`, `done`, `failed`), `error`, `positions`, `shares` (the controller's present ones), `marks` (`[patch colour, when, "grey"\|"step"\|"end", grey code or position number]`), `ref`, `parts`, `lead_s` |
+| `GET /api/light/levels` | The test of the light at each of the device's positions (`PUT /api/pattern` `{"kind": "light_levels"}`): `state` (null, `lead`, `running`, `done`, `failed`), `error`, `positions`, `shares` (the controller's present ones), `marks` (`[patch: 1 blue, 0 amber or null none, when, position number, grey code, block: `s<n>` back and forth between position n and the next, `n<n>` the nudges at n]`), `nudge`, `ref` (the grey at full light), `gamma`, `parts`, `lead_s` |
 | `PUT /api/light/table` | `{"shares": [1, ...]}`, one for each of the last test's positions, falling: offered to the controller as `GET /api/light` `table` (`id`, `positions`, `shares`, `taken`), which keeps it and answers `PUT /api/light` `{"table": id}` |
 | `GET /api/light/serial` | The box's own light controller on a JVC's RS-232C (see LIGHT below): `kind` (`serial`), `port`, `state` (`none`: no USB to serial adaptor; `silent`: no projector answers on it; `standby`; `ready`; `driving`; `holding`), `model`, `class` (`iris` or `laser`), `calibrated`, `value` and `target` (device values), `applied`, `lowest`, `note`, `config` |
 | `PUT /api/light/serial` | Any of `{"table": [[device value, share of full light], ...], "range": [lowest, highest device value], "class": "iris"\|"laser", "max_step": the most device values a command (0: any), "unit_ms": a value's travel time, "min_interval_ms": between two commands}`. Kept on the box; a new `table` moves the one before to `table_before`. Answers as the GET |
@@ -455,8 +455,8 @@ moment. The controller needs nothing new for it.
 
 The `light_levels` test measures a controller's table. While `GET /api/light`
 has `hold` (a position's number, 0 the most light), the controller sets the
-device to exactly that value, whatever `mode` is, and once it is there answers
-`PUT /api/light` `{"hold": number, "positions": [device values, the most light
+device to exactly that value, whatever `mode` is, and as soon as the command has gone out (or it was there already) answers
+`PUT /api/light` `{"hold": number, "age_ms": how long ago its command went out, "positions": [device values, the most light
 first, 2 to 32], "shares": [its present table's, optional]}`, or `{"error":
 text}` when it cannot. It gives the light back when `hold` is null again.
 

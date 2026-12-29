@@ -884,24 +884,32 @@ class Light:
 
 class LightLevels:
     """The light at each of the projector's steps, for a phone's video of it:
-    the `light_levels` pattern, a grey over the whole screen with a small patch
-    that changes colour at each part of the test (`marks`, by which the video
-    is cut up). With the light full it goes through greys the phone's camera is
-    measured by; then one grey (REF) stays while a controller holds each of the
-    device's positions, down and up again (GET /api/light `hold`: a position's
-    number, 0 the most light; PUT {"hold", "positions", "shares"} when it is
-    there); then the greys again. What each position gives is the grey that
-    looked the same at full light: the camera need not be linear."""
+    the `light_levels` pattern, a grey over the whole screen. A controller
+    holds the device's positions (GET /api/light `hold`: a position's number, 0
+    the most light; PUT {"hold", "positions", "shares"} when it is there), and
+    the picture is made as much brighter as its present table says the light is
+    lower: the screen stays as bright as it was, and only the table's error is
+    seen. The light goes back and forth between each position and the next
+    CYCLES times, and in the same rhythm, at a few positions, the picture by
+    NUDGE. A phone makes up for what it sees, and drifts; it does so alike for
+    both, so their ratio is the error. A patch changes colour at the start and
+    the end only, for the video's clock (a phone's exposure follows colours
+    too: seen 2026-12-29, +-6 % of the grey beside it)."""
 
-    REF = 140                                    # 8 bit codes
-    GREYS = (128, 117, 107, 98, 90, 82, 75, 69)  # to REF x 0.21 of the light at gamma 2.2
-    LEAD_S, GREY_S, STEP_S = 25.0, 1.3, 1.4
+    REF = 122                                    # the grey at full light, 8 bit code
+    NUDGE = 0.9                                  # of the light
+    CYCLES = 4
+    LEAD_S, PART_S = 25.0, 1.0
+    SYNC_S = (1.0, 0.8, 1.2, 0.9, 1.1, 1.0, 0.8, 1.2)    # each colour of the patch, at the start and the end
+    PATCH = ((205, 120, 0), (0, 110, 255))       # vposd's TIMING_COLOURS
     HOLD_WAIT_S = 20.0                           # for a controller to be at a position
 
     def __init__(self, light, sleep=time.sleep):
         self.light, self.sleep, self.lock = light, sleep, threading.Lock()
         self.state, self.error = None, None      # None, lead, running, done, failed
         self.hold = self.at = None
+        self.taken, self.lag = 0.0, 0.2          # when the last position's command went out; the light's lag
+        self.gamma = 2.2                         # the display's, as the picture is made for it
         self.positions, self.shares, self.marks = [], [], []
         self.table = None                        # {"id", "positions", "shares", "taken"}: for the controller to keep
         self.starts, self.start, self.parts = 0, 0.0, 0
@@ -909,7 +917,7 @@ class LightLevels:
     def view(self):
         with self.lock:
             return {'state': self.state, 'error': self.error, 'positions': list(self.positions),
-                    'shares': list(self.shares), 'marks': [list(m) for m in self.marks], 'ref': self.REF,
+                    'shares': list(self.shares), 'marks': [list(m) for m in self.marks], 'nudge': self.NUDGE, 'ref': self.REF, 'gamma': self.gamma,
                     'parts': self.parts,
                     'lead_s': max(0, round(self.start + self.LEAD_S - self.light.clock())) if self.state == 'lead' else 0}
 
@@ -930,6 +938,11 @@ class LightLevels:
                 raise ValueError('shares: one for each position, 0 < x <= 1')
             if isinstance(body['hold'], bool) or body['hold'] not in range(len(pos)):
                 raise ValueError('hold: the number of a position')
+            age = body.get('age_ms') or 0
+            if not is_real(age) or age < 0:
+                raise ValueError('age_ms: milliseconds, 0 or more')
+            if self.at != body['hold']:
+                self.taken = self.light.clock() - min(age, 5000) / 1000
             self.positions, self.shares, self.at, self.error = pos, now, body['hold'], None
 
     def set_table(self, body):
@@ -944,8 +957,9 @@ class LightLevels:
             self.table = {'id': uuid.uuid4().hex[:12], 'positions': list(self.positions),
                           'shares': [round(float(x), 4) for x in shares], 'taken': False}
 
-    def begin(self):
+    def begin(self, gamma=2.2, delay_ms=150, ramp_ms=100):
         with self.lock:
+            self.gamma, self.lag = gamma, (delay_ms + min(ramp_ms, 250) / 2) / 1000
             self.starts += 1
             me = self.starts
             self.state, self.error, self.at, self.hold = 'lead', None, None, 0
@@ -981,32 +995,64 @@ class LightLevels:
             self.hold = pos
         self.wait(me, self.light.clock() + self.HOLD_WAIT_S, lambda: self.at == pos)
         if self.at != pos:
-            raise RuntimeError(f'{self.error}. Is the projector on and warmed up?' if self.error else 'No controller holds the projector\'s light. Is the projector on, and the '
+            raise RuntimeError(f'{self.error}. Is the projector on and warmed up?' if self.error else
+                               'No controller holds the projector\'s light. Is the projector on, and the '
                                'controller (Symphony) up to date?')
 
-    def part(self, me, kind, what, code, seconds):
-        """A part of the test: the patch's other colour, and its grey."""
+    def code(self, pos, nudge=1.0):
+        """The grey that is as bright at `pos` as REF at full light, by the present table."""
+        return min(255, round(self.REF * (nudge / self.share[pos]) ** (1 / self.gamma)))
+
+    def show(self, when, pos, code, patch=None, block=None):
+        """The grey `code` at `when`, the patch 1 (blue), 0 (amber) or gone."""
         with self.lock:
-            mark = 1 - (self.marks[-1][0] if self.marks else 0)
-            self.marks.append([mark, round(self.light.clock(), 3), kind, what])
-        self.light.pattern.change(level=code * 100 / 255, mark=mark)
-        self.wait(me, self.light.clock() + seconds)
+            self.marks.append([patch, round(when, 3), pos, code, block])
+        colour = [code] * 3 if patch is None else [round(c * code / 255) for c in self.PATCH[patch]]
+        write_atomic(self.light.flip_path, f'0 {when:.3f} ff{code:02x}{code:02x}{code:02x} '
+                                           'ff{:02x}{:02x}{:02x}\n'.format(*colour))
+
+    def part(self, me, block, pos, nudge=1.0):
+        """A part of the test: the grey, with the light at `pos`."""
+        moves = self.at != pos
+        self.reach(me, pos)
+        # With the light, as a film's picture: its first step is half done Light
+        # Delay and half a Light Ramp after the command went out. (A nudge: now.)
+        when = self.taken + self.lag if moves else self.light.clock() + 0.05
+        self.show(when, pos, self.code(pos, nudge), None, block)
+        # (a move's command takes a moment to go out: a nudge waits as long, for one rhythm)
+        self.wait(me, when + self.PART_S - (self.lag if moves else -0.08))
+
+    def sync(self, me):
+        """The patch in one colour and the other: the video's clock."""
+        for i, s in enumerate(self.SYNC_S):
+            self.show(self.light.clock() + 0.05, 0, self.REF, (i + 1) % 2)
+            self.wait(me, self.light.clock() + s)
 
     def test(self, me):
         self.wait(me, self.start + self.LEAD_S)
         self.reach(me, 0)
         n = len(self.positions)
+        self.share = self.shares or [1 - 0.75 * i / (n - 1) for i in range(n)]
+        nudged = sorted({0, n // 3, 2 * n // 3, n - 1})
+        each = 1 + 2 * self.CYCLES
         with self.lock:
-            self.state, self.parts = 'running', 2 * n - 1 + 2 * len(self.GREYS) + 3
-        grey = lambda code: self.part(me, 'grey', code, code, self.GREY_S)
-        for code in (self.REF, *self.GREYS, self.REF):
-            grey(code)
-        for pos in [*range(1, n), *range(n - 2, -1, -1)]:
-            self.reach(me, pos)
-            self.part(me, 'step', pos, self.REF, self.STEP_S)
-        for code in (*reversed(self.GREYS), self.REF):
-            grey(code)
-        self.part(me, 'end', 0, self.REF, 3.0)
+            self.state = 'running'
+            self.parts = each * (n - 1 + len(nudged)) + 2 * len(self.SYNC_S) + 2
+        self.sync(me)
+        self.show(self.light.clock() + 0.05, 0, self.REF)
+        self.wait(me, self.light.clock() + 3.0)      # the phone settles from the colours
+        for pos in range(n):
+            if pos in nudged:
+                for i in range(each):
+                    self.part(me, f'n{pos}', pos, self.NUDGE if i % 2 else 1.0)
+            if pos < n - 1:
+                for i in range(each):
+                    self.part(me, f's{pos}', pos + i % 2)
+        self.reach(me, 0)
+        self.show(self.taken + self.lag, 0, self.REF)
+        self.wait(me, self.light.clock() + 6.0)      # all the way back, the picture ahead of it
+        self.sync(me)
+        self.wait(me, self.light.clock() + 2.0)
 
 
 def is_real(x):
@@ -2852,7 +2898,7 @@ class Pattern:
             d['start'] = self.clock()
             fields = (('every_s', 2, 10, 3), ('low', 10, 90, 50))
         elif d['kind'] == 'light_levels':
-            d.update(level=LightLevels.REF * 100 / 255, mark=0)
+            d['level'] = LightLevels.REF * 100 / 255
             fields = ()
         for k, lo, hi, dflt in fields:
             v = body.get(k, dflt)
@@ -2865,13 +2911,6 @@ class Pattern:
             pass
         write_atomic(self.path, json.dumps(d))
         return self.view()
-
-    def change(self, **fields):
-        """Other fields of the pattern showing (none: nothing)."""
-        d = self.view()
-        if d.get('kind'):
-            d.pop('left_s', None)
-            write_atomic(self.path, json.dumps(dict(d, **fields)))
 
     def clear(self):
         try:
@@ -4730,7 +4769,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 out = self.server.pattern.set(self.body())
                 if out.get('kind') == 'light_levels':
-                    self.server.light.levels.begin()
+                    self.server.light.levels.begin(
+                        2.2 if self.store.active().get('display_gamma') == '2.2' else 2.4,
+                        self.store.data['processor'].get('light_delay', 150), self.store.data['processor'].get('light_ramp', 100))
                 return self.send_json(out)
             except ValueError as e:
                 return self.fail(400, str(e))

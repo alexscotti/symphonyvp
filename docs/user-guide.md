@@ -425,12 +425,13 @@ the video. The page finds when the light starts and how long each of its steps
 lasts, and offers the Light Delay and Light Ramp that fit. The video is read in
 the browser and is not sent anywhere. Expect it to be right within about 15 ms.
 
-**The light at each step**, below it: an ordinary video of a two-minute test
+**The light at each step**, below it: an ordinary video of a four-minute test
 gives how much light the projector has at each position of its iris (or level
-of its laser). The box first shows known greys at full light, which tells how
-the phone sees brightness, then one grey at every position; the grey that looked
-the same is that position's light. Use these levels hands them to the
-controller, which keeps them in its table.
+of its laser). A phone makes up for a darker picture, whatever its settings, so
+the box makes the picture brighter by as much as the light goes down and the
+screen stays nearly the same. What the phone still sees change is how far the
+present levels are off. Use these levels hands them to the controller, which
+keeps them in its table; when they were well off, run the test once more.
 
 Then tune Light Ramp until a change of level does not show: on a dark scene,
 watch for a brightness step when the light moves.

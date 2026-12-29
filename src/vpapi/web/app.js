@@ -307,8 +307,8 @@ async function measureLevels(file) {
   try {
     const test = await api('GET', '/api/light/levels');
     if (test.state !== 'done') throw new Error('The box has no finished level test to compare with: run it to its end while recording.');
-    const g = activeProfile().display_gamma, film = await readFilm($('#ll-video'), file, (part, text) => { $('#ll-bar').value = part * 100; $('#ll-msg').textContent = text; }, tapToRead('#ll'));
-    renderLevels(analyseLevels(film, test, g === '2.2' ? 2.2 : 2.4));
+    const film = await readFilm($('#ll-video'), file, (part, text) => { $('#ll-bar').value = part * 100; $('#ll-msg').textContent = text; }, tapToRead('#ll'));
+    renderLevels(analyseLevels(film, test));
   } catch (err) {
     $('#ll-error').textContent = err.message + (err.details ? ` Details: ${JSON.stringify(err.details)}` : '');
     show('#ll-error', true);
@@ -322,7 +322,7 @@ function renderLevels(r) {
   $('#ll-table').replaceChildren(el('tr', {}, ...['Position', 'Measured', 'In use', 'Difference'].map(h => el('th', {}, h))),
     ...r.rows.map(x => el('tr', {}, el('td', {}, String(x.position)), el('td', {}, pct(x.share)), el('td', {}, pct(x.now)),
       el('td', {}, x.now == null ? '' : `${x.share >= x.now ? '+' : '\u2212'}${Math.abs(100 * (x.share / x.now - 1)).toFixed(1)} %`))));
-  $('#ll-note').textContent = `Down and up agree within ${(100 * r.apart).toFixed(1)} %; the full light changed by ${(100 * r.drift).toFixed(1)} % over the test. ${r.warn.join(' ')}`;
+  $('#ll-note').textContent = `Known to within about ${(100 * r.sure).toFixed(1)} %; the largest difference is ${(100 * r.off).toFixed(1)} %. ${r.warn.join(' ')}`;
   const use = $('#ll-use');
   use.disabled = false;
   use.onclick = async () => {

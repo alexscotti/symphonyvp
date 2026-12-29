@@ -1074,13 +1074,17 @@ static long fp_shift;		/* frame packing out: the picture's shift in eye lines */
 /* The light timing pattern (vpapi's Light): a patch over the layer vposd drew,
  * one colour at the projector's full light and another at low light. vposd
  * says where and which ("x y w h argb argb"); vpapi says when it changes
- * ("<0|1> <realtime s>": Light Delay after the projector took a level). Drawn
+ * ("<0|1> <realtime s>": Light Delay after the projector took a level; for the
+ * light levels test with two colours more, "argb argb": the whole layer's from
+ * then on, and the patch's). Drawn
  * here, at that moment: a whole layer from vposd would come late and unevenly. */
 #define OSD_TIMING "/run/symphonyvp/osd_timing"
 #define LIGHT_FLIP "/run/symphonyvp/light_flip"
 static struct {
 	int have, x, y, w, h;
 	uint32_t colour[2];
+	uint32_t whole, patch_now;	/* the light levels test: the layer's and the patch's (0: not one) */
+	uint32_t whole_next, patch_next;
 	int state;			/* the colour drawn */
 	int pending, next;
 	double when;
@@ -1103,13 +1107,16 @@ static void timing_draw(void)
 {
 	int eye2 = fb_eye2();
 
+	uint32_t patch = timing.whole ? timing.patch_now : timing.colour[timing.state];
+
 	if (!timing.have || !drm_fb_map)
 		return;
-	osd_fill(drm_fb_map, drm_fb_pitch, drm_fb_w, drm_fb_h, timing.x, timing.y, timing.w, timing.h,
-		 timing.colour[timing.state]);
+	if (timing.whole)
+		osd_fill(drm_fb_map, drm_fb_pitch, drm_fb_w, drm_fb_h, 0, 0, drm_fb_w, drm_fb_h, timing.whole);
+	osd_fill(drm_fb_map, drm_fb_pitch, drm_fb_w, drm_fb_h, timing.x, timing.y, timing.w, timing.h, patch);
 	if (eye2)
 		osd_fill(drm_fb_map, drm_fb_pitch, drm_fb_w, drm_fb_h, timing.x, timing.y + eye2, timing.w,
-			 timing.h, timing.colour[timing.state]);
+			 timing.h, patch);
 }
 
 static void osd_apply(int force)
@@ -1173,11 +1180,15 @@ static void timing_poll(void)
 			osd_apply(1);		/* the patch on, or off, the layer */
 	}
 	if (file_changed(LIGHT_FLIP, &timing.flip)) {
-		timing.pending = read_file(LIGHT_FLIP, s, sizeof(s)) == 0 &&
-				 sscanf(s, "%d %lf", &timing.next, &timing.when) == 2;
+		int n = read_file(LIGHT_FLIP, s, sizeof(s)) == 0 ?
+			sscanf(s, "%d %lf %x %x", &timing.next, &timing.when, &timing.whole_next, &timing.patch_next) : 0;
+
+		timing.pending = n >= 2;
 		timing.next = !!timing.next;
+		if (n < 4)
+			timing.whole_next = timing.patch_next = 0;
 		if (!timing.pending)
-			timing.state = 0;	/* a new test starts at full light */
+			timing.state = 0, timing.whole = 0;	/* a new test starts at full light */
 	}
 }
 
@@ -1203,6 +1214,8 @@ static void osd_wait(int ms)
 		if (ns >= 0) {
 			timing.pending = 0;
 			timing.state = timing.next;
+			timing.whole = timing.whole_next;
+			timing.patch_now = timing.patch_next;
 			if (timing.have) {
 				timing_draw();
 				fb_dirty();

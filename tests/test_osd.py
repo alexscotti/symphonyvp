@@ -541,6 +541,19 @@ class MenuPagesTest(unittest.TestCase):
             p.draw(self.m, {}, False)
             self.assertFalse(os.path.exists(timing), 'gone with the pattern')
 
+    def test_light_levels_pattern(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = vposd.Painter(d)
+            with open(os.path.join(d, 'pattern.json'), 'w') as f:
+                json.dump({'kind': 'light_levels', 'level': 122 * 100 / 255, 'until': time.time() + 60}, f)
+            p.draw(self.m, {}, False)
+            with open(os.path.join(d, 'osd_timing')) as f:
+                x, y, w, h = map(int, f.read().split()[:4])
+            self.assertEqual((x + w / 2, y + h / 2), (960, 540), 'the patch vpin fills')
+            with open(os.path.join(d, 'osd'), 'rb') as f:
+                f.readline()
+                self.assertEqual(f.read(4), bytes([122, 122, 122, 255]))
+
     def test_system(self):
         self.go('System')
         rows = self.m.rows()

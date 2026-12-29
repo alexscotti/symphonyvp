@@ -279,9 +279,10 @@ PROFILE_SCHEMA = [
             'subtitles inside the picture appear.'},
     {'key': 'output_mode', 'group': 'OUTPUT', 'label': 'Video Output Format', 'type': 'choice',
      'choices': [['sdr2020', 'BT.2020'], ['sdr2020_p3', 'DCI-P3 (BT.2020 signal)'], ['sdr709', 'BT.709'],
-                 ['hdr10', 'HDR10 (BT.2020)'], ['source', 'Source Direct (experimental)']],
+                 ['hdr10', 'HDR10 (BT.2020)']],
      'default': 'sdr2020',
-     'help': "What the display is sent. The first three are SDR, at the display's gamma. BT.2020: HDR video's "
+     'help': "What the display is sent for every picture the box tone maps (all of them, unless Source "
+             "Direct passes the source's format on). The first three are SDR, at the display's gamma. BT.2020: HDR video's "
              'colours as they are, in a signal labelled BT.2020 (for a display with a BT.2020 SDR mode '
              'that maps them itself). DCI-P3: the colours are mapped into P3 by the box and sent in the '
              'same BT.2020 signal, for a display that takes BT.2020 but shows about P3, such as most '
@@ -289,16 +290,25 @@ PROFILE_SCHEMA = [
              'SDR mode. HDR10: the picture is still tone mapped to Display Peak, and sent as HDR10 (PQ, '
              'BT.2020) with Display Peak and Display Black as its mastering display and Display Peak as '
              'MaxCLL, for a display in its HDR mode: set Display Peak to what that mode really reaches, '
-             'so the display has nothing left to tone map. The display must take HDR10. Source Direct: '
-             'nothing is tone mapped. The picture is resized and placed by the box and sent on in the '
-             "format it came in, with the film's own metadata, for a display that maps it itself: HDR10 "
-             'as HDR10, HDR10+ as HDR10+ (each frame with its own packet), standard Dolby Vision as '
-             'Dolby Vision (8 bits 4:4:4 on the link, whatever Colour Depth says), SDR and HLG as they '
-             "are. The sources are offered the display's own formats: the input EDID is the "
-             "display's (with 4K added), whatever Input EDID, Dolby Vision and HDR10+ say, so a "
-             'source sends Dolby Vision or HDR10+ only to a display that takes it. The '
-             'tone mapping settings do nothing then, the GPU scaler is not used, and the on-screen '
-             'menu has wrong colours over a Dolby Vision picture.'},
+             'so the display has nothing left to tone map. The display must take HDR10.'},
+    {'key': 'source_direct', 'group': 'OUTPUT', 'label': 'Source Direct (experimental)', 'type': 'choice',
+     'choices': [['none', 'None'], ['all', 'All'], ['dv', 'Dolby Vision'], ['hdr10plus', 'HDR10+'],
+                 ['hdr10', 'HDR10'], ['dv_hdr10plus', 'Dolby Vision, HDR10+']],
+     'default': 'none',
+     'help': 'Which formats are not tone mapped but sent on as they came in, for a display that maps them '
+             'itself. The box still resizes and places the picture, and the film keeps its own metadata. '
+             'None: every picture is tone mapped and sent as Video Output Format says. Dolby Vision: a '
+             'standard Dolby Vision picture goes out as Dolby Vision (8 bits 4:4:4 on the link, whatever '
+             'Colour Depth says); a low latency one is still tone mapped. HDR10+: an HDR10+ picture goes '
+             'out as HDR10+, each frame with its own packet. HDR10: an HDR10 picture goes out as HDR10 '
+             "with the film's own mastering figures; an HDR10+ one is still tone mapped. All other "
+             'pictures are then sent as Video Output Format says. All: those three, and HLG, SDR and low '
+             'latency Dolby Vision as '
+             "they are; Video Output Format does nothing. The sources are offered the display's own "
+             'version of a format chosen here, whatever Input EDID, Dolby Vision and HDR10+ say (All: the '
+             "display's whole EDID, with 4K added), so a source sends it only to a display that takes it. "
+             'For a picture sent on, the tone mapping settings do nothing and the GPU scaler is not used. '
+             'The on-screen menu has wrong colours over a Dolby Vision picture sent on.'},
     {'key': 'output_depth', 'group': 'OUTPUT', 'label': 'Colour Depth', 'type': 'choice', 'unit': 'bit',
      'choices': [[0, 'Automatic'], [8, '8'], [10, '10'], [12, '12']], 'default': 0,
      'help': "The output's bits a colour. Automatic: the transmitter's own choice for the display and "
@@ -334,7 +344,7 @@ SCREEN_RATIOS = (1.78, 1.85, 1.9, 2.0, 2.2, 2.35, 2.37, 2.39, 2.4)
 # Follow Display (strict), the display's EDID exactly).
 EDID_ADDS = ['follow', 'builtin', 'custom']
 # A test's file in the run directory: while it exists the input EDID is the one
-# the settings ask for even with the output format Source Direct (which
+# the settings ask for even with Source Direct (which
 # otherwise offers the display's own formats): the only way to send the box
 # Dolby Vision or HDR10+ in that format with a display that takes neither.
 EDID_AS_SET_FLAG = 'edid_as_set'
@@ -728,8 +738,6 @@ KERNEL_PARAMS = '/sys/module/aml_media/parameters'
 # aml_media force_sdr_out: 1 BT.2020 signal; 2 the kernel's matrix to BT.709; 3 BT.2020 processing labelled
 # BT.709 (kernel patch 0009), the 3D table making it BT.709
 def force_sdr_out_of(p):
-    if p['output_mode'] == 'source':
-        return 0                    # Source Direct: the kernel's own handling, nothing forced to SDR
     if p['output_mode'] == 'hdr10':
         return 4                    # the same processing labelled HDR10 (kernel patch 0010)
     if p['output_mode'] != 'sdr709':
@@ -737,11 +745,26 @@ def force_sdr_out_of(p):
     return 2 if p['gamut_mapping'] == 'matrix' else 3
 
 
+# Source Direct: what each choice sends on as it came in. 'rest': everything
+# that is none of standard Dolby Vision, HDR10+ and HDR10.
+SOURCE_DIRECT = {'none': frozenset(), 'all': frozenset({'dv', 'hdr10plus', 'hdr10', 'rest'}),
+                 'dv': frozenset({'dv'}), 'hdr10plus': frozenset({'hdr10plus'}), 'hdr10': frozenset({'hdr10'}),
+                 'dv_hdr10plus': frozenset({'dv', 'hdr10plus'})}
+HDR_KIND_GONE_READINGS = 3          # readings in a row that say another kind before the input is taken as it
+
+
+def direct_of(p):
+    """The kinds of picture this profile sends on (a set of SOURCE_DIRECT's words)."""
+    return SOURCE_DIRECT[p.get('source_direct', 'none')]
+
+
 def gamut_of(p):
     """vpd's gamut and gamut_map: what its 3D table maps the colours into, and how."""
+    if 'rest' in direct_of(p):      # nothing is tone mapped: no table
+        return 'bt2020', 'clip'
     table = p['gamut_mapping'] != 'matrix'
     gamut = {'sdr2020': 'bt2020', 'sdr2020_p3': 'p3', 'sdr709': 'bt709' if table else 'bt2020',
-             'hdr10': 'bt2020', 'source': 'bt2020'}[p['output_mode']]
+             'hdr10': 'bt2020'}[p['output_mode']]
     return gamut, (p['gamut_mapping'] if table else 'clip')
 # tonemap.ko window_mode; the whole frame is measured in mode 4, which still finds the
 # bars, for the aspect ratio report (Aspect)
@@ -1054,6 +1077,17 @@ def old_screen(proc):
     return proc
 
 
+def old_source_direct(p):
+    """A profile from when Source Direct was a Video Output Format (before
+    2026-12-29) in today's settings: Source Direct All, and the output format
+    its default (the old choice says nothing of one)."""
+    if p.get('output_mode') != 'source':
+        return p
+    p = {k: v for k, v in p.items() if k != 'output_mode'}
+    p.setdefault('source_direct', 'all')
+    return p
+
+
 # ---- the store -----------------------------------------------------------------
 
 class Store:
@@ -1076,6 +1110,9 @@ class Store:
         self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
         self.sdr = set()                 # the Auto Low Latency choices that take the input (follow_sdr)
         self.sdr_readings = {}           # how many times in a row each has
+        self.hdr_kind = None             # the input is 'hdr10plus' or 'hdr10' (follow_direct)
+        self.hdr_kind_gone = 0           # readings in a row that say another
+        self.passing_dv = False          # vpin passes a standard Dolby Vision picture on (follow_direct)
         self.picture_live = None         # the picture's delay measured now, ms (follow_picture)
         self.lldv_served = None          # the target in the EDID the input presents (None: not known yet)
         self.data = self._load()
@@ -1122,7 +1159,7 @@ class Store:
                 out['processor'].update(values)
         out['defaults_applied'] = sorted(had | set(NEW_DEFAULTS))
         profiles, ids = [], set()
-        for p in d.get('profiles', []):
+        for p in map(old_source_direct, d.get('profiles', [])):
             pid = p.get('id')
             if not isinstance(pid, str) or not PROFILE_ID.fullmatch(pid) or pid in ids:
                 pid = uuid.uuid4().hex[:8]           # an id the API cannot address, or one used twice
@@ -1295,13 +1332,17 @@ class Store:
         signal change: the next frame is processed and labelled the new way."""
         proc = self.data['processor']
         bypass = self.bypassed()
-        # Source Direct (the output format): nothing tone mapped, as in Bypass,
-        # but the look-ahead is kept; an HDR10+ input's packets go out with
-        # its frames (tonemap.ko pass.c), and vpin has a standard Dolby Vision
-        # input passed on (run_dir/source_direct, written with the engine's files).
-        direct = p['output_mode'] == 'source'
+        # Source Direct: nothing tone mapped, as in Bypass, but the look-ahead
+        # is kept. `direct`: the input now is sent on by the kernel's own
+        # handling (every input with All, an HDR10+ or HDR10 one when chosen), an
+        # HDR10+ one with its packets (tonemap.ko pass.c). A standard Dolby Vision
+        # one is vpin's (run_dir/source_direct, below): the kernel then sends
+        # it on whatever force_sdr_out says, which stays as it is for the
+        # picture after it; only our curve and its 3D table are taken out.
+        sends = frozenset() if bypass else direct_of(p)
+        direct = 'rest' in sends or self.hdr_kind in sends
         self._write_param(os.path.join(self.tonemap_params, 'pass_hp'),
-                          '1' if direct and not bypass else '0', 'output_mode')
+                          '1' if direct and 'hdr10plus' in sends else '0', 'source_direct')
         # Bypass: the stock HDR handling (force_sdr_out 0) and the chip's own
         # curve (hdr10_tm_sel 1) instead of ours (2, the tonemap.ko hook).
         # HDR10 out: what the display is told the picture was made for (before the mode that uses it)
@@ -1309,9 +1350,9 @@ class Store:
                           f"{round(p['display_peak'])},{round(p['display_black'] * 10000)},"
                           f"{round(p['display_peak'])},0", 'output_mode')
         self._write_param(os.path.join(self.kernel_params, 'force_sdr_out'),
-                          '0' if bypass else str(force_sdr_out_of(p)), 'output_mode')
+                          '0' if bypass or direct else str(force_sdr_out_of(p)), 'output_mode')
         self._write_param(os.path.join(self.kernel_params, 'hdr10_tm_sel'),
-                          '1' if bypass or direct else '2', 'processing')
+                          '1' if bypass or direct or ('dv' in sends and self.passing_dv) else '2', 'processing')
         self._write_param(os.path.join(self.tonemap_params, 'lookahead'),
                           str(self.lookahead_frames()), 'lookahead')
         self._write_param(os.path.join(self.tonemap_params, 'aspect_hold'),
@@ -1356,9 +1397,10 @@ class Store:
                 with open(path + '.tmp', 'w') as f:
                     f.write(proc.get('stereo', 'auto') + '\n')
                 os.replace(path + '.tmp', path)
-            # (not with Source Direct: the GPU scaler is not used then, and the chip's
-            # own storage keeps a 4:2:2 input's 12 bits, where whole frames are 10)
-            gpu = gpu_scaler_of(proc) and p['output_mode'] != 'source'
+            # (not with Source Direct All: the GPU scaler is not used then, and the chip's
+            # own storage keeps a 4:2:2 input's 12 bits, where whole frames are 10;
+            # vpin does the same for an HDR10+ or HDR10 input it is told is sent on)
+            gpu = gpu_scaler_of(proc) and 'rest' not in direct_of(p)
             path = os.path.join(self.run_dir, 'scaler')            # vpin: frames stored whole for the GPU scaler
             if read_text(path) != ('gpu\n' if gpu else 'hardware\n'):
                 write_atomic(path, 'gpu\n' if gpu else 'hardware\n')
@@ -1371,8 +1413,8 @@ class Store:
                 with open(path + '.tmp', 'w') as f:
                     f.write(proc.get('screen_panel', '16:9') + '\n')
                 os.replace(path + '.tmp', path)
-            path = os.path.join(self.run_dir, 'source_direct')     # vpin: a standard Dolby Vision input passed on
-            want = '1\n' if p['output_mode'] == 'source' and not self.bypassed() else '0\n'
+            path = os.path.join(self.run_dir, 'source_direct')     # vpin: the formats sent on
+            want = (' '.join(k for k in ('dv', 'hdr10plus', 'hdr10') if k in sends) or 'none') + '\n'
             if read_text(path) != want:
                 write_atomic(path, want)
             path = os.path.join(self.run_dir, 'output_depth')      # vpin: the output's colour depth
@@ -1542,6 +1584,32 @@ class Store:
             if self.lookahead_frames() != before:
                 self.write_engine()
 
+    def follow_direct(self, sig):
+        """What Source Direct can send on of the input now (input_signal's
+        answer, once a second): HDR10+ whose packets are whole, or HDR10 (a
+        player that signals HDR10+ and sends no packet that adds up too).
+        HDR10+ from its first reading, and either from no kind at all; else a
+        kind stays until HDR_KIND_GONE_READINGS in a row say another: a
+        moment's wrong reading would switch the display's mode in the middle
+        of a film. Dolby Vision as vpin passes it on."""
+        figures = sig.get('hdr10plus_figures')
+        now = None
+        if sig.get('hdr10plus') and figures == 'ok':
+            now = 'hdr10plus'
+        elif sig.get('eotf') == 'PQ' and not sig.get('dolby_vision') and \
+                (not sig.get('hdr10plus') or figures == 'unusable'):
+            now = 'hdr10'
+        self.hdr_kind_gone = 0 if now == self.hdr_kind else self.hdr_kind_gone + 1
+        kind = self.hdr_kind
+        if kind is None or now == 'hdr10plus' or self.hdr_kind_gone >= HDR_KIND_GONE_READINGS:
+            kind, self.hdr_kind_gone = now, 0
+        dv = (read_text(os.path.join(self.run_dir, 'passing')) or '').strip() == 'dolby_vision'
+        if (kind, dv) == (self.hdr_kind, self.passing_dv):
+            return
+        with self.lock:
+            self.hdr_kind, self.passing_dv = kind, dv
+            self.write_kernel(self.active())
+
     def follow_rate(self, rate):
         """The input's frame rate now (None: no signal, the last one kept). A
         look-ahead set as a time holds the frames that make that time at this
@@ -1607,21 +1675,26 @@ class Store:
 
     def source_direct_view(self, inp):
         """Source Direct now (GET /api/status source_direct): None when the
-        output format is another or Processing is bypassed; else what the
-        picture on the input is sent as: 'dolby_vision' (a standard Dolby
-        Vision picture passed on: vpin's run_dir/passing), 'hdr10plus' (an
-        HDR10+ input's packets sent on with its frames), 'as_input' (anything
-        else: the kernel's own handling, HDR10 as HDR10, SDR as SDR), 'none'
-        (no picture)."""
-        if self.active().get('output_mode') != 'source' or self.bypassed():
+        setting is None or Processing is bypassed; else what the picture on the
+        input is sent as: 'dolby_vision' (a standard Dolby Vision picture
+        passed on: vpin's run_dir/passing), 'hdr10plus' (an HDR10+ input's
+        packets sent on with its frames), 'as_input' (HDR10 as HDR10 when
+        chosen; with All, anything else too: the kernel's own handling), 'processed' (a
+        format the setting does not send on: tone mapped, Video Output
+        Format), 'none' (no picture)."""
+        sends = direct_of(self.active())
+        if not sends or self.bypassed():
             return None
         if not inp.get('present'):
             return 'none'
         if (read_text(os.path.join(self.run_dir, 'passing')) or '').strip() == 'dolby_vision':
             return 'dolby_vision'
+        other = 'as_input' if 'rest' in sends else 'processed'
         if inp.get('dolby_vision') and not inp.get('lldv'):
-            return 'as_input'           # not passed on (a kernel or module without it): shown wrong
-        return 'hdr10plus' if inp.get('hdr10plus') else 'as_input'
+            return other                # not passed on (not chosen, or a kernel or module without it)
+        if 'rest' in sends:
+            return 'hdr10plus' if inp.get('hdr10plus') else other
+        return {'hdr10plus': 'hdr10plus', 'hdr10': 'as_input'}[self.hdr_kind] if self.hdr_kind in sends else other
 
     def factory_reset(self):
         """Every profile and processor setting back to its default (a new
@@ -2130,9 +2203,11 @@ class InputEdid:
         setting leaves the EDID as it is, and an HDR10+ block when that
         setting asks for one."""
         raw, source, note = self.base()
-        if self.store.active().get('output_mode') == 'source' and \
-                not os.path.exists(os.path.join(self.store.run_dir, EDID_AS_SET_FLAG)):
-            # Source Direct: the picture goes to the display in the format the
+        sends = direct_of(self.store.active())
+        if os.path.exists(os.path.join(self.store.run_dir, EDID_AS_SET_FLAG)):
+            sends = frozenset()
+        if 'rest' in sends:
+            # Source Direct, All: the picture goes to the display in the format the
             # source sends, so the source is offered what the display itself
             # takes of Dolby Vision, HDR10+ and HDR, whatever Input EDID and
             # the two settings below it say: the display's own EDID, with 4K
@@ -2151,8 +2226,18 @@ class InputEdid:
             # The display's EDID byte for byte: nothing added (only the 4:2:2
             # withdrawn below for a 3D source, which would else go green).
             return self.without_422_for_3d(raw, source, note)
+        # Source Direct for some formats only: of those the source is offered
+        # what the display takes, its own block or none,
+        # whatever the format's setting says; the rest is the settings'. With
+        # no display seen yet, all of it is.
+        theirs = self.display()[0] if sends else None
+        if raw and theirs is not None and 'hdr10' in sends:
+            # its whole HDR block: HLG and the luminance figures come with it
+            raw, note = self.displays_own(raw, theirs, 'HDR10', note, block='hdr_static_metadata')
         dv = self.store.data['processor'].get('edid_dv', 'standard')
-        if raw and dv != 'edid':
+        if raw and theirs is not None and 'dv' in sends:
+            raw, note = self.displays_own(raw, theirs, 'Dolby Vision', note, kind='dolby_vision')
+        elif raw and dv != 'edid':
             try:
                 raw = edidedit.add_dv(raw, self.store.lldv_target(),
                                       'low_latency' if dv == 'lldv' else 'standard+low_latency')
@@ -2161,14 +2246,19 @@ class InputEdid:
         if raw and self.store.data['processor'].get('edid_hdr10plus', 'on') == 'on':
             # HDR10 first: a followed display without it (an SDR TV) still
             # gets the HDR10 picture tone mapped by the box, and HDR10+ with it.
-            try:
-                raw = edidedit.add_hdr10(raw)
-            except edidedit.EditError as e:
-                note = ' '.join(x for x in (note, f'HDR10 not added: {e}.') if x)
-            try:
-                raw = edidedit.add_hdr10plus(raw)
-            except edidedit.EditError as e:
-                note = ' '.join(x for x in (note, f'HDR10+ not added: {e}.') if x)
+            # (Not when HDR10 itself is sent on: the display's own, below.)
+            if theirs is None or 'hdr10' not in sends:
+                try:
+                    raw = edidedit.add_hdr10(raw)
+                except edidedit.EditError as e:
+                    note = ' '.join(x for x in (note, f'HDR10 not added: {e}.') if x)
+            if theirs is None or 'hdr10plus' not in sends:
+                try:
+                    raw = edidedit.add_hdr10plus(raw)
+                except edidedit.EditError as e:
+                    note = ' '.join(x for x in (note, f'HDR10+ not added: {e}.') if x)
+        if raw and theirs is not None and 'hdr10plus' in sends:
+            raw, note = self.displays_own(raw, theirs, 'HDR10+', note, kind='hdr10plus')
         if raw and source == 'follow':
             # A display without 4K (a 1080p TV): the source still sends its
             # 4K picture, which the box scales to the display.
@@ -2177,6 +2267,18 @@ class InputEdid:
             except edidedit.EditError as e:
                 note = ' '.join(x for x in (note, f'4K not added: {e}.') if x)
         return self.without_422_for_3d(raw, source, note)
+
+    @staticmethod
+    def displays_own(raw, display, name, note, **match):
+        """(`raw` with the display's own block of a format, or none when the
+        display has none, the note saying which)."""
+        try:
+            raw, has = edidedit.block_from(raw, display, **match)
+            say = f"Source Direct: the display's own {name} is offered." if has else \
+                f'Source Direct: the display takes no {name}, so none is offered.'
+        except edidedit.EditError as e:
+            say = f"The display's {name} not copied: {e}."
+        return raw, ' '.join(x for x in (note, say) if x)
 
     def without_422_for_3d(self, raw, source, note):
         # A frame packed 3D input arriving as 4:2:2 comes out of the receiver
@@ -4974,6 +5076,7 @@ def main():
                 srv.store.follow_buffers(read_text(os.path.join(a.run_dir, 'vdin_buffers')))
                 srv.store.follow_lldv(sig.get('lldv'))
                 srv.store.follow_sdr(sig)
+                srv.store.follow_direct(sig)
                 with srv.store.lock:
                     srv.store.follow_scaler()
                 if getattr(srv, 'menus', None) and sig.get('present') and sig.get('rate'):

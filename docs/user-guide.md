@@ -56,7 +56,8 @@ picture at once.
 | Display Peak | How bright your display is with full white, in nits (20 to 4000). The tone curve maps the film's highlights into this. Projectors are often 48 to 150 nits; TVs 200 and more. |
 | Display Black | Your display's black level, in nits. |
 | Display Gamma | The gamma your display is set to: 2.2 (most TVs), 2.4 (a display calibrated for a dark room, often a projector) or BT.1886 (2.4 adjusted for the display's black level). The dashboard shows which one the output is made for. |
-| Video Output Format | What the display is sent. BT.2020 (the default): HDR video's colours as they are, in a signal labelled BT.2020, for a display with a BT.2020 SDR mode that maps them itself. DCI-P3: the box maps the colours into P3 and sends them in the same BT.2020 signal, for a display that takes BT.2020 but shows about P3, such as most projectors. BT.709: mapped into BT.709 and sent as BT.709, for a display with no BT.2020 SDR mode. HDR10: for a display in its HDR mode. The picture is still tone mapped to Display Peak, then sent as HDR10 (PQ, BT.2020), with Display Peak and Display Black named as the display it was made for: set Display Peak to what the display really reaches in that mode, and it has nothing left to tone map. Display Gamma does not apply. The display must accept HDR10. Source Direct (experimental): for a display that does its own tone mapping (a Dolby Vision or HDR10+ television). Nothing is tone mapped: the box resizes and places the picture and sends it on in the format it came in, with the film's own metadata. HDR10 goes out as HDR10, HDR10+ as HDR10+, standard Dolby Vision as Dolby Vision, SDR and HLG as they are. The sources are then offered what the display itself takes (see [Source Direct](#source-direct)). |
+| Video Output Format | What the display is sent for every picture the box tone maps (all of them, unless Source Direct sends the source's format on). BT.2020 (the default): HDR video's colours as they are, in a signal labelled BT.2020, for a display with a BT.2020 SDR mode that maps them itself. DCI-P3: the box maps the colours into P3 and sends them in the same BT.2020 signal, for a display that takes BT.2020 but shows about P3, such as most projectors. BT.709: mapped into BT.709 and sent as BT.709, for a display with no BT.2020 SDR mode. HDR10: for a display in its HDR mode. The picture is still tone mapped to Display Peak, then sent as HDR10 (PQ, BT.2020), with Display Peak and Display Black named as the display it was made for: set Display Peak to what the display really reaches in that mode, and it has nothing left to tone map. Display Gamma does not apply. The display must accept HDR10. |
+| Source Direct (experimental) | Which formats are sent on as they came in instead of tone mapped, for a display that does its own tone mapping (such as a Dolby Vision or HDR10+ television): None (the default), All, Dolby Vision, HDR10+, HDR10, or Dolby Vision and HDR10+. Everything else is tone mapped and sent as Video Output Format says. The sources are then offered what the display itself takes of those formats (see [Source Direct](#source-direct)). |
 | Colour Depth | Automatic (the default), 8, 10 or 12 bits a colour on the output. A depth the display or the mode cannot carry is not taken; the Dashboard shows what is sent. Changing it sets the output mode again, so the picture blinks. |
 | Colour Format | Automatic (the default) sends full colour resolution (4:4:4), and 4:2:2 only where 4:4:4 at the Colour Depth does not fit the link (2160p at 50 or 60 Hz above 8 bits). 4:2:2 always sends YCbCr 4:2:2, which HDMI carries at 12 bits whatever Colour Depth says, for a display that handles it better. 3D is not affected. Changing it sets the output mode again, so the picture blinks. |
 | Gamut Mapping | With DCI-P3 or BT.709: how colours outside the target are brought into it. Perceptual (the default) moves all colours a little so the saturated ones keep their differences; Soft clip and Relative leave colours inside alone and bring the ones outside to the edge with their hue; Saturation stretches to the edge; Desaturate and Darken go toward white or black; Clip cuts each channel off. These work through a table of 17 points an axis on the output signal: with DCI-P3 colours that fit are within 2 % of their value; with BT.709, where the table also re-encodes the signal, ordinary colours are within about 3 % and the most saturated ones further off. Matrix (BT.709 only) uses the chip's own conversion instead: exact for every colour inside BT.709, cut off outside. |
@@ -167,33 +168,51 @@ player leaves the colours alone and Video Output Format decides them.
 
 ### Source Direct
 
-This choice is experimental.
+This setting is experimental.
 
-With Video Output Format on Source Direct the box does not tone map. It still
+The formats chosen in Source Direct are not tone mapped. The box still
 resizes and places the picture (Screen, aspect ratio switching, the manual
 placement), holds it for the Look-ahead, and carries the sound, and it sends
-the display what the source sent:
+the display what the source sent. Every other format is tone mapped and sent
+as Video Output Format says.
+
+| Source Direct | Sent on as it came |
+|---|---|
+| None (the default) | nothing |
+| All | every picture; Video Output Format does nothing |
+| Dolby Vision | standard ("TV-led") Dolby Vision; a low latency one is tone mapped |
+| HDR10+ | HDR10+ |
+| HDR10 | HDR10, but not HDR10+, which is tone mapped |
+| Dolby Vision, HDR10+ | both of those |
 
 | The source sends | The display gets |
 |---|---|
 | HDR10 | HDR10, with the film's own mastering display, MaxCLL and MaxFALL |
 | HDR10+ | HDR10+: the same picture, and each frame's own HDR10+ packet |
 | Dolby Vision (standard, "TV-led") | Dolby Vision: the picture as it came, 12 bits, with each frame's own metadata. The link is 8 bits 4:4:4, the way this format is carried, whatever Colour Depth says. When the box moves or resizes the picture, the metadata's picture area is set to where the picture now is |
-| Dolby Vision low latency, HLG, SDR | as it came |
+| Dolby Vision low latency, HLG, SDR (All only) | as it came |
 
-- **What the sources are offered.** The input EDID becomes the display's own
-  (with 4K added for a display that has none), whatever Input EDID, Dolby
-  Vision and HDR10+ are set to. A player then sends Dolby Vision or HDR10+
+- **What the sources are offered.** Of each format chosen, what the display
+  itself takes, or none of it when the display takes none, whatever Input
+  EDID, Dolby Vision and HDR10+ are set to; the other formats stay as those
+  settings say. With All, the input EDID becomes the display's own (with 4K
+  added for a display that has none). A player then sends a format chosen here
   only when the display takes it. With a receiver between the box and two
-  displays, the box sees what the receiver reports.
-- **What does nothing.** Every tone mapping setting, Display Peak and the
+  displays, the box sees what the receiver reports. A display that takes no
+  HDR10, with HDR10 chosen, leaves the player to make SDR of an HDR10 film.
+- **Changing formats.** The display changes mode when a film is sent in
+  another format than the picture before it. HDR10+ and HDR10 are recognised
+  up to about a second after the film starts, so its first moment can still
+  be the tone mapped picture (not with All).
+- **What does nothing** for a picture sent on: every tone mapping setting,
+  Display Peak and the
   rest of the profile's picture settings, the GPU scaler (the chip resizes)
   and Colour Depth for Dolby Vision.
 - **The on-screen menu** has wrong colours over a Dolby Vision picture: the
   display reads the whole frame as Dolby Vision.
 - Processing on Bypass still bypasses.
 
-Measured on a Cube (a UHD Blu-ray from a CoreELEC player, the output pictured
+Measured on a Cube, with every format sent on (a UHD Blu-ray from a CoreELEC player, the output pictured
 behind the chip's Dolby Vision packer and compared with the input, same
 size): the brightness samples equal on every pixel at 12 bits; the two colour
 samples within one code of the 11 bits the format carries on 99 % of the

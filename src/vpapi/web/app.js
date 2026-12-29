@@ -463,7 +463,8 @@ function renderLive() {
   ] : [['Signal', 'none']]);
   const o = s.output;
   // an HDR10 output is PQ: Display Gamma is for the SDR outputs
-  const g = activeProfile()?.output_mode === 'hdr10' ? 'HDR10 (PQ)'
+  const direct = ['dolby_vision', 'hdr10plus', 'as_input'].includes(s.source_direct);     // sent on as it came
+  const g = direct ? null : activeProfile()?.output_mode === 'hdr10' ? 'HDR10 (PQ)'
     : { '2.2': 'gamma 2.2', '2.4': 'gamma 2.4', bt1886: 'BT.1886' }[activeProfile()?.display_gamma];
   const la = s.lookahead || {};
   kv($('#output-info'), [['Mode', o.mode], ['Format', o.colour_format ? `${o.colour_format}, ${o.depth}-bit` : null],

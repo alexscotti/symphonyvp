@@ -101,6 +101,8 @@ class VpinLogicTest(unittest.TestCase):
 
     def test_source_direct(self):
         self.check('pass_dv')
+        self.check('direct_has')
+        self.check('hdr_direct')
         self.check('ipt_mode')
 
 

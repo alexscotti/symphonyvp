@@ -351,8 +351,10 @@ static void route_dv_to_video(void)
 /* The output's colour format (from vpapi): "422" sends YCbCr 4:2:2 (12 bits
  * on the link) in every 2D mode; anything else, the rule the depth gives. */
 #define OUT_FORMAT "/run/symphonyvp/output_format"
-/* The output format Source Direct (from vpapi): "1" sends a picture on in the
- * format it came in. Here: a standard Dolby Vision input goes out as one
+/* The Source Direct setting (from vpapi): the formats sent on as they came
+ * in, of "dv", "hdr10plus" and "hdr10" ("none": none of them). Here the last
+ * two decide only how such an input is stored (logic.h, store_whole). With "dv" a
+ * standard Dolby Vision input goes out as one
  * (the kernel's vp_ipt 2, patch 0029; tonemap.ko's pass_dv packs it and
  * tells the display), over the 8-bit 4:4:4 link that format is carried in
  * whatever Colour Depth asks. Read at each capture start; a change starts
@@ -1777,12 +1779,17 @@ int main(int argc, char **argv)
 			 * Vision low latency were tone mapped from 8 bits. */
 			write_file("/sys/class/vdin/vdin0/attr", eye ? "color_depth 8" : "color_depth 0");
 			/* the kind of Dolby Vision, the most of three readings (logic.h) */
-			int kind = 0;
+			int kind = 0, hdr_on = 0;	/* hdr_on: an HDR10+ or HDR10 picture sent on */
+			char direct[32] = "";
+			read_file(SOURCE_DIRECT, direct, sizeof(direct));
 			for (int k = 0; k < 3; k++) {
 				char hs[64] = "";
 				struct timespec t12 = { 0, 12 * 1000000L };
-				if (read_file(RX_HDR_STATUS, hs, sizeof(hs)) == 0 && dv_kind(hs) > kind)
-					kind = dv_kind(hs);
+				if (read_file(RX_HDR_STATUS, hs, sizeof(hs)) == 0) {
+					if (dv_kind(hs) > kind)
+						kind = dv_kind(hs);
+					hdr_on = hdr_on || hdr_direct(direct, hs);
+				}
 				if (kind || k == 2)
 					break;
 				nanosleep(&t12, NULL);
@@ -1806,7 +1813,7 @@ int main(int argc, char **argv)
 				int gpu;
 
 				read_file(SCALER, sc, sizeof(sc));
-				gpu = store_whole(sc, eye, kind);
+				gpu = store_whole(sc, eye, kind, hdr_on);
 				{
 					/* vdin decides a capture's compression from the flag it
 					 * had BEFORE this start, and takes the new one for the
@@ -1854,11 +1861,9 @@ int main(int argc, char **argv)
 			}
 			{
 				/* Source Direct: such a picture goes out as it came */
-				char sd[8] = "";
 				int pass_was = cap_pass;
 
-				read_file(SOURCE_DIRECT, sd, sizeof(sd));
-				cap_pass = pass_dv(cap_tvled, sd[0] == '1', access(VP_PKT_AGAIN, W_OK) == 0,
+				cap_pass = pass_dv(cap_tvled, direct_has(direct, "dv"), access(VP_PKT_AGAIN, W_OK) == 0,
 						   access(PASS_DV, W_OK) == 0);
 				if (access(PASS_DV, W_OK) == 0)
 					write_file(PASS_DV, cap_pass ? "1" : "0");

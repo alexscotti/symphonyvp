@@ -225,8 +225,8 @@ class StoreTest(unittest.TestCase):
         finally:
             vpapi.read_text = real
 
-    def test_source_direct_output_format(self):
-        """Source Direct: nothing forced to SDR, the chip's own curve, no GPU
+    def test_source_direct_all(self):
+        """Source Direct All: nothing forced to SDR, the chip's own curve, no GPU
         scaler, HDR10+ packets sent on, vpin told (and not while bypassed);
         the look-ahead stays."""
         params = os.path.join(self.tmp.name, 'params')
@@ -240,14 +240,14 @@ class StoreTest(unittest.TestCase):
         s = vpapi.Store(self.settings, self.run, kernel_params=params, tonemap_params=tm)
         rd = lambda d, n: open(os.path.join(d, n)).read().strip()
         self.assertEqual((rd(params, 'force_sdr_out'), rd(params, 'hdr10_tm_sel'), rd(tm, 'pass_hp')), ('1', '2', '0'))
-        self.assertEqual(rd(self.run, 'source_direct'), '0')
+        self.assertEqual(rd(self.run, 'source_direct'), 'none')
         self.assertIsNone(s.source_direct_view({'present': True}))
         s.change(lambda d: d['processor'].update(lookahead_unit='frames', lookahead=8))
-        s.change(lambda d: d['profiles'][0].update(output_mode='source'))
+        s.change(lambda d: d['profiles'][0].update(source_direct='all', output_mode='sdr709'))
         self.assertEqual((rd(params, 'force_sdr_out'), rd(params, 'hdr10_tm_sel'), rd(tm, 'pass_hp'), rd(tm, 'gs')),
                          ('0', '1', '1', '0'))
         self.assertEqual(rd(tm, 'lookahead'), '8')
-        self.assertEqual(rd(self.run, 'source_direct'), '1')
+        self.assertEqual(rd(self.run, 'source_direct'), 'dv hdr10plus hdr10')
         self.assertEqual(rd(self.run, 'scaler'), 'hardware')      # the chip's storage: 12 bits kept
         self.assertEqual(vpapi.gamut_of(s.active())[0], 'bt2020')
         # what the picture is sent as
@@ -260,8 +260,76 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(s.source_direct_view({'present': True, 'dolby_vision': True, 'lldv': False}), 'dolby_vision')
         # Bypass wins: nothing of ours in the path
         s.change(lambda d: d['processor'].update(processing='bypass'))
-        self.assertEqual((rd(tm, 'pass_hp'), rd(self.run, 'source_direct')), ('0', '0'))
+        self.assertEqual((rd(tm, 'pass_hp'), rd(self.run, 'source_direct')), ('0', 'none'))
         self.assertIsNone(s.source_direct_view({'present': True}))
+
+    def test_source_direct_by_format(self):
+        """One format sent on, the others tone mapped as Video Output Format says."""
+        params, tm = os.path.join(self.tmp.name, 'params'), os.path.join(self.tmp.name, 'tm')
+        for d, names in ((params, ('force_sdr_out', 'hdr10_tm_sel')), (tm, ('pass_hp', 'gs'))):
+            os.makedirs(d)
+            for n in names:
+                with open(os.path.join(d, n), 'w') as f:
+                    f.write('9\n')
+        s = vpapi.Store(self.settings, self.run, kernel_params=params, tonemap_params=tm)
+        rd = lambda d, n: open(os.path.join(d, n)).read().strip()
+        now = lambda: (rd(params, 'force_sdr_out'), rd(params, 'hdr10_tm_sel'), rd(tm, 'pass_hp'))
+        base = {'present': True, 'eotf': 'PQ', 'dolby_vision': False, 'lldv': False, 'hdr10plus': False}
+        hp = dict(base, hdr10plus=True, hdr10plus_figures='ok')
+        bad = dict(hp, hdr10plus_figures='unusable')
+        sdr = dict(base, eotf='SDR')
+        dv = dict(base, dolby_vision=True)
+        def settle(sig):
+            for _ in range(vpapi.HDR_KIND_GONE_READINGS):
+                s.follow_direct(sig)
+            return now(), s.source_direct_view(sig)
+        choose = lambda v: s.change(lambda d: d['profiles'][0].update(source_direct=v, output_mode='hdr10'))
+        mapped, sent = ('4', '2', '0'), ('0', '1', '1')
+        self.assertEqual(s.active()['source_direct'], 'none')
+        choose('none')
+        self.assertEqual(settle(hp), (mapped, None))
+
+        choose('hdr10plus')
+        self.assertEqual(rd(self.run, 'source_direct'), 'hdr10plus')
+        self.assertEqual(rd(self.run, 'scaler'), 'gpu')           # the tone mapped formats keep it
+        self.assertEqual(settle(hp), (sent, 'hdr10plus'))
+        self.assertEqual(rd(tm, 'gs'), '0')
+        s.follow_direct(base)                                      # a wrong reading: the display is not switched
+        self.assertEqual(now(), sent)
+        for sig in (base, bad, sdr, dv):
+            self.assertEqual(settle(sig), (mapped, 'processed'), sig)
+        s.follow_direct(hp)                                        # HDR10+ at its first reading
+        self.assertEqual(now(), sent)
+
+        choose('hdr10')
+        self.assertEqual(rd(self.run, 'source_direct'), 'hdr10')
+        for sig in (base, bad):                                    # HDR10+ that never adds up is HDR10
+            self.assertEqual(settle(sig), (('0', '1', '0'), 'as_input'))
+        for sig in (hp, sdr, dv):
+            self.assertEqual(settle(sig), (mapped, 'processed'), sig)
+
+        for v, words in (('dv', 'dv'), ('dv_hdr10plus', 'dv hdr10plus')):
+            choose(v)
+            self.assertEqual(rd(self.run, 'source_direct'), words)
+            self.assertEqual(settle(dv), (mapped, 'processed'))    # vpin does not pass it (yet)
+            with open(os.path.join(self.run, 'passing'), 'w') as f:
+                f.write('dolby_vision\n')
+            got, view = settle(dv)                                 # the signal after it stays as set; our curve is out
+            self.assertEqual((got[:2], view), (('4', '1'), 'dolby_vision'))
+            with open(os.path.join(self.run, 'passing'), 'w') as f:
+                f.write('none\n')
+            self.assertEqual(settle(base), (mapped, 'processed'))
+            self.assertEqual(settle(hp), (sent, 'hdr10plus') if v == 'dv_hdr10plus' else (mapped, 'processed'))
+
+    def test_source_direct_was_an_output_format(self):
+        os.makedirs(os.path.dirname(self.settings), exist_ok=True)
+        with open(self.settings, 'w') as f:
+            json.dump({'schema_version': 1, 'processor': {'name': 'Box'}, 'active_profile': 'a',
+                       'profiles': [{'id': 'a', 'name': 'A', 'output_mode': 'source'},
+                                    {'id': 'b', 'name': 'B', 'output_mode': 'hdr10'}]}, f)
+        a, b = vpapi.Store(self.settings, self.run, kernel_params=self.params).data['profiles']
+        self.assertEqual((a['source_direct'], a['output_mode']), ('all', 'sdr2020'))
+        self.assertEqual((b['source_direct'], b['output_mode']), ('none', 'hdr10'))
 
     def test_output_mode_sets_the_kernel_parameter(self):
         params = os.path.join(self.tmp.name, 'params')

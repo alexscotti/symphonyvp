@@ -372,7 +372,8 @@ After the gain, the picture is re-encoded for the display and, if the display's 
 | Setting | Choices (default) | Effect |
 |---|---|---|
 | Processing | **On**, Bypass | Bypass passes the picture on untouched, with no tone mapping and no Look-ahead. |
-| Video Output Format | **BT.2020**, DCI-P3 (BT.2020 signal), BT.709, HDR10 (BT.2020), Source Direct (experimental) | What the display is sent (below). Source Direct: no tone mapping at all; the picture goes on in the format it came in (user guide, Source Direct), and nothing on this page applies. |
+| Video Output Format | **BT.2020**, DCI-P3 (BT.2020 signal), BT.709, HDR10 (BT.2020) | What the display is sent (below) for a picture that is tone mapped. |
+| Source Direct (experimental) | **None**, All, Dolby Vision, HDR10+, HDR10, Dolby Vision and HDR10+ | Formats sent on as they came in, with no tone mapping (user guide, Source Direct); nothing on this page applies to them. |
 | Display Gamma | **2.2**, 2.4, BT.1886 | SDR outputs only. 2.2 for most TVs; 2.4 for a display calibrated for a dark room, often a projector; BT.1886 is 2.4 adjusted for Display Black. |
 | Gamut Mapping | **Perceptual**, Soft clip, Relative, Saturation, Desaturate, Darken, Clip, Matrix (BT.709 only) | DCI-P3 and BT.709 only: how colours outside the target are brought in. |
 | Colour Depth | **Automatic**, 8, 10, 12 bits | A depth the link cannot carry is not used. Changing it re-sets the output: the picture blinks. |

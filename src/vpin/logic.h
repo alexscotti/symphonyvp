@@ -79,8 +79,35 @@ static inline int tx_attr_string(int depth, int yuv422, const char *name, char *
 	return 1;
 }
 
+/* Does vpapi's Source Direct file (the formats sent on as they came, "dv",
+ * "hdr10plus" and "hdr10", a space between, or "none") name `word`? */
+static inline int direct_has(const char *text, const char *word)
+{
+	size_t n = strlen(word);
+
+	while (text && *text) {
+		size_t w = strcspn(text, " \n");
+
+		if (w == n && !strncmp(text, word, n))
+			return 1;
+		text += w;
+		text += strspn(text, " \n");
+	}
+	return 0;
+}
+
+/* Does Source Direct (`text`, its file) send on an input the receiver's
+ * hdmi_hdr_status names `status` ("HDR10Plus...", "HDR10-GAMMA_ST2084"), as
+ * the HDR10+ or HDR10 picture it is? */
+static inline int hdr_direct(const char *text, const char *status)
+{
+	if (strcasestr(status, "hdr10plus"))
+		return direct_has(text, "hdr10plus");
+	return strstr(status, "2084") != NULL && direct_has(text, "hdr10");
+}
+
 /* Source Direct: is this capture's standard Dolby Vision picture passed on
- * as one? Only when the output format asks for it and both the kernel
+ * as one? Only when the setting asks for it and both the kernel
  * (patch 0029) and tonemap.ko (pass.c) can. */
 static inline int pass_dv(int tvled, int source_direct, int kernel_can, int module_can)
 {
@@ -347,10 +374,11 @@ static inline int scaler_gpu(const char *text)
  * Dolby Vision (`dv`: dv_kind's 1 low latency, 2 standard): low latency is 12
  * bits and goes through the 12-bit tunnel, standard is read as it is stored
  * now. Both are then resized by the chip (user, 2026-12-24: "LLDV should do
- * the same, not drop to 10b"). */
-static inline int store_whole(const char *scaler, int eye, int dv)
+ * the same, not drop to 10b"). Nor an HDR10+ or HDR10 picture that Source
+ * Direct sends on (`direct`): the GPU scaler is not used for it, and 12 bits stay 12. */
+static inline int store_whole(const char *scaler, int eye, int dv, int direct)
 {
-	return scaler_gpu(scaler) && !eye && !dv;
+	return scaler_gpu(scaler) && !eye && !dv && !direct;
 }
 
 /* Is this input captured through the 12-bit tunnel (vpin.c TUNNEL_422)? A

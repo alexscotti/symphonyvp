@@ -528,15 +528,24 @@ int main(void)
 	}
 	/* the GPU scaler's storage (whole frames, 10 bits): only with that
 	 * setting, and never for 3D or Dolby Vision, which keep theirs */
-	CHECK("store_whole", store_whole("gpu\n", 0, 0) && !store_whole("hardware\n", 0, 0) && !store_whole("", 0, 0) &&
-	      !store_whole("gpu\n", 1080, 0) && !store_whole("gpu\n", 0, 1) && !store_whole("gpu\n", 0, 2), "wrong");
+	CHECK("store_whole", store_whole("gpu\n", 0, 0, 0) && !store_whole("hardware\n", 0, 0, 0) && !store_whole("", 0, 0, 0) &&
+	      !store_whole("gpu\n", 1080, 0, 0) && !store_whole("gpu\n", 0, 1, 0) && !store_whole("gpu\n", 0, 2, 0) &&
+	      !store_whole("gpu\n", 0, 0, 1), "wrong");
 	/* low latency Dolby Vision straight after standard: announced again; nothing else */
 	CHECK("lldv_after_standard", lldv_after_standard(1, 2) && !lldv_after_standard(1, 1) && !lldv_after_standard(1, 0) &&
 	      !lldv_after_standard(2, 1) && !lldv_after_standard(0, 2) && !lldv_after_standard(2, 2), "wrong");
 	/* Source Direct: a standard Dolby Vision input is passed on only when the
-	 * output format asks and the kernel and the module both can */
+	 * setting asks and the kernel and the module both can */
 	CHECK("pass_dv", pass_dv(1, 1, 1, 1) && !pass_dv(0, 1, 1, 1) && !pass_dv(1, 0, 1, 1) &&
 	      !pass_dv(1, 1, 0, 1) && !pass_dv(1, 1, 1, 0), "wrong");
+	CHECK("direct_has", direct_has("dv\n", "dv") && direct_has("dv hdr10plus\n", "dv") &&
+	      direct_has("dv hdr10plus\n", "hdr10plus") && direct_has("hdr10plus\n", "hdr10plus") &&
+	      !direct_has("hdr10plus\n", "dv") && !direct_has("dv\n", "hdr10plus") && !direct_has("none\n", "dv") &&
+	      !direct_has("", "dv") && !direct_has("dvx\n", "dv"), "wrong");
+	CHECK("hdr_direct", hdr_direct("dv hdr10plus\n", "HDR10Plus-VSIF") && !hdr_direct("hdr10\n", "HDR10Plus-VSIF") &&
+	      hdr_direct("hdr10\n", "HDR10-GAMMA_ST2084") && !hdr_direct("hdr10plus\n", "HDR10-GAMMA_ST2084") &&
+	      !hdr_direct("dv hdr10plus hdr10\n", "SDR") && !hdr_direct("hdr10\n", "HDR10-GAMMA_HLG") &&
+	      !hdr_direct("none\n", "HDR10-GAMMA_ST2084"), "wrong");
 	CHECK("ipt_mode", ipt_mode(0, 0) == 0 && ipt_mode(0, 1) == 0 && ipt_mode(1, 0) == 1 && ipt_mode(1, 1) == 2, "wrong");
 	return fails != 0;
 }

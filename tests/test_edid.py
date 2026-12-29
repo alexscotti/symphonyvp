@@ -18,6 +18,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'src', 'vpapi'))
 import edid as E  # noqa: E402
+import edidedit as D  # noqa: E402
 import vpapi  # noqa: E402
 
 SAMSUNG = open(os.path.join(HERE, 'data', 'edid_samsung_1080p_sdr.bin'), 'rb').read()
@@ -153,14 +154,14 @@ class InputEdidTest(unittest.TestCase):
         self.assertEqual(x.state['source'], 'follow')
 
     def test_source_direct_offers_the_displays_own_formats(self):
-        """Source Direct: the display's EDID (4K added), whatever Input EDID,
-        Dolby Vision and HDR10+ say; the settings' EDID again with another
-        output format, and while the test's flag file exists."""
+        """Source Direct All: the display's EDID (4K added), whatever Input EDID,
+        Dolby Vision and HDR10+ say; the settings' EDID again with None,
+        and while the test's flag file exists."""
         x = self.make()
         x.refresh()
         added = self.loads[-1]
         self.assertNotEqual(added, follow_of(SAMSUNG), 'the defaults add Dolby Vision and HDR10+')
-        self.store.change(lambda d: d['profiles'][0].update(output_mode='source'))
+        self.store.change(lambda d: d['profiles'][0].update(source_direct='all'))
         self.assertEqual(self.loads[-1], follow_of(SAMSUNG), "the display's own, with 4K")
         self.assertEqual(x.state['source'], 'source_direct')
         self.assertIn('Source Direct', x.state['note'])
@@ -176,8 +177,40 @@ class InputEdidTest(unittest.TestCase):
         os.remove(os.path.join(self.store.run_dir, vpapi.EDID_AS_SET_FLAG))
         x.refresh()
         self.assertEqual(self.loads[-1], follow_of(SAMSUNG))
-        self.store.change(lambda d: d['profiles'][0].update(output_mode='sdr2020'))
+        self.store.change(lambda d: d['profiles'][0].update(source_direct='none'))
         self.assertEqual(self.loads[-1], added)
+
+    def test_source_direct_by_format_offers_the_displays_own_of_it(self):
+        """One format sent on: of that one what the display takes, the rest as set."""
+        x = self.make()
+        # (HLG aside: the built-in EDID offers it, the displays here do not)
+        hdr = lambda: [k for k in E.summary(self.loads[-1])['hdr'] if k != 'HLG']
+        choose = lambda v, mode='follow': self.store.change(
+            lambda d: (d['profiles'][0].update(source_direct=v), d['processor'].update(edid_mode=mode)))
+        x.refresh()
+        self.assertEqual(hdr(), ['SDR', 'HDR10', 'Dolby Vision', 'HDR10+'])
+        for mode in ('follow', 'builtin'):                         # an SDR display: that format is withheld
+            choose('dv', mode)
+            self.assertEqual(hdr(), ['SDR', 'HDR10', 'HDR10+'], mode)
+            self.assertIn('takes no Dolby Vision', x.state['note'])
+            choose('hdr10plus', mode)
+            self.assertEqual(hdr(), ['SDR', 'HDR10', 'Dolby Vision'], mode)
+            choose('dv_hdr10plus', mode)
+            self.assertEqual(hdr(), ['SDR', 'HDR10'], mode)
+            choose('hdr10', mode)
+            self.assertNotIn('HDR10', hdr(), mode)
+        self.display = TV21                                        # HDR10 and Dolby Vision, no HDR10+
+        choose('none')
+        theirs = D.find(D.parse(D.to_json(TV21)), kind='dolby_vision')
+        for mode in ('follow', 'builtin'):
+            choose('dv_hdr10plus', mode)
+            x.refresh()
+            self.assertEqual(hdr(), ['SDR', 'HDR10', 'Dolby Vision'], mode)
+            self.assertEqual(D.find(D.parse(D.to_json(self.loads[-1])), kind='dolby_vision'), theirs, mode)
+            choose('hdr10', mode)
+            self.assertIn('HDR10', hdr(), mode)
+        choose('dv', 'follow_strict')
+        self.assertEqual(self.loads[-1], TV21, 'strict: byte for byte')
 
     def test_follow_strict_is_the_display_exactly(self):
         # Default Dolby Vision and HDR10+ settings: strict adds neither, nor 4K.

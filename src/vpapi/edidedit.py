@@ -489,6 +489,27 @@ def add_hdr10plus(raw):
     return new
 
 
+def block_from(raw, other, **match):
+    """`raw` with the data block of a format (`match`, as find: kind
+    dolby_vision or hdr10plus, block hdr_static_metadata) that the EDID
+    `other` has, in place of any of its own; none when `other` has none.
+    Answers the bytes and whether there is one."""
+    theirs = find(parse(to_json(other)), **match)
+    obj = parse(to_json(raw))
+    if find(obj, **match) == theirs:
+        return raw, theirs is not None
+    if cta_ext(obj) is None:
+        raise EditError('the EDID has no CTA-861 extension')
+    for e in cta_exts(obj):
+        kept = [db for db in e['data_blocks'] if not all(db.get(k) == v for k, v in match.items())]
+        if len(kept) != len(e['data_blocks']):
+            e['data_blocks'], e['padding'] = kept, ''
+    new, obj = normalize(obj)
+    if theirs is not None:
+        new, obj = fit_block(obj, dict(theirs))
+    return new, theirs is not None
+
+
 # 2160p at 24, 25, 30, 50 and 60 Hz (CTA-861 VICs 93-97), and what a source
 # must read to send them: 300 MHz in the HDMI VSDB, 600 MHz and SCDC in the
 # HDMI Forum VSDB (the input takes 4K60 4:2:2 12-bit, 594 MHz).

@@ -20,7 +20,7 @@
  *   the Cube (2026-12-27: of its 26 colour registers the mode uses a scale
  *   and three offsets). The core need not have the Dolby module loaded.
  *
- * HDR10+ (pass_hp, set with the output format):
+ * HDR10+ (pass_hp, set while such an input is to be sent on):
  *   the packet the source sent with a frame (the receiver hands it on with
  *   the frame, kernel patch 0016) goes out with that frame, through the
  *   transmitter's own function. The picture is HDR10 and is passed on by the

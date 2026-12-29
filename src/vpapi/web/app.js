@@ -3,7 +3,7 @@
 // Every setting is drawn from /api/schema; every change applies at once (Undo is
 // the safety net); live data comes from /api/live and stops while the tab is hidden.
 
-import { analyseFilm, readFilm } from './film.js';
+import { analyseFilm, analyseLevels, readFilm } from './film.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
@@ -175,7 +175,7 @@ async function loadPattern() {
 }
 
 function renderPattern(p) {
-  const names = { window: 'Window', field: 'Full field', ramp: 'Grey ramp', bars: 'Colour bars', light_timing: 'Light timing' };
+  const names = { window: 'Window', field: 'Full field', ramp: 'Grey ramp', bars: 'Colour bars', light_timing: 'Light timing', light_levels: 'Light levels' };
   const on = p && p.kind;
   $('#pat-state').hidden = !on;
   $('#pat-state').textContent = on ? `Showing: ${names[p.kind]}${p.kind === 'window' || p.kind === 'field' ? `, level ${p.level} %` : ''}` +
@@ -197,6 +197,7 @@ function renderTiming(lt) {
   if (lt) state.light = lt;
   const t = state.light?.timing, v = timingDelay();
   $('#lt-range').value = v;
+  if (state.light?.hold != null || state.levelsOn) loadLevels();
   if (document.activeElement !== $('#lt-delay')) $('#lt-delay').value = v;
   $('#lt-stop').disabled = !t;
   const box = $('#lt-state');
@@ -277,6 +278,52 @@ function renderMeasured(r) {
       use.disabled = true; toast('Set'); renderTiming();
     } catch (err) { toast(err.message); }
   };
+}
+
+// The light at each of the projector's steps, measured from a phone's video.
+async function loadLevels() {
+  let v; try { v = await api('GET', '/api/light/levels'); } catch { return; }
+  const box = $('#ll-state');
+  state.levelsOn = v.state === 'lead' || v.state === 'running';
+  $('#ll-run').disabled = state.levelsOn;
+  box.hidden = !v.state;
+  box.textContent = v.state === 'lead' ? (v.lead_s ? `Start recording now: the test begins in ${v.lead_s} s.` : 'Waiting for the projector.') + (v.error ? ` ${v.error}` : '')
+    : v.state === 'running' ? `Measuring: ${v.marks.length} of ${v.parts}. Keep recording.`
+      : v.state === 'done' ? 'The test is over. Stop recording, then choose the video.' : `The test failed: ${v.error}`;
+}
+
+async function measureLevels(file) {
+  const show = (id, on) => { $(id).hidden = !on; };
+  show('#ll-error', false); show('#ll-result', false); show('#ll-work', true);
+  $('#ll-file').disabled = true;
+  try {
+    const test = await api('GET', '/api/light/levels');
+    if (test.state !== 'done') throw new Error('The box has no finished level test to compare with: run it to its end while recording.');
+    const g = activeProfile().display_gamma, film = await readFilm($('#ll-video'), file, (part, text) => { $('#ll-bar').value = part * 100; $('#ll-msg').textContent = text; });
+    renderLevels(analyseLevels(film, test, g === '2.2' ? 2.2 : 2.4));
+  } catch (err) { $('#ll-error').textContent = err.message; show('#ll-error', true); }
+  show('#ll-work', false);
+  $('#ll-file').disabled = false;
+}
+
+function renderLevels(r) {
+  const pct = v => (v == null ? '' : `${(100 * v).toFixed(1)} %`);
+  $('#ll-table').replaceChildren(el('tr', {}, ...['Position', 'Measured', 'In use', 'Difference'].map(h => el('th', {}, h))),
+    ...r.rows.map(x => el('tr', {}, el('td', {}, String(x.position)), el('td', {}, pct(x.share)), el('td', {}, pct(x.now)),
+      el('td', {}, x.now == null ? '' : `${x.share >= x.now ? '+' : '\u2212'}${Math.abs(100 * (x.share / x.now - 1)).toFixed(1)} %`))));
+  $('#ll-note').textContent = `Down and up agree within ${(100 * r.apart).toFixed(1)} %; the full light changed by ${(100 * r.drift).toFixed(1)} % over the test. ${r.warn.join(' ')}`;
+  const use = $('#ll-use');
+  use.disabled = false;
+  use.onclick = async () => {
+    use.disabled = true;
+    try {
+      let lt = await api('PUT', '/api/light/table', { shares: r.rows.map(x => x.share) });
+      for (let i = 0; i < 20 && !lt.table?.taken; i++) { await new Promise(ok => setTimeout(ok, 1000)); lt = await api('GET', '/api/light'); }
+      toast(lt.table?.taken ? 'The controller has taken the new levels' : 'The controller has not taken the levels: is it running and up to date?');
+      use.disabled = !!lt.table?.taken;
+    } catch (err) { toast(err.message); use.disabled = false; }
+  };
+  $('#ll-result').hidden = false;
 }
 
 // On-screen messages (Display page): the box's areas and what they show.
@@ -1081,6 +1128,12 @@ async function main() {
     loadTiming(); toast('Running: record it now');
   });
   $('#lv-file').addEventListener('change', e => { if (e.target.files[0]) measureVideo(e.target.files[0]); e.target.value = ''; });
+  $('#ll-run').addEventListener('click', async () => {
+    if (state.status?.output?.signal && state.status.output.signal !== 'SDR') return toast('This test needs an SDR output (Video Output Format).');
+    await showPattern({ kind: 'light_levels' });
+    state.levelsOn = true; loadLevels();
+  });
+  $('#ll-file').addEventListener('change', e => { if (e.target.files[0]) measureLevels(e.target.files[0]); e.target.value = ''; });
   $('#lt-stop').addEventListener('click', async () => { renderPattern(await api('DELETE', '/api/pattern').catch(() => null)); loadTiming(); });
   $('#lt-range').addEventListener('input', e => setTiming(e.target.value));
   $('#lt-delay').addEventListener('change', e => { setTiming(e.target.value); e.target.value = timingDelay(); });

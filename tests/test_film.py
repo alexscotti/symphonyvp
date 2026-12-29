@@ -42,6 +42,37 @@ RUN = r'''async o => {
 }'''
 
 
+LEVELS = r'''async o => {
+  const m = await import('/film.js');
+  let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const pos = [...Array(16)].map((_, i) => -i), G = [128, 117, 107, 98, 90, 82, 75, 69], marks = [], ev = [], REF = 140;
+  let t = 100, mk = 0;
+  const part = (kind, what, code, s, travel = 0) => { t += travel; mk ^= 1; marks.push([mk, t, kind, what]); ev.push([t, code, kind === 'step' ? what : 0, mk]); t += s; };
+  for (const g of [REF, ...G, REF]) part('grey', g, g, 1.3);
+  for (const p of [...pos.keys()].slice(1).concat([...pos.keys()].slice(0, 15).reverse())) part('step', p, REF, 1.4, .4 + .1 * rnd());
+  for (const g of [...G].reverse().concat([REF])) part('grey', g, g, 1.3);
+  part('end', 0, REF, 3);
+  const W = 64, H = 36, f = { w: W, h: H, t: [], px: [] }, end = t + 2;
+  // A phone's own curve: a gamma, a knee, a lifted black; it drifts, and the lamp too.
+  const cam = (l, at) => 255 * Math.min(1, .02 + .98 * Math.pow(1 - Math.exp(-2.2 * l * (1 + o.drift * (at - 90) / 120)), .55));
+  for (let at = 90, i = 0; at < end; at += 1 / 30, i++) {
+    let e = [0, REF, 0, 0], L = o.shares[0];
+    for (const x of ev) if (at >= x[0] + .15 * ((x[0] * 7) % 1)) e = x;                      // drawn up to 0.15 s late
+    const nx = ev[ev.indexOf(e) + 1];
+    L = o.shares[e[2]]; if (nx && at > e[0] + 1.4) L = o.shares[nx[2]];                         // on its way to the next
+    const p = new Uint8Array(W * H * 3), c = e[3] ? [.01, .16, .95] : [.6, .19, .01], g = Math.pow(e[1] / 255, 2.2);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const scr = x > 8 && x < 57 && y > 5 && y < 33, pat = x > 27 && x < 38 && y > 14 && y < 23, v = 1 - .2 * Math.hypot(x / W - .5, y / H - .5);
+      for (let q = 0; q < 3; q++) p[3 * (y * W + x) + q] = Math.max(0, Math.min(255, cam((pat ? c[q] : scr ? g : .01 * c[q]) * L * v * o.expose, at) + 4 * (rnd() - .5)));
+    }
+    f.t.push((at - 90) * 1000); f.px.push(p);
+  }
+  if (o.cut) { f.t = f.t.slice(900); f.px = f.px.slice(900); }
+  try { return m.analyseLevels(f, { marks, positions: pos, shares: [], ref: REF }, 2.2); } catch (e) { return e.message; }
+}'''
+SHARES = [1, .9594, .9187, .8781, .83, .7819, .7338, .6948, .6559, .6169, .558, .4992, .4403, .3814, .3226, .2637]
+
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -94,6 +125,22 @@ class FilmTest(unittest.TestCase):
                         (dict(other=True), 'one speed'), (dict(secs=8), 'at least 3')):
             r = self.film(**o)
             self.assertIsInstance(r, str, o)
+            self.assertIn(word, r)
+
+    def levels(self, **o):
+        return self.page.evaluate(LEVELS, dict(dict(shares=SHARES, drift=0, expose=1, cut=False), **o))
+
+    def test_levels_through_a_phones_own_curve(self):
+        for drift in (0, 0.03):
+            r = self.levels(drift=drift)
+            self.assertIsInstance(r, dict, r)
+            worst = max(abs(x['share'] / s - 1) for x, s in zip(r['rows'], SHARES))
+            self.assertLess(worst, 0.02, (drift, [x['share'] for x in r['rows']]))
+
+    def test_levels_that_cannot_be_measured(self):
+        for o, word in ((dict(drift=0.4), 'exposure'), (dict(expose=12), 'white'), (dict(cut=True), 'start recording')):
+            r = self.levels(**o)
+            self.assertIsInstance(r, str, (o, r))
             self.assertIn(word, r)
 
 

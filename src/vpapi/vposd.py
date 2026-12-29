@@ -969,6 +969,11 @@ def draw_pattern(img, p):
         d.rectangle([0, 0, W, H], fill=(g, g, g, 255))
         x, y, w, h = timing_rect(W, H)
         d.rectangle([x, y, x + w - 1, y + h - 1], fill=TIMING_COLOURS[0] + (255,))
+    elif kind == 'light_levels':
+        d.rectangle([0, 0, W, H], fill=(v(level),) * 3 + (255,))
+        w, h = W * 0.18, H * 0.24
+        d.rectangle([(W - w) / 2, (H - h) / 2, (W + w) / 2, (H + h) / 2],
+                    fill=TIMING_COLOURS[1 if p.get('mark') else 0] + (255,))
     elif kind == 'ramp':
         for i in range(21):
             g = v(i * 5)
@@ -1228,7 +1233,7 @@ class Painter:
         # Only draw again when something drawn has changed.
         sig = repr((W, H, (x0, y0, x1, y1), bypass, messages, enc,
                     int((status.get('compare_s') or 0) + 0.99),
-                    pattern and {k: pattern[k] for k in ('kind', 'level', 'size') if k in pattern},
+                    pattern and {k: pattern[k] for k in ('kind', 'level', 'size', 'mark') if k in pattern},
                     show_menu and (menu.page, menu.sel, menu.top, menu.message, menu.rows(),
                                    menu.title(), menu.page_message(), menu.page_lang(),
                                    menu.profile()['name'],

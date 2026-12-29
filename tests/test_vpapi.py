@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 
@@ -713,6 +714,54 @@ class StoreTest(unittest.TestCase):
             for k in ('age_ms', 'ramp_ms'):
                 with self.assertRaises(ValueError):
                     lt.set_applied({'applied': 0.5, k: bad})
+
+    def test_light_levels(self):
+        os.makedirs(self.run, exist_ok=True)
+        now = [1000.0]
+        lt = vpapi.Light(self.run, clock=lambda: now[0])
+        lv, grey, pos = lt.levels, [], [0, -1, -2]
+
+        def sleep(s):                    # the controller, polled as the time goes by
+            now[0] += s
+            v = lt.view('off')
+            if v['hold'] is not None:
+                self.assertEqual((v['mode'], v['wanted']), ('off', None))
+                if v['hold'] != lv.at:
+                    lt.set_applied({'hold': v['hold'], 'positions': pos, 'shares': [1, .9, .8]})
+            grey.append((round(lt.pattern.view().get('level', 0) * 2.55), lv.hold))
+        lv.sleep = sleep
+        lt.pattern.set({'kind': 'light_levels'})
+        with unittest.mock.patch.object(vpapi.threading, 'Thread') as th:
+            lv.begin()
+        lv.run(*th.call_args.kwargs['args'])
+        v = lv.view()
+        self.assertEqual((v['state'], v['error'], v['positions'], len(v['marks'])), ('done', None, pos, v['parts']))
+        self.assertEqual([m[3] for m in v['marks'] if m[2] == 'step'], [1, 2, 1, 0], 'down and up again')
+        self.assertTrue(all(a[0] != b[0] for a, b in zip(v['marks'], v['marks'][1:])), 'the patch changes at each part')
+        self.assertTrue({(g, 0) for g in lv.GREYS} <= set(grey), 'the greys at full light')
+        self.assertTrue(all(g == lv.REF for g, h in grey if h), 'the steps at one grey')
+        self.assertEqual((lt.view('off')['hold'], lt.pattern.view()), (None, {'kind': None}), 'the light and the picture given back')
+        for bad in ([1, .9], [1, .9, .95], [.9, .8, .7], [1, .5, 0]):
+            with self.assertRaises(ValueError):
+                lv.set_table({'shares': bad})
+        lv.set_table({'shares': [1, .91, .77]})
+        t = lt.view('off')['table']
+        self.assertEqual((t['positions'], t['shares'], t['taken']), (pos, [1, .91, .77], False))
+        lt.set_applied({'table': t['id']})
+        self.assertTrue(lt.view('off')['table']['taken'])
+
+    def test_light_levels_without_a_controller(self):
+        os.makedirs(self.run, exist_ok=True)
+        now = [1000.0]
+        lt = vpapi.Light(self.run, clock=lambda: now[0])
+        lt.levels.sleep = lambda s: now.__setitem__(0, now[0] + s)
+        lt.pattern.set({'kind': 'light_levels'})
+        with unittest.mock.patch.object(vpapi.threading, 'Thread'):
+            lt.levels.begin()
+        lt.levels.run(1)
+        self.assertEqual(lt.levels.view()['state'], 'failed')
+        self.assertIn('No controller', lt.levels.view()['error'])
+        self.assertEqual(lt.pattern.view(), {'kind': None})
 
     def test_light_delay_in_steps_of_5(self):
         e = vpapi.PROC_BY_KEY['light_delay']

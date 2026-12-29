@@ -258,6 +258,32 @@
         </figure></div>
         <div class="row-end"><button class="btn primary" id="lv-use"></button></div>
       </div>
+      <h3>Measure the light at each step with a phone</h3>
+      <p class="help">How much light the projector gives at each position of its iris (or level of its laser), against full light.
+        The picture is made for these figures, so a wrong one leaves it too bright or too dark after the light has moved.</p>
+      <ol class="help steps">
+        <li>Set the phone up as above. Here an <strong>ordinary video</strong> is right, not slow motion.</li>
+        <li>Press <strong>Run the level test</strong>. It waits 25 seconds before it begins.</li>
+        <li>Go to the camera at once: lock focus and exposure on the grey, lower the exposure until the grey is not white,
+          and start recording before the 25 seconds are over.</li>
+        <li>Record until the pattern goes away (about 2 minutes). Do not touch the phone.</li>
+        <li>Come back and choose the video.</li>
+      </ol>
+      <div id="ll-state" class="notice" role="status" hidden></div>
+      <div class="row-end">
+        <button class="btn" id="ll-run">Run the level test</button>
+        <label class="btn primary">Choose the video<input id="ll-file" type="file" accept="video/*" hidden></label>
+      </div>
+      <div id="ll-work" hidden>
+        <video id="ll-video" class="lv-video" muted playsinline></video>
+        <progress id="ll-bar" max="100" value="0"></progress> <span id="ll-msg" role="status"></span>
+      </div>
+      <div id="ll-error" class="notice" role="alert" hidden></div>
+      <div id="ll-result" hidden>
+        <p id="ll-note" class="help"></p>
+        <table id="ll-table" class="table"></table>
+        <div class="row-end"><button class="btn primary" id="ll-use">Use these levels</button></div>
+      </div>
     </div>
     <div class="card">
       <h2>On-screen messages</h2>

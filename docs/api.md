@@ -43,6 +43,8 @@ controller can browse for that service instead of using the name.
 
 | | |
 |---|---|
+| `GET /api/light/levels` | The test of the light at each of the device's positions (`PUT /api/pattern` `{"kind": "light_levels"}`): `state` (null, `lead`, `running`, `done`, `failed`), `error`, `positions`, `shares` (the controller's present ones), `marks` (`[patch colour, when, "grey"\|"step"\|"end", grey code or position number]`), `ref`, `parts`, `lead_s` |
+| `PUT /api/light/table` | `{"shares": [1, ...]}`, one for each of the last test's positions, falling: offered to the controller as `GET /api/light` `table` (`id`, `positions`, `shares`, `taken`), which keeps it and answers `PUT /api/light` `{"table": id}` |
 | `PUT /api/light` | `{"applied": share}`, 0 < share <= 1: the share of full light the projector reached. Optional `age_ms`: how long ago the command for that level was sent to the projector, in ms (not when it acknowledged it: some acknowledge only seconds later, with the light long since moving); without it, the moment of the report counts. Optional `ramp_ms`: how long the light takes to travel to that level, used in place of Light Ramp; and with it `path`: the shares it passes in equal times, the last one `applied`, for a light that moves in steps (the picture then steps with it, each step over Light Ramp at most). Light Delay runs from the send, so send it with a new level and report at once: a controller that polls, and says no age, times the picture unevenly. Report it after each change and at least every few seconds: after 5 s without a report the box makes the picture for full light again |
 | `PATCH /api/profiles/{id}` | `{key: value, ...}`, any profile keys and `name`; all or nothing |
 | `POST /api/profiles` | `{"copy_from": id?, "name": text?}`: a new profile (a copy, or defaults); answers 201 with `created`. 404 when `copy_from` names no profile, 400 for a blank name or one over 40 characters |
@@ -427,6 +429,13 @@ patch's colour `light_delay` after the projector took each level. Change
 `light_delay` (`PATCH /api/processor`) while it runs, until the colour and the
 light change together; each change of the pattern uses the value of that
 moment. The controller needs nothing new for it.
+
+The `light_levels` test measures a controller's table. While `GET /api/light`
+has `hold` (a position's number, 0 the most light), the controller sets the
+device to exactly that value, whatever `mode` is, and once it is there answers
+`PUT /api/light` `{"hold": number, "positions": [device values, the most light
+first, 2 to 32], "shares": [its present table's, optional]}`, or `{"error":
+text}` when it cannot. It gives the light back when `hold` is null again.
 
 When what the input presents changes, the box re-announces it (a hot-plug
 pulse), and the source reads the new EDID; otherwise it never does by itself,

@@ -73,8 +73,8 @@ export async function readFilm(video, file, progress = () => {}) {
 
 const tint = (p, i) => (p[i] - p[i + 2]) / (p[i] + p[i + 1] + p[i + 2] + 30);
 
-/** The light (linear, by the grey) and the patch's tint, frame by frame. */
-export function signals(film) {
+/** Where the patch is in the picture, and the lit grey around it. */
+function regions(film) {
   const { w, h, px } = film, N = w * h, step = Math.max(1, Math.floor(px.length / 240));
   const some = px.filter((_, i) => i % step === 0);
   if (some.length < 30) throw new Error('The video is too short: record about 30 seconds.');
@@ -94,15 +94,21 @@ export function signals(film) {
     if ([k, k - 1, k + 1, k - w, k + w].every(isPatch)) { inside.push(k); rows.add(y); }
   }
   if (most < 0.08 || inside.length < 6) throw new Error('No patch changing colour was found. Have the whole screen in view, larger, with the test running.');
+  const greyAt = k => lit(k) && range[k] < 0.3 * most;
+  return { w, h, inside, rows, bright, top, greyAt, tints: film.px.map(p => { let s = 0; for (const k of inside) s += tint(p, 3 * k); return s / inside.length; }) };
+}
+
+/** The light (linear, by the grey) and the patch's tint, frame by frame. */
+export function signals(film) {
+  const { px } = film, { w, rows, greyAt, tints: patch } = regions(film);
   // The same rows as the patch: a phone reads its picture line by line.
   const grey = [];
   for (const y of rows) for (let x = 2; x < w - 2; x++) {
     const k = y * w + x;
-    if (lit(k) && [-2, -1, 0, 1, 2].every(d => bright[k + d] > 0.35 * top && range[k + d] < 0.3 * most)) grey.push(k);
+    if ([-2, -1, 0, 1, 2].every(d => greyAt(k + d))) grey.push(k);
   }
   if (grey.length < 6) throw new Error('The grey beside the patch was not found. Have the whole width of the screen in view.');
   const light = px.map(p => { let s = 0; for (const k of grey) s += ((p[3 * k] + p[3 * k + 1] + p[3 * k + 2]) / 765) ** 2.2; return s / grey.length; });
-  const patch = px.map(p => { let s = 0; for (const k of inside) s += tint(p, 3 * k); return s / inside.length; });
   if (quantile(light, 0.9) > (247 / 255) ** 2.2) throw new Error('The grey is white in the video, so its changes are lost. Lower the exposure and record again.');
   return { light, patch };
 }
@@ -270,4 +276,78 @@ export function analyseFilm(film, flips) {
   else if (Math.abs(r.down.delay - r.up.delay) > 25) warn.push('Closing and opening differ by more than 25 ms: this value is between them.');
   if (mean(x => x.delay) < 0) warn.push('The light moves before the picture can: 0 is the least.');
   return r;
+}
+
+// ---- the light at each of the projector's steps (vpapi's LightLevels) ----------------
+
+/** The parts of the test in the video: when each starts (video ms), and the
+ *  video's speed. `marks`: [[colour, when (s), kind, what], ...]. */
+function parts(seen, marks) {
+  let best = null;
+  for (let j = 0; j + marks.length <= seen.length; j++) {
+    if (!marks.every((m, i) => m[0] === seen[i + j].low)) continue;
+    const x = seen.slice(j, j + marks.length).map(s => s.t), y = marks.map(m => m[1] * 1000), n = x.length;
+    const mx = x.reduce((a, b) => a + b) / n, my = y.reduce((a, b) => a + b) / n;
+    const k = x.reduce((a, v, i) => a + (v - mx) * (y[i] - my), 0) / x.reduce((a, v) => a + (v - mx) ** 2, 0);
+    const rms = Math.sqrt(x.reduce((a, v, i) => a + (y[i] - my - k * (v - mx)) ** 2, 0) / n);
+    if (!best || rms < best.rms) best = { slow: 1 / k, rms, t: x };
+  }
+  if (!best || best.rms > 300) {
+    throw new Error(seen.length < marks.length
+      ? `Only ${seen.length} of the test's ${marks.length} colour changes are in the video: start recording at once and stop only when the test has ended.`
+      : 'The video is not of the box\'s last test of the light levels, or was edited.');
+  }
+  return best;
+}
+
+/** Each position's share of the full light, from a video of the whole test:
+ *  the grey that looked the same with the light full (`gamma`: the display's). */
+export function analyseLevels(film, test, gamma) {
+  const { marks, positions, shares: now, ref } = test, { w, h, greyAt, tints } = regions(film), grey = [];
+  for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
+    const k = y * w + x;
+    if ([-2, -1, 0, 1, 2].every(d => greyAt(k + d) && greyAt(k + d * w))) grey.push(k);
+  }
+  if (grey.length < 20) throw new Error('The grey was not found. Have the whole screen in view, larger.');
+  const code = film.px.map(p => { let s = 0; for (const k of grey) s += p[3 * k] + p[3 * k + 1] + p[3 * k + 2]; return s / grey.length / 3; });
+  const at = parts(changes(film.t, tints), marks);
+  // Read from 0.25 to 0.95 s into each part: the light and the picture stand still.
+  const read = marks.map(([, , kind, what], i) => {
+    const a = at.t[i] + 250 * at.slow, b = at.t[i] + 950 * at.slow, v = code.filter((_, k) => film.t[k] >= a && film.t[k] <= b);
+    if (kind !== 'end' && v.length < 5) throw new Error('Too few frames were read: choose the video again, with nothing else running on this device.');
+    return { kind, what, t: at.t[i], v: v.reduce((s, x) => s + x, 0) / v.length };
+  });
+  const first = read.findIndex(r => r.kind === 'step'), last = read.length - 1 - [...read].reverse().findIndex(r => r.kind === 'step');
+  // How the camera shows each grey at full light, before and after the steps.
+  const curve = list => {
+    const by = {};
+    for (const r of list) if (r.kind === 'grey') (by[r.what] ||= []).push(r.v);
+    const c = Object.entries(by).map(([g, v]) => [v.reduce((a, b) => a + b) / v.length, Math.log(+g / ref)]).sort((a, b) => a[1] - b[1]);
+    if (c.some((p, i) => i && p[0] <= c[i - 1][0] + 0.3)) throw new Error('The greys cannot be told apart in the video: the phone may be adjusting its exposure, or it is too dark or too bright.');
+    return { t: list.reduce((s, r) => s + r.t, 0) / list.length, share: v => {
+      let i = 1;
+      while (i < c.length - 1 && v > c[i][0]) i++;
+      const [a, b] = [c[i - 1], c[i]];
+      return Math.exp(gamma * (a[1] + (v - a[0]) / (b[0] - a[0]) * (b[1] - a[1])));
+    } };
+  };
+  const before = curve(read.slice(0, first)), after = curve(read.slice(last + 1));
+  const refs = read.filter(r => r.kind === 'grey' && r.what === ref);
+  if (refs.some(r => r.v > 247)) throw new Error('The grey is white in the video. Lower the exposure and record again.');
+  if (Math.min(...read.filter(r => r.kind !== 'end').map(r => r.v)) < 8) throw new Error('The darkest steps are black in the video. Raise the exposure and record again.');
+  const drift = before.share(refs[refs.length - 1].v) / before.share(refs[0].v) - 1;
+  if (Math.abs(drift) > 0.08) throw new Error(`The same grey looks ${Math.round(Math.abs(drift) * 100)} % ${drift > 0 ? 'brighter' : 'darker'} at the end: the phone changed its exposure, or the lamp was still warming up. Lock focus and exposure and record again.`);
+  const got = positions.map(() => []);
+  for (const r of read.slice(first, last + 1)) {
+    const f = Math.min(1, Math.max(0, (r.t - before.t) / (after.t - before.t)));
+    got[r.what].push(before.share(r.v) ** (1 - f) * after.share(r.v) ** f);
+  }
+  const full = got[0][0], rows = positions.map((p, i) => {
+    const s = i ? got[i].reduce((a, b) => a + b) / got[i].length / full : 1;
+    return { position: p, share: +s.toFixed(4), now: now[i] ?? null, apart: i && got[i].length > 1 ? Math.abs(got[i][0] - got[i][1]) / full / s : 0 };
+  });
+  const warn = [], bad = rows.findIndex((r, i) => i && r.share >= rows[i - 1].share), apart = Math.max(...rows.map(r => r.apart));
+  if (bad > 0) throw new Error(`Position ${rows[bad].position} did not come out darker than ${rows[bad - 1].position}: the video is too noisy. Use a steadier phone and a darker room.`);
+  if (apart > 0.05) warn.push(`Down and up differ by up to ${Math.round(apart * 100)} %: the light may not stop at the same place both ways.`);
+  return { rows, drift, apart, warn };
 }

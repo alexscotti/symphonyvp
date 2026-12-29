@@ -24,6 +24,7 @@ import tempfile
 import traceback
 import zlib
 import json
+import math
 import os
 import re
 import socket
@@ -775,6 +776,7 @@ class Light:
         self.applied_path = os.path.join(run_dir, 'light_applied')
         self.flip_path = os.path.join(run_dir, 'light_flip')
         self.pattern = Pattern(run_dir, clock)
+        self.levels = LightLevels(self)
         self.clock = clock
         self.lock = threading.Lock()
         self.flips = []                  # this test's colour changes: [low, when, Light Delay], for a video of it
@@ -799,14 +801,16 @@ class Light:
         w, wt, _ = self._read(self.wanted_path)
         a, at, _ = self._read(self.applied_path)
         now = self.clock()
-        t = self.timing()
+        t, lv = self.timing(), self.levels
+        if lv.hold is not None:          # the positions themselves are asked for
+            mode, w, wt = 'off', None, None
         if t:                            # full light first, then in turns
             low = int((now - t['start']) / t['every_s']) % 2 == 1
             mode, w, wt = 'on', t['low'] / 100 if low else 1.0, now
         fresh = at is not None and now - at <= 5
         return {'mode': mode, 'wanted': w, 'wanted_age_s': round(now - wt, 2) if wt else None,
                 'applied': a if fresh else None, 'applied_age_s': round(now - at, 2) if at else None,
-                'flips': self.flips,
+                'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
                 'timing': {'every_s': t['every_s'], 'low': t['low'], 'left_s': t['left_s'],
                            'report_ms': self.report_ms} if t else None}
 
@@ -815,6 +819,8 @@ class Light:
         level (0 when the controller does not say). `delay_ms`: Light Delay."""
         if not isinstance(body, dict):
             raise ValueError('a JSON object is needed')
+        if any(k in body for k in ('hold', 'error', 'table')):
+            return self.levels.report(body)
         share, age = body.get('applied'), body.get('age_ms', 0)
         if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < share <= 1:
             raise ValueError('applied: a share of full light, 0 < x <= 1')
@@ -848,6 +854,137 @@ class Light:
                     if self.flips_of != t['start']:
                         self.flips, self.flips_of = [], t['start']
                     self.flips = self.flips[-299:] + [[int(low), round(taken + delay_ms / 1000, 3), delay_ms]]
+
+
+class LightLevels:
+    """The light at each of the projector's steps, for a phone's video of it:
+    the `light_levels` pattern, a grey over the whole screen with a small patch
+    that changes colour at each part of the test (`marks`, by which the video
+    is cut up). With the light full it goes through greys the phone's camera is
+    measured by; then one grey (REF) stays while a controller holds each of the
+    device's positions, down and up again (GET /api/light `hold`: a position's
+    number, 0 the most light; PUT {"hold", "positions", "shares"} when it is
+    there); then the greys again. What each position gives is the grey that
+    looked the same at full light: the camera need not be linear."""
+
+    REF = 140                                    # 8 bit codes
+    GREYS = (128, 117, 107, 98, 90, 82, 75, 69)  # to REF x 0.21 of the light at gamma 2.2
+    LEAD_S, GREY_S, STEP_S = 25.0, 1.3, 1.4
+    HOLD_WAIT_S = 20.0                           # for a controller to be at a position
+
+    def __init__(self, light, sleep=time.sleep):
+        self.light, self.sleep, self.lock = light, sleep, threading.Lock()
+        self.state, self.error = None, None      # None, lead, running, done, failed
+        self.hold = self.at = None
+        self.positions, self.shares, self.marks = [], [], []
+        self.table = None                        # {"id", "positions", "shares", "taken"}: for the controller to keep
+        self.starts, self.start, self.parts = 0, 0.0, 0
+
+    def view(self):
+        with self.lock:
+            return {'state': self.state, 'error': self.error, 'positions': list(self.positions),
+                    'shares': list(self.shares), 'marks': [list(m) for m in self.marks], 'ref': self.REF,
+                    'parts': self.parts,
+                    'lead_s': max(0, round(self.start + self.LEAD_S - self.light.clock())) if self.state == 'lead' else 0}
+
+    def report(self, body):
+        """A controller holds a position, cannot, or has kept the new table."""
+        with self.lock:
+            if 'table' in body:
+                if self.table and body['table'] == self.table['id']:
+                    self.table['taken'] = True
+                return
+            if 'error' in body:
+                self.error = str(body['error'])[:300]
+                return
+            pos, now = body.get('positions'), body.get('shares') or []
+            if not isinstance(pos, list) or not 2 <= len(pos) <= 32 or not all(is_real(x) for x in pos):
+                raise ValueError('positions: the device\'s 2 to 32 values, the most light first')
+            if now and (not isinstance(now, list) or len(now) != len(pos) or not all(is_real(x) and 0 < x <= 1 for x in now)):
+                raise ValueError('shares: one for each position, 0 < x <= 1')
+            if isinstance(body['hold'], bool) or body['hold'] not in range(len(pos)):
+                raise ValueError('hold: the number of a position')
+            self.positions, self.shares, self.at, self.error = pos, now, body['hold'], None
+
+    def set_table(self, body):
+        """The measured shares, for the controller to keep in its table."""
+        shares = body.get('shares') if isinstance(body, dict) else None
+        with self.lock:
+            if not isinstance(shares, list) or len(shares) != len(self.positions) or not shares:
+                raise ValueError('shares: one for each position of the last test')
+            if not all(is_real(x) and 0 < x <= 1 for x in shares) or shares[0] != 1 or any(
+                    b >= a for a, b in zip(shares, shares[1:])):
+                raise ValueError('shares: 1 first, then each less than the one before')
+            self.table = {'id': uuid.uuid4().hex[:12], 'positions': list(self.positions),
+                          'shares': [round(float(x), 4) for x in shares], 'taken': False}
+
+    def begin(self):
+        with self.lock:
+            self.starts += 1
+            me = self.starts
+            self.state, self.error, self.at, self.hold = 'lead', None, None, 0
+            self.marks, self.table, self.positions, self.shares = [], None, [], []
+            self.start, self.parts = self.light.clock(), 0
+        threading.Thread(target=self.run, args=(me,), daemon=True, name='light-levels').start()
+
+    def run(self, me):
+        try:
+            self.test(me)
+            end, err = 'done', None
+        except InterruptedError:
+            end, err = 'failed', 'The test was stopped before its end.'
+        except Exception as e:
+            end, err = 'failed', str(e)
+        with self.lock:
+            if me == self.starts:
+                self.state, self.error, self.hold = end, err, None
+                mine = True
+            else:
+                mine = False
+        if mine and self.light.pattern.view().get('kind') == 'light_levels':
+            self.light.pattern.clear()
+
+    def wait(self, me, until, ready=lambda: False):
+        while self.light.clock() < until and not ready():
+            if me != self.starts or self.light.pattern.view().get('kind') != 'light_levels':
+                raise InterruptedError
+            self.sleep(0.05)
+
+    def reach(self, me, pos):
+        with self.lock:
+            self.hold = pos
+        self.wait(me, self.light.clock() + self.HOLD_WAIT_S, lambda: self.at == pos)
+        if self.at != pos:
+            raise RuntimeError(f'{self.error}. Is the projector on and warmed up?' if self.error else 'No controller holds the projector\'s light. Is the projector on, and the '
+                               'controller (Symphony) up to date?')
+
+    def part(self, me, kind, what, code, seconds):
+        """A part of the test: the patch's other colour, and its grey."""
+        with self.lock:
+            mark = 1 - (self.marks[-1][0] if self.marks else 0)
+            self.marks.append([mark, round(self.light.clock(), 3), kind, what])
+        self.light.pattern.change(level=code * 100 / 255, mark=mark)
+        self.wait(me, self.light.clock() + seconds)
+
+    def test(self, me):
+        self.wait(me, self.start + self.LEAD_S)
+        self.reach(me, 0)
+        n = len(self.positions)
+        with self.lock:
+            self.state, self.parts = 'running', 2 * n - 1 + 2 * len(self.GREYS) + 3
+        grey = lambda code: self.part(me, 'grey', code, code, self.GREY_S)
+        for code in (self.REF, *self.GREYS, self.REF):
+            grey(code)
+        for pos in [*range(1, n), *range(n - 2, -1, -1)]:
+            self.reach(me, pos)
+            self.part(me, 'step', pos, self.REF, self.STEP_S)
+        for code in (*reversed(self.GREYS), self.REF):
+            grey(code)
+        self.part(me, 'end', 0, self.REF, 3.0)
+
+
+def is_real(x):
+    return not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x)
 
 
 def write_atomic(path, text):
@@ -2572,7 +2709,7 @@ def support_bundle(live, settings_path, run_dir, restarts=None):
 
 # ---- test patterns ---------------------------------------------------------------
 
-PATTERN_KINDS = ('window', 'field', 'ramp', 'bars', 'light_timing')
+PATTERN_KINDS = ('window', 'field', 'ramp', 'bars', 'light_timing', 'light_levels')
 PATTERN_S = 15 * 60
 
 
@@ -2583,7 +2720,7 @@ class Pattern:
     (the whole screen at `level` %), `ramp` (0-100 % in 21 steps), `bars`
     (75 % colour bars), `light_timing` (a patch on grey that changes colour
     with the projector's light, every `every_s` seconds between full light and
-    `low` %: Light). Ends after PATTERN_S, or from the remote's Back key."""
+    `low` %: Light), `light_levels` (LightLevels). Ends after PATTERN_S, or from the remote's Back key."""
 
     def __init__(self, run_dir, clock=time.time):
         self.path = os.path.join(run_dir, 'pattern.json')
@@ -2609,6 +2746,9 @@ class Pattern:
         if d['kind'] == 'light_timing':
             d['start'] = self.clock()
             fields = (('every_s', 2, 10, 3), ('low', 10, 90, 50))
+        elif d['kind'] == 'light_levels':
+            d.update(level=LightLevels.REF * 100 / 255, mark=0)
+            fields = ()
         for k, lo, hi, dflt in fields:
             v = body.get(k, dflt)
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
@@ -2620,6 +2760,13 @@ class Pattern:
             pass
         write_atomic(self.path, json.dumps(d))
         return self.view()
+
+    def change(self, **fields):
+        """Other fields of the pattern showing (none: nothing)."""
+        d = self.view()
+        if d.get('kind'):
+            d.pop('left_s', None)
+            write_atomic(self.path, json.dumps(dict(d, **fields)))
 
     def clear(self):
         try:
@@ -4216,6 +4363,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.wfile.write(body)
         if path == '/api/light':
             return self.send_json(self.light_view())
+        if path == '/api/light/levels':
+            return self.send_json(self.server.light.levels.view())
         if path == '/api/remote':
             return self.send_json(self.server.remotes.view())
         if path == '/api/screen':
@@ -4472,7 +4621,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(400, str(e))
         if self.path.split('?', 1)[0] == '/api/pattern':
             try:
-                return self.send_json(self.server.pattern.set(self.body()))
+                out = self.server.pattern.set(self.body())
+                if out.get('kind') == 'light_levels':
+                    self.server.light.levels.begin()
+                return self.send_json(out)
             except ValueError as e:
                 return self.fail(400, str(e))
         if self.path.split('?', 1)[0] == '/api/geometry':
@@ -4483,6 +4635,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.split('?', 1)[0] == '/api/screen':
             try:
                 return self.send_json(self.server.screen.set_client(self.body()))
+            except (ValueError, TypeError, json.JSONDecodeError) as e:
+                return self.fail(400, str(e))
+        if self.path.split('?', 1)[0] == '/api/light/table':
+            try:
+                self.server.light.levels.set_table(self.body())
+                return self.send_json(self.light_view())
             except (ValueError, TypeError, json.JSONDecodeError) as e:
                 return self.fail(400, str(e))
         if self.path.split('?', 1)[0] == '/api/light':

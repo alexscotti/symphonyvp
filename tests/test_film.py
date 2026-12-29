@@ -56,18 +56,18 @@ LEVELS = r'''async o => {
   // A phone's own curve: a gamma, a knee, a lifted black; it drifts, and the lamp too.
   const cam = (l, at) => 255 * Math.min(1, .02 + .98 * Math.pow(1 - Math.exp(-2.2 * l * (1 + o.drift * (at - 90) / 120)), .55));
   for (let at = 90, i = 0; at < end; at += 1 / 30, i++) {
-    let e = [0, REF, 0, 0], L = o.shares[0];
-    for (const x of ev) if (at >= x[0] + .15 * ((x[0] * 7) % 1)) e = x;                      // drawn up to 0.15 s late
+    let e = [0, REF, 0, 0], L = o.shares[0], n = 0;
+    for (const x of ev) if (at >= x[0] + .15 * ((x[0] * 7) % 1)) { e = x; n++; }                      // drawn up to 0.15 s late
     const nx = ev[ev.indexOf(e) + 1];
     L = o.shares[e[2]]; if (nx && at > e[0] + 1.4) L = o.shares[nx[2]];                         // on its way to the next
-    const p = new Uint8Array(W * H * 3), c = e[3] ? [.01, .16, .95] : [.6, .19, .01], g = Math.pow(e[1] / 255, 2.2);
+    const p = new Uint8Array(W * H * 3), c = (n === o.missed ? !e[3] : e[3]) ? [.01, .16, .95] : [.6, .19, .01], g = Math.pow(e[1] / 255, 2.2);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const scr = x > 8 && x < 57 && y > 5 && y < 33, pat = x > 27 && x < 38 && y > 14 && y < 23, v = 1 - .2 * Math.hypot(x / W - .5, y / H - .5);
       for (let q = 0; q < 3; q++) p[3 * (y * W + x) + q] = Math.max(0, Math.min(255, cam((pat ? c[q] : scr ? g : .01 * c[q]) * L * v * o.expose, at) + 4 * (rnd() - .5)));
     }
     f.t.push((at - 90) * 1000); f.px.push(p);
   }
-  if (o.cut) { f.t = f.t.slice(900); f.px = f.px.slice(900); }
+  if (o.from || o.to) { f.t = f.t.slice(o.from, o.to || undefined); f.px = f.px.slice(o.from, o.to || undefined); }
   try { return m.analyseLevels(f, { marks, positions: pos, shares: [], ref: REF }, 2.2); } catch (e) { return e.message; }
 }'''
 SHARES = [1, .9594, .9187, .8781, .83, .7819, .7338, .6948, .6559, .6169, .558, .4992, .4403, .3814, .3226, .2637]
@@ -128,7 +128,7 @@ class FilmTest(unittest.TestCase):
             self.assertIn(word, r)
 
     def levels(self, **o):
-        return self.page.evaluate(LEVELS, dict(dict(shares=SHARES, drift=0, expose=1, cut=False), **o))
+        return self.page.evaluate(LEVELS, dict(dict(shares=SHARES, drift=0, expose=1, missed=0, to=0, **{'from': 0}), **o))
 
     def test_levels_through_a_phones_own_curve(self):
         for drift in (0, 0.03):
@@ -137,8 +137,15 @@ class FilmTest(unittest.TestCase):
             worst = max(abs(x['share'] / s - 1) for x, s in zip(r['rows'], SHARES))
             self.assertLess(worst, 0.02, (drift, [x['share'] for x in r['rows']]))
 
+    def test_levels_with_changes_missing(self):
+        for o in (dict(missed=20), dict(missed=5), {'from': 390}, {'from': 750}, dict(to=2650)):
+            r = self.levels(**o)
+            self.assertIsInstance(r, dict, (o, r))
+            self.assertLess(max(abs(x['share'] / s - 1) for x, s in zip(r['rows'], SHARES)), 0.02, (o, [x['share'] for x in r['rows']]))
+
     def test_levels_that_cannot_be_measured(self):
-        for o, word in ((dict(drift=0.4), 'exposure'), (dict(expose=12), 'white'), (dict(cut=True), 'start recording')):
+        for o, word in ((dict(drift=0.4), 'exposure'), (dict(expose=12), 'white'),
+                        (dict(to=2330, **{'from': 720}), 'greys'), (dict(to=900), 'recognised')):
             r = self.levels(**o)
             self.assertIsInstance(r, str, (o, r))
             self.assertIn(word, r)

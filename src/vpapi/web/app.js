@@ -309,7 +309,10 @@ async function measureLevels(file) {
     if (test.state !== 'done') throw new Error('The box has no finished level test to compare with: run it to its end while recording.');
     const g = activeProfile().display_gamma, film = await readFilm($('#ll-video'), file, (part, text) => { $('#ll-bar').value = part * 100; $('#ll-msg').textContent = text; }, tapToRead('#ll'));
     renderLevels(analyseLevels(film, test, g === '2.2' ? 2.2 : 2.4));
-  } catch (err) { $('#ll-error').textContent = err.message; show('#ll-error', true); }
+  } catch (err) {
+    $('#ll-error').textContent = err.message + (err.details ? ` Details: ${JSON.stringify(err.details)}` : '');
+    show('#ll-error', true);
+  }
   show('#ll-work', false);
   $('#ll-file').disabled = false;
 }

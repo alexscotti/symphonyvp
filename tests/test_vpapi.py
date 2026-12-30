@@ -734,7 +734,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(engine(self.run)['light_deep'], '1', 'a fade to black dims it by default')
         s.change(lambda d: d['processor'].update(light_deep='off'))
         self.assertEqual(engine(self.run)['light_deep'], '0')
-        self.assertEqual((engine(self.run)['light_cut_gap_s'], engine(self.run)['light_cut_dark_s']), ('5', '3'))
+        self.assertEqual((engine(self.run)['light_cut_gap_s'], engine(self.run)['light_cut_dark_s']), ('5', '8'))
         s.change(lambda d: d['processor'].update(light_speed='fast'))
         self.assertEqual((engine(self.run)['light_cut_gap_s'], engine(self.run)['light_hold']), ('3', '0.2'))
         s.change(lambda d: d['processor'].update(light_delay=200, light_ramp=300))
@@ -757,7 +757,7 @@ class StoreTest(unittest.TestCase):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         s.change(lambda d: d['processor'].update(light_mode='on', light_speed='slowest'))
         e = engine(self.run)
-        self.assertEqual((e['light_cuts'], e['light_cut_gap_s'], e['light_cut_dark_s']), ('1', '10', '5'),
+        self.assertEqual((e['light_cuts'], e['light_cut_gap_s'], e['light_cut_dark_s']), ('1', '10', '16'),
                          'not said: as an iris, at scene changes only')
         s.follow_light('iris')
         self.assertEqual(engine(self.run), e)

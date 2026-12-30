@@ -415,7 +415,7 @@ LIGHT, Light Modulation (experimental): `light_mode` (`off`, the default, or
 dimmed light: 0.25, 0.5, 1 (default), 2, 5), `light_strength` (% of the
 picture x stops those pixels may be compressed in all: 0.1 (default), 0.25,
 0.5, 1, 2), `light_speed` (`slowest`, `very_slow`, `slow`, the default, `medium`, `fast`: how readily the light comes down).
-An iris (`PUT /api/light` `device`, or none said) moves at cuts only: down once the scene has been dark for 5, 3, 2, 1 or 0 s and
+An iris (`PUT /api/light` `device`, or none said) moves at cuts only: down once the scene has been dark for 16, 8, 5, 1 or 0 s and
 10, 5, 4, 3 or 3 s after the last move, up at the cut to a brighter scene (or, with no cut, a picture that needs twice the light: a fade in, a dissolve). A laser does so (at the first cut) while the curve is made for each scene
 (Dolby's own, HDR10+'s) or fixed; else it also moves within a scene, down when the picture has needed 25 to 40 % less for 8 to 0.5 s, up for one more than 25 % brighter than the light allows. `light_dark` (the light stays full unless a scene needs less than this % of it: 100 (default, any
 scene), 70, 60, 50, 40, 30, 20), `light_deep` (`on` (default) or `off`: while the picture is black, `GET /api/light` `deep` is true and `wanted`

@@ -496,6 +496,8 @@ function measuredText(m) {
 
 function renderLive() {
   const s = state.status;
+  $('#save-notice').hidden = !s?.save_error;
+  $('#save-notice').textContent = s?.save_error || '';
   if (!s || state.page !== 'dashboard') return;
   const i = s.input;
   kv($('#input-info'), i.present ? [
@@ -1220,7 +1222,7 @@ function startLive() {
   state.live.onmessage = m => {
     state.status = JSON.parse(m.data);
     renderTags();
-    if (state.page === 'dashboard') renderLive();
+    renderLive();
   };
 }
 function stopLive() {

@@ -796,7 +796,7 @@ SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1
 # at 5 s 52, nearly half the closings over within 6 s and 7 openings late, as
 # the iris hears nothing for 2.5 s after a move). A laser:
 # (light_hold share, light_wait_s, light_fall stops a second): not tuned on one yet.
-LIGHT_SPEED = {'slowest': (0.3, 10, 16), 'very_slow': (0.3, 5, 8), 'slow': (0.3, 4, 5), 'medium': (0.25, 3, 1),
+LIGHT_SPEED = {'slowest': (0.3, 10, 16), 'very_slow': (0.3, 5, 8), 'slow': (0.3, 4, 5), 'medium': (0.3, 9, 0),
                'fast': (0.2, 3, 0)}
 LASER_SPEED = {'slowest': (0.4, 8, 0.3), 'very_slow': (0.35, 4, 0.3), 'slow': (0.3, 2, 0.3), 'medium': (0.3, 1, 0.5),
                'fast': (0.25, 0.5, 1)}
@@ -1221,6 +1221,7 @@ class Store:
         self.undo = []
         self.on_change = None            # called after every saved change (the input EDID)
         self.rate = None                 # the input's frame rate, last seen (look-ahead in time)
+        self.save_error = None           # why the settings could not be saved, last time
         self.light_device = None         # what the light's controller drives: 'iris', 'laser' or not said
         self.buffers = None              # vdin0's buffers for the input captured (follow_buffers)
         self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
@@ -1314,15 +1315,22 @@ class Store:
         return self._fresh()
 
     def save(self):
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        if os.path.exists(self.path):
-            os.replace(self.path, self.path + '.prev')
-        tmp = self.path + '.tmp'
-        with open(tmp, 'w') as f:
-            json.dump(self.data, f, indent=1)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, self.path)
+        # A box that lost its drive still does what it is told, until it restarts
+        # (seen 2026-12-30: the settings were kept, shown, and not used).
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = self.path + '.tmp'
+            with open(tmp, 'w') as f:
+                json.dump(self.data, f, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            if os.path.exists(self.path):
+                os.replace(self.path, self.path + '.prev')
+            os.replace(tmp, self.path)
+            self.save_error = None
+        except OSError as e:
+            self.save_error = f'Settings cannot be saved ({e.strerror or e}): the box does not reach its drive. They hold until it restarts.'
+            print(f'vpapi: {self.save_error}', flush=True)
         self.write_engine()
         if self.on_change:
             self.on_change()
@@ -2208,6 +2216,7 @@ class Live:
                'geometry': self.geometry.view() if self.geometry else None,
                'output': output_signal(), 'engine_running': bool(eng and age is not None and age < 2),
                'aspect': self.aspect.view() if self.aspect else None,
+               'save_error': getattr(getattr(self, 'store', None), 'save_error', None),
                'restart': self.restarts.current() if self.restarts else None}
         if self.store:
             out.update(self.store.processing_view())

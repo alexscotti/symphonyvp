@@ -753,6 +753,26 @@ class StoreTest(unittest.TestCase):
         self.assertEqual((engine(self.run)['light_delay_ms'], engine(self.run)['light_lead_ms']), ('-190', '200'))
         self.assertEqual(engine(self.run)['light_cut_ahead_ms'], '400')
 
+    def test_a_setting_that_cannot_be_saved_is_used(self):
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
+        s.change(lambda d: d['processor'].update(light_mode='on', light_speed='slowest'))
+        replace = os.replace
+
+        def gone(a, b):
+            if str(b) == self.settings:
+                raise OSError(5, 'Input/output error')
+            return replace(a, b)
+        os.replace = gone
+        try:
+            s.change(lambda d: d['processor'].update(light_speed='fast'))
+        finally:
+            os.replace = replace
+        self.assertEqual(engine(self.run)['light_cut_dark_s'], '0')
+        self.assertIn('Input/output error', s.save_error)
+        s.change(lambda d: d['processor'].update(light_speed='medium'))
+        self.assertIsNone(s.save_error)
+        self.assertEqual((engine(self.run)['light_cut_gap_s'], engine(self.run)['light_cut_dark_s']), ('9', '0'))
+
     def test_light_of_an_iris_and_of_a_laser(self):
         s = vpapi.Store(self.settings, self.run, kernel_params=self.params)
         s.change(lambda d: d['processor'].update(light_mode='on', light_speed='slowest'))

@@ -3572,7 +3572,9 @@ static void light_step(const struct opts *o, double need, int cut, double mono)
 		dark_from = mono;
 	if (target > light.wanted) {
 		/* its brightest are compressed until the cut, or a large change */
-		if (cut || gap || target > light.wanted * (cuts_only ? LIGHT_FADE : 1 + o->light_big)) {
+		/* (against what the light really gives: an iris stops well above what a
+		 * dark scene could do with, and it is no other scene that needs twice that) */
+		if (cut || gap || target > (cuts_only ? fmax(light.wanted, light.tgt) * LIGHT_FADE : light.wanted * (1 + o->light_big))) {
 			/* no longer dark: all the way, once */
 			light.wanted = dark < 1 && target > dark ? 1 : scene;
 			moved = mono;

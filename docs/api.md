@@ -459,8 +459,7 @@ setting is kept for each of its picture modes and put back when the light is
 no longer wanted, the projector's picture mode changes, or after a restart of
 the box. It needs a table (the `light_levels` test below, or `PUT
 /api/light/projector`); a lamp JVC's range defaults to -15..0, a laser's must be
-set. (A JVC may keep every laser value it is sent in its own memory, for each
-picture mode: how many writes that stands is not known.) A projector in standby answers
+set. A projector in standby answers
 only with its ECO Mode off. While the box is off or restarting nothing puts the
 projector's setting back; it is put back when the box runs again.
 

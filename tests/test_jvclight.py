@@ -488,6 +488,30 @@ class ControllerTest(unittest.TestCase):
         self.assertTrue(r.light.levels.error)
 
 
+class KeptTest(unittest.TestCase):
+    def test_one_bad_part_costs_itself_only(self):
+        raw = {'table': TABLE, 'password': 'secret', 'max_step': 'many',
+               'saved': {'0C': ['1', -3], '0D': ['2', 'x'], '0E': None}}
+        said = []
+        cfg = jvclight.read_config(raw, lambda *a, **k: said.append(a[0]))
+        self.assertEqual((cfg['table'], cfg['password'], cfg['saved']),
+                         (jvclight.check_config({'table': TABLE})['table'], 'secret', {'0C': ['1', -3]}))
+        self.assertNotIn('max_step', cfg)
+        self.assertIn('max_step', said[0])
+
+    def test_announced_then_gone_out(self):
+        """The level is told again when its command has gone out, with that moment."""
+        r = Rig(self, delay=-90)                 # a lead of 290 ms
+        r.steps(3)
+        told, real = [], r.light.set_applied
+        r.light.set_applied = lambda body, delay: (told.append(dict(body)), real(body, delay))[1]
+        r.play(3, 0.5)
+        new = [b for b in told if b['applied'] < 1]
+        self.assertEqual([b['planned'] for b in new[:2]], [True, False])
+        self.assertLess(new[0]['age_ms'], 0)
+        self.assertGreaterEqual(new[1]['age_ms'], 0)
+
+
 class NetProjector:
     """The control port of a Projector on a local socket: one connection at a time."""
 
@@ -614,6 +638,26 @@ class NetControllerTest(unittest.TestCase):
         r.mode = 'off'
         r.steps(40)
         self.assertEqual((r.pj.modes['0C'], r.sl.active(), r.wires[-1].closed), (['1', -3], False, True), 'given back, and let go of')
+
+    def test_a_projector_in_standby_is_left_alone(self):
+        """Turned off while the box held its light: the setting is owed, and
+        a JVC's one connection is not taken every few seconds for it."""
+        r = self.rig()
+        r.play(12, 0.5)
+        self.assertEqual(r.sl.state, 'driving')
+        r.sl.TAKE_AFTER_S = 10.0
+        r.pj.power, r.mode, n = b'0', 'off', len(r.tried)
+        r.steps(2000, 0.3)                       # ten minutes
+        self.assertEqual(r.kept()['saved'], {'0C': ['1', -3]}, 'still owed')
+        self.assertLessEqual(len(r.tried) - n, 4, 'after 1, 2, 4, 8 minutes')
+        r.steps(24000, 0.3)                      # two hours more
+        self.assertLessEqual(len(r.tried) - n, 9, 'then every hour')
+        r.pj.power = b'1'
+        r.steps(12100, 0.3)
+        self.assertEqual((r.pj.modes['0C'], r.kept().get('saved')), (['1', -3], {}), 'on again: put back')
+        n = len(r.tried)
+        r.steps(2000, 0.3)
+        self.assertEqual(len(r.tried), n, 'nothing owed: not asked at all')
 
     def test_not_beside_another_controller(self):
         r = self.rig()

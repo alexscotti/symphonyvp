@@ -3638,9 +3638,10 @@ static void light_poll_applied(const struct opts *o)
 {
 	FILE *a = fopen(LIGHT_APPLIED, "r");
 	double share = 1, when = 0, taken = 0, ramp = -1, now = now_real(), path[LIGHT_PATH_MAX];
-	int pn = 0;
+	int pn = 0, timed = 0;
 	if (a) {
 		int n = fscanf(a, "%lf %lf %lf %lf", &share, &when, &taken, &ramp);
+		timed = n >= 3;
 		if (n < 2)
 			share = 1, when = 0;
 		if (n < 3)
@@ -3652,9 +3653,22 @@ static void light_poll_applied(const struct opts *o)
 	if (now - when > LIGHT_APPLIED_MAX_AGE || !(share > 0 && share <= 1)) {
 		share = 1;
 		taken = now - 10;		/* no delay: the picture is right for full light now */
+		timed = 0;
 	}
 	if (fabs(share - light.tgt) > 1e-4) {
 		light_told(o, share, taken, ramp, path, pn);
+	} else if (timed && light.changes > 0) {
+		/* The same level with another time: its command was announced and
+		 * went out later than planned (the projector's wire was not free).
+		 * Seconds apart is no late command: a level told anew after a pause. */
+		struct light_change *c = &light.change[light.changes - 1];
+		double late = taken - c->taken;
+
+		if (fabs(late) > 0.002 && fabs(late) < 2) {
+			printf("vpd: light: to %.3f went out %+.0f ms from when announced\n", share, 1000 * late);
+			fflush(stdout);
+			c->taken = taken;
+		}
 	}
 	light.applied = light_applied_at(o, now);
 }

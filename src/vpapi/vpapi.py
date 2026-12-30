@@ -868,6 +868,7 @@ class Light:
         self.report_ms = None            # the last change: how long after the projector took it its report came
         self.jvc = None                  # jvclight.JvcLight: the box's own controller, when a JVC answers it
         self.other_at = None             # when another controller last reported
+        self.planned = False             # the level last reported was announced, not sent yet
 
     @staticmethod
     def _read(path):
@@ -931,6 +932,9 @@ class Light:
         if path is not None and (ramp is None or not isinstance(path, list) or not 1 <= len(path) <= 16 or any(
                 isinstance(x, bool) or not isinstance(x, (int, float)) or not 0 < x <= 1 for x in path)):
             raise ValueError('path: 1 to 16 shares, 0 < x <= 1, with a ramp_ms')
+        planned = body.get('planned', False)
+        if not isinstance(planned, bool):
+            raise ValueError('planned: true while the command for the level has not gone out yet')
         device = body.get('device')
         if device not in (None, 'iris', 'laser'):
             raise ValueError("device: 'iris' or 'laser'")
@@ -943,11 +947,21 @@ class Light:
             if was is None or now - at > 5:
                 was = None
             changed = was is None or abs(was - share) > 1e-4
-            if changed:                  # a level reported again keeps the time it was taken
+            # A level reported again keeps the time it was taken, but for one
+            # that was announced and has now gone out: at another moment than
+            # planned, when the projector's wire was not free for it.
+            sent = not changed and self.planned and not planned
+            self.planned = planned
+            if changed or sent:
                 taken = now - min(age, 60000) / 1000
             write_atomic(self.applied_path, f'{share:.4f} {now:.3f} {taken:.3f}'
                                             + ('' if ramp is None else f' {ramp:.0f}')
                                             + ''.join(f' {x:.4f}' for x in path or []) + '\n')
+            if sent and self.timing() and self.flips and \
+                    (read_text(self.flip_path) or '').split()[:1] == [str(self.flips[-1][0])]:
+                when = round(taken + delay_ms / 1000, 3)
+                write_atomic(self.flip_path, f'{self.flips[-1][0]} {when:.3f}\n')
+                self.flips[-1][1] = when
             t = self.timing() if changed else None
             if t:
                 low = share < (was if was is not None else (1 + t['low'] / 100) / 2)

@@ -229,11 +229,12 @@ class LightController:
             raise ValueError("value: a device value (int)")
         if self.value_range and not self.value_range[0] <= value <= self.value_range[1]:
             raise ValueError(f"value {value} is outside the range {list(self.value_range)}")
-        self.wanted = self.due_at = None
-        self.target = value
-        self.last_want = self.clock()
-        if not self.lead_s:
-            self.plan = None         # nobody was told of it
+        with self.lock:              # tick() reads these from another thread
+            self.wanted = self.due_at = None
+            self.target = value
+            self.last_want = self.clock()
+            if not self.lead_s:
+                self.plan = None     # nobody was told of it
         self.next_command()
 
     def past_limit(self, value):
@@ -252,14 +253,16 @@ class LightController:
         share = float(share)
         if not 0 < share <= 1:
             raise ValueError("share must be in (0, 1]")
-        self.wanted, self.deep = share, bool(deep)
-        self.due_at = None if due_s is None else self.clock() + due_s
-        self.target = self.table.value_for(share)
-        if not self.deep and self.past_limit(self.target):
-            self.target = self.fast_limit
-        self.last_want = self.clock()
-        if not self.lead_s:
-            self.plan = None         # nobody was told of it
+        target = self.table.value_for(share)
+        if not deep and self.past_limit(target):
+            target = self.fast_limit
+        with self.lock:              # tick() reads these from another thread
+            self.wanted, self.deep = share, bool(deep)
+            self.due_at = None if due_s is None else self.clock() + due_s
+            self.target = target
+            self.last_want = self.clock()
+            if not self.lead_s:
+                self.plan = None     # nobody was told of it
         self.next_command()
 
     def next_command(self):
@@ -299,7 +302,8 @@ class LightController:
         if now - self.last_want > self.watchdog_s:
             return True
         self.next_command()
-        return self.plan is not None and now >= self.plan[1]
+        plan = self.plan                 # want() may take it away meanwhile
+        return plan is not None and now >= plan[1]
 
     def tick(self, io):
         """One step: the watchdog, or one command toward the target."""
@@ -310,9 +314,10 @@ class LightController:
             self.disable(io, f"watchdog: no level asked for {self.watchdog_s:g} s")
             return
         self.next_command()
-        if self.plan is None or now < self.plan[1]:
+        plan = self.plan                 # want() may take it away meanwhile
+        if plan is None or now < plan[1]:
             return
-        value, _, slack, busy = self.plan
+        value, _, slack, busy = plan
         self.last_sent = now
 
         def on_sent():
@@ -357,6 +362,9 @@ class LightController:
             "applied": round(t.share(value), 4) if t and value is not None else None,
             "applied_age_ms": round((self.clock() - taken) * 1000) if taken is not None else None,
             "ack_ms": self.ack_ms,
+            # announced, not gone out yet: when it has, the same level is told
+            # again with the moment it really went
+            "planned": plan is not None,
             "value": value, "target": self.target, "deep": self.deep, "fast_limit": self.fast_limit,
             "pending": self.enabled and self.target != self.current,
             "lowest": t.lowest if t else None,

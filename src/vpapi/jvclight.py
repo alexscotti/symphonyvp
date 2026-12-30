@@ -233,9 +233,36 @@ def check_config(cfg):
             raise ValueError('password: the projector\'s network password ("" for none)')
         out['password'] = cfg['password']
     if isinstance(cfg.get('saved'), dict):
-        out['saved'] = {k: [str(v[0]), int(v[1])] for k, v in cfg['saved'].items()
-                        if re.fullmatch('[0-9A-F]{2}', k) and re.fullmatch('[0-9A-F]', str(v[0]))}
+        out['saved'] = {}
+        for k, v in cfg['saved'].items():
+            try:                                 # one that cannot be read is left out, not refused
+                mode, value = str(v[0]), int(v[1])
+            except (TypeError, ValueError, IndexError, KeyError):
+                continue
+            if isinstance(k, str) and re.fullmatch('[0-9A-F]{2}', k) and re.fullmatch('[0-9A-F]', mode):
+                out['saved'][k] = [mode, value]
     return out
+
+
+def read_config(raw, log=print):
+    """What is kept, as far as it can be used: a part that cannot is left out
+    alone (the table, the password and what is owed to the projector do not go
+    with it)."""
+    try:
+        return check_config(raw)
+    except (ValueError, TypeError, KeyError, IndexError):
+        pass
+    out = {}
+    for k in raw if isinstance(raw, dict) else ():
+        try:
+            out.update(check_config({k: raw[k]}))
+        except (ValueError, TypeError, KeyError, IndexError) as e:
+            log(f'light: the kept configuration\'s {k!r} left out: {e}', flush=True)
+    try:
+        return check_config(out)                 # the table within the range
+    except ValueError:
+        out.pop('table', None)
+        return out
 
 
 # What a model was measured to be, to start from (its lens, its lamp and its
@@ -270,6 +297,11 @@ class JvcLight:
     # and not in the first seconds light is wanted, for it to have a chance to.
     OTHER_S, FIRST_S = 15.0, 5.0
     NET_RETRY_S, SEARCH_S, LOGIN_RETRY_S = 5.0, 60.0, 60.0
+    # Only a setting owed to the projector, the light not wanted: looked at
+    # after this long, then twice as long each time, up to OWED_MAX_S. A JVC
+    # takes one connection and refuses others for a while after it: a
+    # projector in standby must not be asked every few seconds.
+    OWED_S, OWED_MAX_S = 60.0, 3600.0
 
     def __init__(self, light, settings, path, ports=lambda: sorted(glob.glob('/dev/ttyUSB*')), wire=Wire,
                  net_wire=jvcnet.NetWire, discover=jvcnet.discover, clock=time.monotonic, log=print):
@@ -280,6 +312,7 @@ class JvcLight:
         self.login = None                       # jvc_login's, which remembers what form the password has
         self.found = None                       # the address found on the LAN
         self.net_at = self.search_at = -1e9     # not tried again before this
+        self.owed_wait = self.OWED_S
         self.net_changed = False
         self.asks = []                          # look_for() for the web page: [what, done, answer]
         self.wake = threading.Event()           # something to do now, not at the next step
@@ -287,8 +320,8 @@ class JvcLight:
         self.since = None                       # since when the light is wanted
         try:
             with open(path) as f:
-                self.cfg = check_config(json.load(f))
-        except (OSError, ValueError, TypeError, KeyError, IndexError):
+                self.cfg = read_config(json.load(f), log)
+        except (OSError, ValueError):
             self.cfg = {}
         self.jvc = self.port = self.model = self.cls = None
         self.state, self.note = 'none', ''      # none, silent, standby, ready, driving, holding
@@ -296,7 +329,8 @@ class JvcLight:
         self.pm = None                          # the picture mode it was taken in
         self.off_since = None
         self.checked = -1e9
-        self.asked = self.reported = (None, -1e9)   # what, when
+        self.asked = (None, -1e9)               # what, when
+        self.reported = (None, -1e9, False)     # the level, when, announced only
         self.retry = 0.0
         self.settle = False                     # look for a setting still owed to the projector
         self.hold_vals = None
@@ -420,7 +454,10 @@ class JvcLight:
             return
         if now < self.net_at or (wanted and v['hold'] is None and now - self.since < self.FIRST_S):
             return
-        self.net_at = now + (self.NET_RETRY_S if wanted else self.SEARCH_S)
+        if wanted:
+            self.net_at, self.owed_wait = now + self.NET_RETRY_S, self.OWED_S
+        else:
+            self.net_at, self.owed_wait = now + self.owed_wait, min(self.OWED_MAX_S, self.owed_wait * 2)
         if self.login is None:
             self.login = jvc_login.Login(self.cfg.get('password'))
         hosts = [net] if net != 'auto' else [self.found] if self.found else []
@@ -525,7 +562,7 @@ class JvcLight:
         self.cfg.setdefault('saved', {})[pm] = list(ctl.saved)
         self.keep()
         self.ctl, self.pm, self.off_since, self.renew = ctl, pm, None, False
-        self.asked = self.reported = (None, -1e9)
+        self.asked, self.reported = (None, -1e9), (None, -1e9, False)
         self.log(f'light: taken in picture mode {pm} ({self.cls}, its own: mode {ctl.saved[0]}, value '
                  f'{ctl.saved[1]})', flush=True)
 
@@ -597,9 +634,11 @@ class JvcLight:
             if i['value'] == self.hold_vals[0][what[1]]:
                 self.light.levels.report({'hold': what[1], 'positions': self.hold_vals[0], 'shares': self.hold_vals[1],
                                           'age_ms': min(i['applied_age_ms'] or 0, 5000)})
-        elif i['applied'] is not None and (i['applied'] != self.reported[0] or now - self.reported[1] >= self.REPORT_S):
-            self.reported = (i['applied'], now)
-            body = {'applied': i['applied'], 'device': self.cls}
+        elif i['applied'] is not None and (i['applied'] != self.reported[0] or i['planned'] != self.reported[2]
+                                           or now - self.reported[1] >= self.REPORT_S):
+            # (announced, then gone out: told again, with the moment it really went)
+            self.reported = (i['applied'], now, i['planned'])
+            body = {'applied': i['applied'], 'device': self.cls, 'planned': i['planned']}
             if i['applied_age_ms'] is not None:
                 body['age_ms'] = i['applied_age_ms']
             self.light.set_applied(body, self.settings()[1])
@@ -663,7 +702,7 @@ class JvcLight:
             if not self.look():
                 if self.jvc and self.kind == 'network':     # it is off: its connection is for others meanwhile
                     self.release()
-                    self.state, self.net_at = 'standby', now + self.TAKE_AFTER_S
+                    self.state, self.net_at = 'standby', max(self.net_at, now + self.TAKE_AFTER_S)
                 return self.POWER_S
         if self.state == 'standby' or now < self.retry:
             return 0.5

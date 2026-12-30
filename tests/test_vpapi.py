@@ -852,6 +852,21 @@ class StoreTest(unittest.TestCase):
         now[0] = 1001.25
         lt.set_applied({'applied': 0.5})
         self.assertEqual(self.applied_file(), [0.5, 1001.25, 1000.94], 'reported again: still taken then')
+        # announced 300 ms ahead, then gone out 120 ms later than planned: the real moment counts
+        now[0] = 1002.0
+        lt.set_applied({'applied': 0.8, 'age_ms': -300, 'planned': True})
+        self.assertEqual(self.applied_file()[2], 1002.3, 'announced')
+        now[0] = 1002.35
+        lt.set_applied({'applied': 0.8, 'age_ms': 50, 'planned': True})
+        self.assertEqual(self.applied_file()[2], 1002.3, 'late, not gone out yet: still as announced')
+        now[0] = 1002.45
+        lt.set_applied({'applied': 0.8, 'age_ms': 30, 'planned': False})
+        self.assertEqual(self.applied_file()[2], 1002.42, 'gone out: when it really did')
+        now[0] = 1003.0
+        lt.set_applied({'applied': 0.8, 'age_ms': 500})
+        self.assertEqual(self.applied_file()[2], 1002.42, 'and that stays')
+        with self.assertRaises(ValueError):
+            lt.set_applied({'applied': 0.8, 'planned': 1})
         lt.set_applied({'applied': 0.7, 'ramp_ms': 750})
         self.assertEqual(self.applied_file()[3], 750, 'the travel time the controller says')
         lt.set_applied({'applied': 0.6, 'ramp_ms': 500, 'path': [0.65, 0.6]})

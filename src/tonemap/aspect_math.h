@@ -39,6 +39,9 @@
  * wider: a narrower film's bars have no room for text). Even bars, whenever
  * they show, are taken first, as above.
  *
+ * Once a ratio is taken, one with deeper top and bottom bars needs both of
+ * them deeper: one alone is a dark edge or a player's overlay on it.
+ *
  * From a picture that fills the frame (16:9) to a narrower one (a pillarbox:
  * 1.66, 1.37, 1.33) no ratio is taken unless `narrow` says so: the dark sides
  * of a 16:9 picture read as one far more often than a film turns narrower. The
@@ -143,6 +146,20 @@ static inline bool asp_weak(const struct asp_reading *rd, const u32 *bar, const 
 			return true;
 	}
 	return false;
+}
+
+/* Of the top and bottom bars, is one deeper than in `at` (beyond ASP_SAME)
+ * and the other not? A film's bars are centred, so a narrower band of picture
+ * deepens both. One alone is the picture dark along that edge, or a player's
+ * overlay on it (a title strip shown while paused): 281 and 263 rows of a
+ * 2.35 film at 2160 are even enough to read 2.39. An overlay the player
+ * places by the ratio this box reports would move with each switch, and
+ * switch it back. */
+static inline bool asp_one_deeper(const u32 *b, u32 h, const u32 *at)
+{
+	u32 tv = h / ASP_SAME > 2 ? h / ASP_SAME : 2;
+
+	return (b[0] > at[0] + tv) != (b[1] > at[1] + tv);
 }
 
 static inline void asp_bars_of(const struct asp_reading *rd, u32 *at)
@@ -298,6 +315,11 @@ static inline u32 asp_step(struct asp_state *s, u32 seq, const struct asp_readin
 		if (asp_weak(rd, now, s->cur ? s->ub : none))
 			r = 0;
 	}
+
+	/* top and bottom bars, one deeper and the other still the ratio taken's:
+	 * a dark edge of the same picture (asp_one_deeper) */
+	if (r && r != s->cur && s->cur && asp_one_deeper(now, rd->h, s->ub))
+		r = 0;
 
 	/* No ratio yet, and a subtitle in the bottom bar: the top bar alone. A
 	 * reading with picture in the bar watched ends it; a darker one does not. */

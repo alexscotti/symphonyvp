@@ -77,7 +77,9 @@ class TonemapLogicTest(unittest.TestCase):
                   'asp_subtitle_in_bar', 'asp_subtitle_reads_220', 'asp_no_narrower_from_full', 'asp_narrower_when_asked', 'asp_first_ratio_may_be_narrow',
                   'asp_wider_from_narrow', 'asp_moving_edges_no_bars', 'asp_uneven_sides_smaller_twice', 'asp_one_edge_of_the_pair_lit', 'asp_full_frame_dark_side',
                   'asp_wipe_is_a_cut', 'asp_dark_first_shot', 'asp_titles_on_black_first', 'asp_lit_edges_are_bars', 'asp_dark_shot_alone', 'asp_sides_in_scope_are_more_bars', 'asp_uneven_bars_no_ratio', 'asp_black_not_counted', 'asp_black_inside_candidate', 'asp_candidate_stick',
-                  'asp_slow_without_jump', 'asp_opens_without_jump', 'asp_off'):
+                  'asp_slow_without_jump', 'asp_opens_without_jump', 'asp_off',
+                  'asp_strip_reads_239', 'asp_strip_at_the_top', 'asp_strip_at_the_foot',
+                  'asp_both_deeper_still_taken', 'asp_strip_no_loop', 'asp_strip_from_the_start'):
             with self.subTest(n):
                 self.check(n)
 

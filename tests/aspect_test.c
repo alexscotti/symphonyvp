@@ -494,6 +494,50 @@ int main(void)
 				got |= asp_step(&s, i, i % 100 == 99 ? &lit : &st, 4, 24, 144, false, &f);
 			CHECK("asp_top_alone_not_enough", !got, "got %u", got);
 		}
+		/* a paused 2.35 film, the player's title strip on the picture's top
+		 * edge (as recorded: 281 and 263 rows, which read 2.39): no switch,
+		 * at either edge, also after a cut; both bars deeper is one. The
+		 * strip follows the ratio reported, 30 frames later: no loop, from
+		 * a picture first read with the strip on it too */
+		{
+			struct asp_reading sc = { true, false, 3840, 2160, 263, 263, 0, 0, { 255, 255, 220, 225 } };
+			struct asp_reading top = { true, false, 3840, 2160, 281, 263, 0, 0, { 13, 255, 222, 232 } };
+			struct asp_reading foot = { true, false, 3840, 2160, 263, 281, 0, 0, { 255, 13, 222, 232 } };
+			struct asp_reading both = { true, false, 3840, 2160, 277, 277, 0, 0, { 255, 255, 220, 225 } };
+			struct asp_reading blk = { true, true, 3840, 2160, 0, 0, 0, 0 };
+			u32 k2, sw, placed, moved;
+
+			CHECK("asp_strip_reads_239", asp_snap(asp_ratio1000(&top), 235) == 239, "%u", asp_ratio1000(&top));
+			for (k2 = 0; k2 < 4; k2++) {
+				memset(&s, 0, sizeof(s));
+				seq = 0; got = 0;
+				for (i = 0; i < 30; i++)
+					asp_step(&s, seq++, &sc, 4, 24, 144, false, &f);
+				if (k2 & 2)
+					asp_step(&s, seq++, &blk, 4, 24, 144, false, &f);
+				for (i = 0; i < 1000; i++)
+					got |= asp_step(&s, seq++, k2 & 1 ? &foot : &top, 4, 24, 144, false, &f);
+				CHECK(k2 & 1 ? "asp_strip_at_the_foot" : "asp_strip_at_the_top", !got && s.cur == 235, "got %u", got);
+			}
+			for (i = 0; i < 200 && !got; i++)
+				got = asp_step(&s, seq++, &both, 4, 24, 144, false, &f);
+			CHECK("asp_both_deeper_still_taken", got == 239 && i == 144, "got %u after %u", got, i);
+			for (k2 = 0; k2 < 2; k2++) {	/* the loop; k2: the strip there from the start */
+				memset(&s, 0, sizeof(s));
+				placed = k2 ? 235 : 0; moved = 0; sw = 0;
+				for (i = 0; i < 2000; i++) {
+					got = asp_step(&s, i, placed == 235 ? &top : &sc, 4, 24, 144, false, &f);
+					if (got) {
+						sw++;
+						moved = i;
+					}
+					if (sw && i == moved + 30)
+						placed = s.cur;
+				}
+				CHECK(k2 ? "asp_strip_from_the_start" : "asp_strip_no_loop", sw == (k2 ? 2 : 1) && s.cur == 235,
+				      "%u switches, cur %u", sw, s.cur);
+			}
+		}
 		/* off */
 		memset(&s, 0, sizeof(s));
 		got = 0;

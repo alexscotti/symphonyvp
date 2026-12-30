@@ -42,6 +42,7 @@ import fonts
 import jvclight
 import remote
 import scalefilter
+import sdrmap
 import tvpower
 import vpupdate
 from http.server import BaseHTTPRequestHandler
@@ -309,6 +310,26 @@ PROFILE_SCHEMA = [
              "display's whole EDID, with 4K added), so a source sends it only to a display that takes it. "
              'For a picture sent on, the tone mapping settings do nothing and the GPU scaler is not used. '
              'The on-screen menu has wrong colours over a Dolby Vision picture sent on.'},
+    {'key': 'sdr_input', 'group': 'OUTPUT', 'label': 'SDR Input', 'type': 'choice',
+     'choices': [['source', 'As It Came'], ['output', 'Video Output Format']], 'default': 'source',
+     'when': {'output_mode': ['sdr2020', 'sdr2020_p3', 'hdr10']},
+     'help': 'What the display is sent for an SDR picture. As It Came: BT.709, so the display changes '
+             'mode between SDR and HDR sources. Video Output Format: converted into the format chosen '
+             'there, so the display stays in one mode. The picture is meant to look the same: BT.709 '
+             'colours keep their place in BT.2020 and greys their level; nothing is made brighter or more '
+             'saturated. Levels above white and below black are cut off. The display must show that '
+             'format as accurately as BT.709. Not for pictures Source Direct sends on.'},
+    {'key': 'sdr_white', 'group': 'OUTPUT', 'label': 'SDR White', 'type': 'number',
+     'unit': 'nits', 'min': 20, 'max': 1000, 'step': 1,
+     'stops': [48, 60, 80, 100, 120, 150, 203, 250, 300, 400, 500], 'default': 203,
+     'when': {'sdr_input': 'output', 'output_mode': 'hdr10'},
+     'help': 'How bright the white of an SDR picture is sent in HDR10. 203 nits is the reference level '
+             '(ITU-R BT.2408). Never more than Display Peak.'},
+    {'key': 'sdr_gamma', 'group': 'OUTPUT', 'label': 'SDR Gamma', 'type': 'choice',
+     'choices': [['2.2', '2.2'], ['2.4', '2.4']], 'default': '2.4',
+     'when': {'sdr_input': 'output', 'output_mode': 'hdr10'},
+     'help': 'The gamma an SDR picture is shown with when it is sent in HDR10. 2.4: for a dark room, as '
+             'films are mastered. 2.2: brighter shadows, for a lit room and for computers and games.'},
     {'key': 'output_depth', 'group': 'OUTPUT', 'label': 'Colour Depth', 'type': 'choice', 'unit': 'bit',
      'choices': [[0, 'Automatic'], [8, '8'], [10, '10'], [12, '12']], 'default': 0,
      'help': "The output's bits a colour. Automatic: the transmitter's own choice for the display and "
@@ -761,6 +782,17 @@ def force_sdr_out_of(p):
     if p['output_mode'] != 'sdr709':
         return 1
     return 2 if p['gamut_mapping'] == 'matrix' else 3
+
+
+def sdr_curves_of(p):
+    """The curves that map SDR video into the output's format (sdrmap), or None:
+    sent as it came, or BT.709 out, which it is already."""
+    if p.get('sdr_input', 'source') != 'output' or p['output_mode'] == 'sdr709':
+        return None
+    if p['output_mode'] == 'hdr10':
+        return sdrmap.curves(p.get('sdr_gamma', '2.4'), p['display_peak'],
+                             pq_white=min(p.get('sdr_white', 203), p['display_peak']))
+    return sdrmap.curves(p['display_gamma'], p['display_peak'], p['display_black'])
 
 
 # Source Direct: what each choice sends on as it came in. 'rest': everything
@@ -1480,6 +1512,13 @@ class Store:
                           f"{round(p['display_peak'])},0", 'output_mode')
         self._write_param(os.path.join(self.kernel_params, 'force_sdr_out'),
                           '0' if bypass or direct else str(force_sdr_out_of(p)), 'output_mode')
+        # SDR video into that format (kernel patch 0031, which leaves it alone
+        # while force_sdr_out is 0): the curves first, then what loads them
+        sdr = sdr_curves_of(p)
+        for name, table in zip(('vp_sdr_eo', 'vp_sdr_oe'), sdr or ()):
+            self._write_param(os.path.join(self.kernel_params, name), ','.join(map(str, table)), 'sdr_input')
+        self._write_param(os.path.join(self.kernel_params, 'vp_sdr_map'),
+                          str(sdrmap.token(*sdr) if sdr else 0), 'sdr_input')
         self._write_param(os.path.join(self.kernel_params, 'hdr10_tm_sel'),
                           '1' if bypass or direct or ('dv' in sends and self.passing_dv) else '2', 'processing')
         self._write_param(os.path.join(self.tonemap_params, 'lookahead'),

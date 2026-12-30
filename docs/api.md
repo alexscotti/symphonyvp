@@ -143,7 +143,12 @@ or none when the display has none, whatever `edid_mode`, `edid_dv` and
 `edid_hdr10plus` say; with `all` it is the display's own EDID with 4K added.
 `GET /api/status` `source_direct` says what the picture is sent as. Until
 2026-12-29 this was the `output_mode` `source`: a stored or imported profile
-with it becomes `source_direct` `all`, and a `PATCH` with it is refused), `output_depth`
+with it becomes `source_direct` `all`, and a `PATCH` with it is refused),
+`sdr_input` (what an SDR input is sent as: `source`, the default, BT.709 as it
+came; `output`, converted into `output_mode`'s format, with nothing to do for
+`sdr709`), `sdr_white` (nits, 20 to 1000, default 203, held to `display_peak`)
+and `sdr_gamma` (`2.4`, the default, or `2.2`), both for `sdr_input` `output`
+with `output_mode` `hdr10`, `output_depth`
 (0, the default: the transmitter's own choice; 8, 10 or 12 bits a colour,
 taken when the display and the mode can carry it; a change sets the output
 mode again), `output_format` (`auto`, the default: 4:4:4, and 4:2:2 only at

@@ -168,6 +168,8 @@ tone mapped to SDR in a BT.2020 container: BT.2020 primaries kept, BT.2020
 output matrix, AVI colorimetry BT.2020, no DRM infoframe, whatever the
 display accepts; 2 the same forced SDR as BT.709). The patch's header
 describes it; vpapi's `output_mode` setting writes it.
+`0031-sdr-into-the-output-format.patch` adds `vp_sdr_map`, which sends SDR
+video in that format too (`sdr_input`; curves from `src/vpapi/sdrmap.py`).
 
 The one difference is the compiler: CoreELEC builds with Android's clang
 17.0.2, we with Debian bookworm's clang 16.0.6 (`src/kernel/Dockerfile`).

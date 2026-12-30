@@ -1,0 +1,205 @@
+SymphonyVP: SDR video mapped into the output's format (vp_sdr_map)
+
+SDR video was passed through the HDR block untouched and sent as BT.709
+whatever force_sdr_out sends HDR video as. With vp_sdr_map set, BT.709 SDR on
+the main layer goes out in the same format as the tone mapped pictures:
+
+  force_sdr_out 1: SDR in BT.2020. The block takes the signal to light, the
+    BT.709 primaries to BT.2020 (3x3, in light) and back to the signal.
+  force_sdr_out 4: HDR10. The same with a PQ output curve. SDR that came as
+    BT.2020 is mapped too (it keeps its primaries): it was sent with its gamma
+    signal under the HDR10 label.
+  2 and 3: BT.709 already, nothing to do.
+
+Both curves are the client's (vpapi: vp_sdr_eo, vp_sdr_oe), loaded when
+vp_sdr_map changes. The block's SDR_GMT_CONVERT processing is used, with the
+colour gain stage off as for HDR->SDR.
+
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-30 11:00:08
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-30 11:00:08
+@@ -583,6 +583,7 @@
+ MODULE_PARM_DESC(vp_hist_sel, "\n hdr histogram tap: 0 input max(R,G,B), 4 before / 6 after the gain (tests)\n");
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
+ static uint cur_vp_oe_seq;
++static uint cur_vp_sdr_map;	/* SymphonyVP: set_hdr2_v0.c */
+ /* SymphonyVP: which curve maps HDR10 (hdr/am_hdr10_tm.c). The output curve
+  * goes with it (set_hdr2_v0.c, vp_oe_plain), so a change counts as an HDR
+  * mode change too.
+@@ -8942,6 +8943,11 @@
+ 			pr_csc(4, "vp_oe_seq: the SDR output curve changed.\n");
+ 			signal_change_flag |= SIG_HDR_MODE;
+ 		}
++		if (vp_sdr_map != cur_vp_sdr_map) {
++			pr_csc(4, "vp_sdr_map changed from %u to %u.\n",
++			       cur_vp_sdr_map, vp_sdr_map);
++			signal_change_flag |= SIG_HDR_MODE;
++		}
+ 		if (hdr10_tm_sel != cur_hdr10_tm_sel) {
+ 			pr_csc(4, "hdr10_tm_sel changed from %d to %d.\n",
+ 			       cur_hdr10_tm_sel, hdr10_tm_sel);
+@@ -9117,6 +9123,7 @@
+ 		cur_primary_policy = get_primary_policy();
+ 		cur_force_sdr_out = force_sdr_out;
+ 		cur_vp_oe_seq = vp_oe_seq;
++		cur_vp_sdr_map = vp_sdr_map;
+ 		cur_hdr10_tm_sel = hdr10_tm_sel;
+ 	}
+ 
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.h b/common_drivers/drivers/media/enhancement/amvecm/amcsc.h
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.h	2026-12-30 11:00:08
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc.h	2026-12-30 11:00:08
+@@ -171,6 +171,7 @@
+ int get_hdr_policy(void);
+ int get_primary_policy(void);
+ extern uint force_sdr_out;
++extern uint vp_sdr_map;	/* SymphonyVP: set_hdr2_v0.c */
+ void set_cur_hdr_policy(uint policy);
+ enum output_format_e get_force_output(void);
+ void set_force_output(enum output_format_e output);
+@@ -256,6 +257,8 @@
+ #define PROC_SDR_TO_TRG		4
+ /*AI Color enhance*/
+ #define PROC_SDR_AC_SDR		5
++/* SymphonyVP: into the format force_sdr_out sends (vp_sdr_map) */
++#define PROC_SDR_VP_MAP		6
+ 
+ /* hdr */
+ #define PROC_HDR_TO_SDR		1
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-30 11:00:08
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-30 11:00:08
+@@ -100,6 +100,16 @@
+ 	return target_format[p] == BT2020;
+ }
+ 
++/* SymphonyVP: the SDR picture the layer maps into the output's format with the
++ * client's curves (vp_sdr_map): 0 none, 1 a BT.709 one, 2 a BT.2020 one
++ */
++int vp_sdr_map_layer(enum hdr_module_sel module_sel)
++{
++	if (module_sel != VD1_HDR || sdr_process_mode[VD1_PATH] != PROC_SDR_VP_MAP)
++		return 0;
++	return cur_source_format[VD1_PATH] == HDRTYPE_SDR2020 ? 2 : 1;
++}
++
+ static enum dest_hdr_type_e sdr_bt2020_dest(enum vd_path_e vd_path)
+ {
+ 	return (force_sdr_out == 1 || force_sdr_out == 3 || force_sdr_out == 4) &&
+@@ -2337,7 +2347,20 @@
+ 		case HDRTYPE_SDR2020:
+ 			if (sdr_process_mode[vd_path] == PROC_BYPASS)
+ 				target_format[vd_path] = sdr;
++			/* gamma to PQ; into BT.2020 SDR there is nothing to do */
++			if (vp_sdr_map && force_sdr_out == 4 && vd_path == VD1_PATH) {
++				sdr_process_mode[vd_path] = PROC_SDR_VP_MAP;
++				target_format[vd_path] = BT2020;
++			}
+ 			break;
++		case HDRTYPE_SDR:
++			/* into BT.709 (2, 3) there is nothing to do */
++			if (vp_sdr_map && (force_sdr_out == 1 || force_sdr_out == 4) &&
++			    vd_path == VD1_PATH) {
++				sdr_process_mode[vd_path] = PROC_SDR_VP_MAP;
++				target_format[vd_path] = BT2020;
++			}
++			break;
+ 		default:
+ 			break;
+ 		}
+@@ -3008,6 +3031,18 @@
+ 			hdr_proc(vf, OSD2_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
+ 			hdr_proc(vf, OSD3_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
+ 		}
++		src_format = HDRTYPE_NONE;
++	}
++
++	/* SymphonyVP: an SDR picture mapped into the output's format */
++	if (vd_path == VD1_PATH &&
++	    (src_format == HDRTYPE_SDR || src_format == HDRTYPE_SDR2020) &&
++	    sdr_process_mode[vd_path] == PROC_SDR_VP_MAP) {
++		hdr_proc_multi_slices(vf, VD1_HDR, SDR_GMT_CONVERT,
++			vinfo, NULL, s5_silce_mode, vpp_index);
++		hdr_proc(vf, OSD1_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
++		hdr_proc(vf, OSD2_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
++		hdr_proc(vf, OSD3_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
+ 		src_format = HDRTYPE_NONE;
+ 	}
+ 
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c	2026-12-30 11:00:08
++++ b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c	2026-12-30 11:00:08
+@@ -380,6 +380,25 @@
+ module_param_array(vp_oe_plain, int, &num_vp_oe_plain, 0664);
+ MODULE_PARM_DESC(vp_oe_plain, "\n SDR output curve with white at the top, for HLG and the chip's own HDR10 curve\n");
+ 
++/* SymphonyVP: SDR video on the main layer mapped into the format force_sdr_out
++ * sends (1: SDR in BT.2020, 4: HDR10), where it is otherwise passed on as
++ * BT.709. The client writes both curves, then a new value here: any value but 0
++ * is on, and a change loads the curves at the next frame.
++ *   vp_sdr_eo: the signal to light (the EOTF table's own format and points)
++ *   vp_sdr_oe: light to the output's signal (12 bits, the output curve's points)
++ */
++uint vp_sdr_map;
++module_param(vp_sdr_map, uint, 0664);
++MODULE_PARM_DESC(vp_sdr_map, "\n SDR video into force_sdr_out's format: 0 off; else on, a change loads vp_sdr_eo and vp_sdr_oe\n");
++static int num_vp_sdr_eo = HDR2_EOTF_LUT_SIZE;
++static int vp_sdr_eo[HDR2_EOTF_LUT_SIZE];
++module_param_array(vp_sdr_eo, int, &num_vp_sdr_eo, 0664);
++MODULE_PARM_DESC(vp_sdr_eo, "\n vp_sdr_map: the SDR signal to light\n");
++static int num_vp_sdr_oe = HDR2_OETF_LUT_SIZE;
++static int vp_sdr_oe[HDR2_OETF_LUT_SIZE];
++module_param_array(vp_sdr_oe, int, &num_vp_sdr_oe, 0664);
++MODULE_PARM_DESC(vp_sdr_oe, "\n vp_sdr_map: light to the output's signal\n");
++
+ /*ox = ox/2*/
+ int oe_y_lut_sdr_ox2[HDR2_OETF_LUT_SIZE] = {
+ 	0, 0, 1, 1, 2, 2, 4, 5, 7, 8,
+@@ -3815,6 +3834,15 @@
+ 		hdr_lut_param.lut_on = LUT_ON;
+ 		hdr_lut_param.bitdepth = bit_depth;
+ 		hdr_lut_param.cgain_en = LUT_ON;
++		if (vp_sdr_map_layer(module_sel)) {	/* SymphonyVP */
++			for (i = 0; i < HDR2_OETF_LUT_SIZE; i++) {
++				hdr_lut_param.oetf_lut[i] = vp_sdr_oe[i];
++				if (i < HDR2_EOTF_LUT_SIZE)
++					hdr_lut_param.eotf_lut[i] = vp_sdr_eo[i];
++			}
++			hdr_lut_param.cgain_en = LUT_OFF;
++			hdr_lut_param.hist_en = LUT_OFF;
++		}
+ 	} else if (hdr_process_select == IPT_SDR) {
+ 		for (i = 0; i < HDR2_OETF_LUT_SIZE; i++) {
+ 			hdr_lut_param.oetf_lut[i]  = oe_y_lut_sdr[i];
+@@ -4575,6 +4603,20 @@
+ 			pr_csc(1, "%s: prime_sl frame,SDR_GMT_CONVERT mtx change\n", __func__);
+ 		}
+ #endif
++		if (vp_sdr_map_layer(module_sel)) {	/* SymphonyVP: out in BT.2020 */
++			bool in2020 = vp_sdr_map_layer(module_sel) == 2;
++
++			for (i = 0; i < MTX_NUM_PARAM; i++) {
++				hdr_mtx_param.mtx_in[i] = in2020 ?
++					ycbcr2rgb_ncl2020[i] : ycbcr2rgb_709[i];
++				hdr_mtx_param.mtx_cgain[i] = rgb2ycbcr_ncl2020[i];
++				hdr_mtx_param.mtx_ogain[i] = rgb2ycbcr_ncl2020[i];
++				hdr_mtx_param.mtx_out[i] = rgb2ycbcr_ncl2020[i];
++				if (i < 9)	/* 2048 is one */
++					hdr_mtx_param.mtx_gamut[i] = in2020 ?
++						(i % 4 ? 0 : 2048) : ncl_709_2020[i];
++			}
++		}
+ 		hdr_mtx_param.mtx_on = MTX_ON;
+ 		hdr_mtx_param.p_sel = SDR_GMT_CONVERT;
+ 		if (eo_gmt_bit_mode)
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.h b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.h
+--- a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.h	2026-12-30 11:00:08
++++ b/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.h	2026-12-30 11:00:08
+@@ -87,6 +87,7 @@
+ 			      enum vpp_index_e vpp_index);
+ /* SymphonyVP: the layer's output is SDR in a BT.2020 container (amcsc_pip.c) */
+ bool sdr_bt2020_layer(enum hdr_module_sel module_sel);
++int vp_sdr_map_layer(enum hdr_module_sel module_sel);
+ 
+ enum mtx_csc_e {
+ 	MATRIX_NULL = 0,

@@ -1092,6 +1092,28 @@ class KernelSettingsTest(unittest.TestCase):
         s.change(lambda d: d['processor'].update(super_resolution='on', edge_smoothing='on'))
         self.assertEqual(open(reg).read(), 'bw 3e64 1 0 1\n')
 
+    def test_sdr_input(self):
+        for name in ('vp_sdr_map', 'vp_sdr_eo', 'vp_sdr_oe'):
+            with open(os.path.join(self.params, name), 'w') as f:
+                f.write('0\n')
+
+        def put(**kw):
+            self.store.change(lambda d: next(p for p in d['profiles'] if p['id'] == d['active_profile']).update(kw))
+            return self.read(self.params, 'vp_sdr_map')
+        self.assertEqual(put(), '0', 'as it came: the default')
+        sdr = put(sdr_input='output')
+        self.assertNotEqual(sdr, '0')
+        self.assertEqual(self.read(self.params, 'force_sdr_out'), '1')
+        self.assertEqual(self.read(self.params, 'vp_sdr_oe').split(',')[-1], '4095', 'white stays white')
+        self.assertEqual(put(output_mode='sdr2020_p3'), sdr, 'the same BT.2020 signal')
+        self.assertNotEqual(put(output_mode='sdr2020', display_gamma='2.4'), sdr, 'new curves are loaded')
+        self.assertEqual(put(output_mode='sdr709'), '0', 'BT.709 already')
+        put(output_mode='hdr10', display_peak=1000)
+        self.assertEqual(self.read(self.params, 'vp_sdr_oe').split(',')[-1], str(round(4095 * vpapi.sdrmap.pq(203))))
+        put(display_peak=100)
+        self.assertEqual(self.read(self.params, 'vp_sdr_oe').split(',')[-1], str(round(4095 * vpapi.sdrmap.pq(100))),
+                         'no brighter than the display')
+
     def test_bypass_and_compare(self):
         self.assertEqual((self.read(self.params, 'force_sdr_out'), self.read(self.params, 'hdr10_tm_sel')), ('1', '2'))
         self.store.change(lambda d: d['processor'].update(processing='bypass'))

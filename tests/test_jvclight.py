@@ -632,6 +632,34 @@ class NetControllerTest(unittest.TestCase):
         r.play(10, 0.5)
         self.assertIn('no JVC', r.sl.note)
 
+    def test_found_again_at_a_new_address(self):
+        r = self.rig(network='auto')
+        at = ['192.0.2.9']
+        wire = r.sl.net_wire
+
+        def here(host, login):
+            if host != at[0]:
+                r.tried.append(host)
+                raise ConnectionRefusedError(111, 'refused')
+            return wire(host, login)
+        r.sl.net_wire, r.sl.discover = here, lambda: list(at)
+        r.play(10, 0.5)
+        self.assertEqual((r.sl.port, r.sl.state), ('192.0.2.9', 'driving'))
+        r.mode = 'off'
+        r.steps(40)
+        r.now[0] += 3600
+        at[0] = '192.0.2.77'                                   # a new lease between two films
+        r.mode = 'on'
+        r.play(20, 0.5)
+        self.assertEqual((r.sl.port, r.sl.state), ('192.0.2.77', 'driving'))
+        r.sl.jvc.wire.closed = True                            # and in the middle of one
+        at[0] = '192.0.2.78'
+        t = r.now[0]
+        while r.sl.port != '192.0.2.78' and r.now[0] < t + 200:
+            r.play(1, 0.5)
+        self.assertLess(r.now[0] - t, 70)
+        self.assertEqual(r.sl.state, 'driving')
+
     def test_password_refused(self):
         r = self.rig(refuse=jvc_login.LoginError('not accepted'), password='secret12')
         r.play(50, 0.5)

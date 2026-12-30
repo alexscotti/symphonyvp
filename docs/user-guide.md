@@ -414,7 +414,7 @@ controller drives it.
 |---|---|
 | Max Compressed Area | At most this much of the picture (0.25 to 5 %, default 1 %) may be brighter than the dimmed light allows. Those pixels are tone mapped into the dimmer light, never clipped; a large bright area keeps the light up. |
 | Strength | How much those pixels may be compressed in all, in % of the picture x stops (0.1, the default, to 2). Higher: deeper blacks, dimmer small highlights. |
-| Light Speed | How readily the light comes down (see below). The slower, the longer a scene must have been dark, and the longer between two moves. Slowest was tuned on an iris, with Dim Only Below at 60 %: a dark film then has some ten moves, all hidden by cuts. For an iris start with these two. |
+| Light Speed | How readily the light comes down (see below). For an iris start with Medium, and Dim Only Below at 50 %: it closes on the cut into a dark shot, at least 9 s after the last move. Fast: 3 s after it. Slow, Very Slow and Slowest also wait until the scene has been dark for 5, 8 or 16 s, so they never close for one long dark shot. |
 | Dim Only Below | The light stays full unless a scene needs less than this much of it, and goes back to full in one move after it. Lower: only the darkest scenes dim it. Any scene (the default): no limit. |
 | Deep Black | While the picture is black (a fade to black) the light goes as low as the projector can, an iris also with a second one that would be too slow for anything seen; it is back before the picture is. The one exception to the rules below, for an iris and a laser alike. Needs a Look-ahead of half a second or more. On by default. |
 | Light Delay | How long after the projector takes a new level its light starts to change (-500 to 1000 ms, default 150; below 0 the picture starts first, for a light that moves before the picture gets through the projector): the picture's compensation starts then. Measured on the Projector page (Timing). |
@@ -429,8 +429,8 @@ controller drives it.
 | Iris (or not said) | At scene changes only | At scene changes only |
 | Laser | Within a scene too, for large changes only; the curve makes up the small ones | At scene changes only |
 
-At scene changes the move is hidden by the cut and timed to land on it: down at a cut inside a scene that has been dark for some seconds
-(a laser: at the first cut to it), up at the cut to a brighter one. A highlight that comes in the middle of such a scene is
+At scene changes the move is hidden by the cut and timed to land on it: down at the cut to a dark shot (at the slower speeds, at a cut inside a
+scene that has been dark for some seconds), up at the cut to a brighter one. A highlight that comes in the middle of such a scene is
 compressed until the next cut. A picture that comes to need twice the light without a cut (a fade in, a dissolve) counts as a new scene. It needs a Look-ahead of about half a second.
 
 The defaults were set by eye on a JVC RS540 (a lamp projector with a

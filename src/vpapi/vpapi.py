@@ -791,7 +791,9 @@ ASPECT_HOLD = {'off': 0, 'instant': 1, 'fast': 2, 'normal': 4, 'careful': 8}   #
 TONEMAP_PARAMS = '/sys/module/tonemap/parameters'
 SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1.5)}
 # Light Speed for vpd. An iris: (light_hold share, light_cut_gap_s,
-# light_cut_dark_s); Slowest tuned on a JVC RS500 and on a whole dark film
+# light_cut_dark_s); Medium by eye on a JVC RS500, with Dim Only Below 50.
+# Slow and slower wait for a scene of several shots: one long dark shot has no
+# cut for them to close at. Slowest from a whole dark film
 # (Alien, simulated from its frames, Dim Only Below 60: 9 moves, all in time;
 # at 5 s 52, nearly half the closings over within 6 s and 7 openings late, as
 # the iris hears nothing for 2.5 s after a move). A laser:

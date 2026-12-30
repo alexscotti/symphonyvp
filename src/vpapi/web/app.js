@@ -871,7 +871,7 @@ function renderLight() {
     $('#pl-preset-text').textContent = `Measured on a ${j.preset.name}: the light at each step, its limits and its timing. A good start, and you can stop here; ` +
       'steps 3 and 4 measure your own, which differs a little.';
   }
-  const suits = on && (cls === 'laser' || (p.light_speed === 'slowest' && p.light_dark <= 60)) && (p.lookahead_unit === 'frames' ? p.lookahead >= 12 : false);
+  const suits = on && (cls === 'laser' || p.light_dark <= 60) && (p.lookahead_unit === 'frames' ? p.lookahead >= 12 : false);
   const tick = (ok, yes, no) => (ok ? `\u2713 ${yes}` : no);
   kv($('#pl-steps'), [
     ['1. Connect', tick(used && !['silent', 'none'].includes(j.state), 'Projector chosen', '') || tick(other, `Another controller sets the ${lt?.device || 'light'}`, 'To do')],
@@ -1284,7 +1284,7 @@ async function main() {
   $('#lj-find').addEventListener('click', () => jvcFind(null));
   $('#lj-try').addEventListener('click', () => { const a = $('#lj-host').value.trim(); if (a) jvcFind(a); });
   $('#lj-off').addEventListener('click', () => jvcPut({ network: 'off' }, 'The network is no longer used'));
-  $('#pl-use-iris').addEventListener('click', () => lightSettings({ ...LIGHT_START, light_speed: 'slowest', light_dark: 60 }, 'Set for an iris'));
+  $('#pl-use-iris').addEventListener('click', () => lightSettings({ ...LIGHT_START, light_speed: 'medium', light_dark: 50 }, 'Set for an iris'));
   $('#pl-use-laser').addEventListener('click', useLaser);
   $('#pl-use-preset').addEventListener('click', async () => {
     const q = state.jvc.preset;

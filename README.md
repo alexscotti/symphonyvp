@@ -46,7 +46,9 @@ use or touch any other CoreELEC build.
 - **Storage partition:** sized at image time (no first-boot resize), seeded
   with the hostname `symphony-vp-<channel>`, the channel, ssh keys, and an
   optional extension tarball (`--symphony-tar`, unpacked into `/storage`,
-  its `units/*.service` enabled).
+  its `units/*.service` enabled). An extension with a main page of its own
+  puts that page's port in `.symphony/current/share/home_port`: the box's `/`
+  then goes there while it answers, and this web UI stays at `/index.html`.
 
 Output in `<build>/output/`: `symphonyvp-cube-<version>-usb.img.gz` (write it
 to a USB stick with Etcher, validation on) and `symphonyvp-cube-<version>-slot/`

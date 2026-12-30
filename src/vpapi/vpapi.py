@@ -326,7 +326,7 @@ PROFILE_SCHEMA = [
      'help': 'How bright the white of an SDR picture is sent in HDR10. 203 nits is the reference level '
              '(ITU-R BT.2408). Never more than Display Peak.'},
     {'key': 'sdr_gamma', 'group': 'OUTPUT', 'label': 'SDR Gamma', 'type': 'choice',
-     'choices': [['2.2', '2.2'], ['2.4', '2.4']], 'default': '2.4',
+     'choices': [[2.2, '2.2'], [2.4, '2.4']], 'default': 2.4,
      'when': {'sdr_input': 'output', 'output_mode': 'hdr10'},
      'help': 'The gamma an SDR picture is shown with when it is sent in HDR10. 2.4: for a dark room, as '
              'films are mastered. 2.2: brighter shadows, for a lit room and for computers and games.'},
@@ -790,7 +790,7 @@ def sdr_curves_of(p):
     if p.get('sdr_input', 'source') != 'output' or p['output_mode'] == 'sdr709':
         return None
     if p['output_mode'] == 'hdr10':
-        return sdrmap.curves(p.get('sdr_gamma', '2.4'), p['display_peak'],
+        return sdrmap.curves(p.get('sdr_gamma', 2.4), p['display_peak'],
                              pq_white=min(p.get('sdr_white', 203), p['display_peak']))
     return sdrmap.curves(p['display_gamma'], p['display_peak'], p['display_black'])
 

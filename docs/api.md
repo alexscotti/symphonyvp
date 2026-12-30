@@ -147,7 +147,7 @@ with it becomes `source_direct` `all`, and a `PATCH` with it is refused),
 `sdr_input` (what an SDR input is sent as: `source`, the default, BT.709 as it
 came; `output`, converted into `output_mode`'s format, with nothing to do for
 `sdr709`), `sdr_white` (nits, 20 to 1000, default 203, held to `display_peak`)
-and `sdr_gamma` (`2.4`, the default, or `2.2`), both for `sdr_input` `output`
+and `sdr_gamma` (2.4, the default, or 2.2), both for `sdr_input` `output`
 with `output_mode` `hdr10`, `output_depth`
 (0, the default: the transmitter's own choice; 8, 10 or 12 bits a colour,
 taken when the display and the mode can carry it; a change sets the output

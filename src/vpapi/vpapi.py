@@ -372,10 +372,13 @@ EDID_AS_SET_FLAG = 'edid_as_set'
 PROCESSOR_SCHEMA = [
     {'key': 'processing', 'group': 'PROCESSING', 'label': 'Processing', 'type': 'choice',
      'choices': [['on', 'On'], ['bypass', 'Bypass']], 'default': 'on',
-     'help': 'On: the box tone maps the picture. Bypass: the picture is passed on as it '
-             'arrives (HDR stays HDR on a display that takes it; on an SDR display the '
-             "chip's own conversion). Compare (Dashboard, API: /api/compare) bypasses for "
-             '30 s and comes back by itself.'},
+     'help': 'On: the box tone maps the picture. Bypass: every picture is sent on in the format, '
+             'size and rate it came in, as soon as it arrives: no tone mapping, scaling, shift, '
+             'crop, aspect ratio detection or conversion, and no Look-ahead, whatever the other '
+             "settings say (they are kept). The sources are offered the display's own EDID, so "
+             'they send only what it takes. The sources are announced again when it is switched. '
+             'Compare (Dashboard, API: /api/compare) only leaves out the tone mapping, for 30 s, '
+             'and comes back by itself.'},
     {'key': 'lookahead_unit', 'group': 'PROCESSING', 'label': 'Look-ahead In', 'type': 'choice',
      'choices': [['time', 'Time'], ['frames', 'Frames']], 'default': 'time',
      'help': 'Time: the same delay at every frame rate, so one lip sync setting on the AVR fits '
@@ -806,6 +809,17 @@ HDR_KIND_GONE_READINGS = 3          # readings in a row that say another kind be
 def direct_of(p):
     """The kinds of picture this profile sends on (a set of SOURCE_DIRECT's words)."""
     return SOURCE_DIRECT[p.get('source_direct', 'none')]
+
+
+def bypass_profile(p):
+    """Profile `p` as Processing on Bypass has it: Source Direct for every
+    picture, and nothing asked of the output's colour format (vpin: the input's)."""
+    return dict(p, source_direct='all', sdr_input='source', output_depth=0, output_format='auto')
+
+
+# ... and the processor's settings: nothing moved, resized or filtered, 3D as it comes
+BYPASS_PROCESSOR = {'scaler': 'hardware', 'scaling': 'auto', 'super_resolution': 'off', 'edge_smoothing': 'off',
+                    'screen_mode': 'off', 'screen_panel': '16:9', 'stereo': 'auto'}
 
 
 def gamut_of(p):
@@ -1386,9 +1400,24 @@ class Store:
     def active(self):
         return next(p for p in self.data['profiles'] if p['id'] == self.data['active_profile'])
 
+    def bypass_set(self):
+        """Processing is on Bypass: the picture sent on exactly as it comes (not
+        a Compare, which leaves out the tone mapping alone: no new EDID, no new
+        output mode, so the two pictures follow each other at once)."""
+        return self.data['processor'].get('processing') == 'bypass'
+
+    def profile(self):
+        """The active profile as it is in effect (bypass_profile)."""
+        return bypass_profile(self.active()) if self.bypass_set() else self.active()
+
+    def processor(self):
+        """The processor settings as they are in effect (BYPASS_PROCESSOR)."""
+        proc = self.data['processor']
+        return dict(proc, **BYPASS_PROCESSOR) if self.bypass_set() else proc
+
     def write_engine(self):
         self.write_audio()
-        p = self.active()
+        p = self.profile()
         low, high = SCENE[p['scene_cut']]
         proc = self.data['processor']
         speed, laser = proc.get('light_speed', 'slow'), self.light_device == 'laser'
@@ -1441,7 +1470,7 @@ class Store:
             with open(path + '.tmp', 'w') as f:
                 f.write(text)
             os.replace(path + '.tmp', path)
-        self.write_kernel(p)
+        self.write_kernel()
 
     def _write_param(self, path, want, what):
         """Write `want` to a kernel parameter file unless it holds it already;
@@ -1476,7 +1505,7 @@ class Store:
         enlarged; a forced table would serve a shrink too, so then, and for
         every other choice, the kernel's tables. True when the scaler must
         load its filters again."""
-        proc = self.data['processor']
+        proc = self.processor()
         choice = proc.get('scaling', 'auto')
         kp = lambda name: os.path.join(self.kernel_params, name)
         custom = choice == 'custom' and self.scaler_enlarges()
@@ -1499,15 +1528,17 @@ class Store:
 
     def follow_scaler(self):
         """Custom follows the resize in effect (called every second)."""
-        if self.data['processor'].get('scaling') == 'custom' and self.write_scaler():
+        if self.processor().get('scaling') == 'custom' and self.write_scaler():
             self._write_param(os.path.join(self.video_class, 'force_property_change'), '1', 'scaling')
 
-    def write_kernel(self, p):
+    def write_kernel(self):
         """The kernel's part of the settings. A force_sdr_out change counts as a
         signal change: the next frame is processed and labelled the new way."""
-        proc = self.data['processor']
-        bypass = self.bypassed()
-        # Source Direct: nothing tone mapped, as in Bypass, but the look-ahead
+        p, proc = self.profile(), self.processor()
+        # a Compare: nothing of ours in the path. (Processing on Bypass is
+        # Source Direct All with nothing held: profile().)
+        bypass = self.compare_left() > 0 and not self.bypass_set()
+        # Source Direct: nothing tone mapped, as in a Compare, but the look-ahead
         # is kept. `direct`: the input now is sent on by the kernel's own
         # handling (every input with All, an HDR10+ or HDR10 one when chosen), an
         # HDR10+ one with its packets (tonemap.ko pass.c). A standard Dolby Vision
@@ -1518,7 +1549,10 @@ class Store:
         direct = 'rest' in sends or self.hdr_kind in sends
         self._write_param(os.path.join(self.tonemap_params, 'pass_hp'),
                           '1' if direct and 'hdr10plus' in sends else '0', 'source_direct')
-        # Bypass: the stock HDR handling (force_sdr_out 0) and the chip's own
+        # the video layer's black clip out of the way (tonemap.ko pass.c)
+        self._write_param(os.path.join(self.tonemap_params, 'pass_exact'),
+                          '1' if self.bypass_set() else '0', 'processing')
+        # Passed on: the stock HDR handling (force_sdr_out 0) and the chip's own
         # curve (hdr10_tm_sel 1) instead of ours (2, the tonemap.ko hook).
         # HDR10 out: what the display is told the picture was made for (before the mode that uses it)
         self._write_param(os.path.join(self.kernel_params, 'vp_hdr10_out'),
@@ -1540,7 +1574,7 @@ class Store:
         self._write_param(os.path.join(self.tonemap_params, 'aspect_hold'),
                           str(self.aspect_hold()), 'aspect_switch')
         self._write_param(os.path.join(self.tonemap_params, 'aspect_narrow'),
-                          '1' if self.data['processor'].get('aspect_narrower', 'off') == 'on' else '0',
+                          '1' if proc.get('aspect_narrower', 'off') == 'on' else '0',
                           'aspect_narrower')
         self._write_param(os.path.join(self.tonemap_params, 'window_mode'),
                           str(WINDOW_MODE[p['measure']]), 'measure')
@@ -1597,6 +1631,10 @@ class Store:
                 os.replace(path + '.tmp', path)
             path = os.path.join(self.run_dir, 'source_direct')     # vpin: the formats sent on
             want = (' '.join(k for k in ('dv', 'hdr10plus', 'hdr10') if k in sends) or 'none') + '\n'
+            if read_text(path) != want:
+                write_atomic(path, want)
+            path = os.path.join(self.run_dir, 'bypass')            # vpin: the input's own mode and colour format out
+            want = 'on\n' if self.bypass_set() else 'off\n'
             if read_text(path) != want:
                 write_atomic(path, want)
             path = os.path.join(self.run_dir, 'output_depth')      # vpin: the output's colour depth
@@ -1676,7 +1714,7 @@ class Store:
         # seconds). An SDR input is held like any other: its frames are not
         # tone mapped, but the bars are found ahead (aspect ratio switching);
         # not with Auto Low Latency.
-        if self.data['processor'].get('processing') == 'bypass' or self.sdr_low_latency():
+        if self.bypass_set() or self.sdr_low_latency():
             return 0
         return lookahead_frames_of(self.data['processor'], rate or self.rate, self.buffers)
 
@@ -1688,7 +1726,7 @@ class Store:
         """tonemap.ko's aspect_hold: the frames a new ratio holds before it is
         taken, while the Screen is on (0: switching off; the Screen then
         follows the bars by the vote, Aspect)."""
-        proc = self.data['processor']
+        proc = self.processor()
         if proc.get('screen_mode', 'off') == 'off':
             return 0
         return ASPECT_HOLD.get(proc.get('aspect_switch', 'normal'), 0)
@@ -1802,7 +1840,7 @@ class Store:
             return
         with self.lock:
             self.hdr_kind, self.passing_dv = kind, dv
-            self.write_kernel(self.active())
+            self.write_kernel()
 
     def follow_rate(self, rate):
         """The input's frame rate now (None: no signal, the last one kept). A
@@ -1834,11 +1872,12 @@ class Store:
                 self.write_engine()
 
     def bypassed(self):
-        return self.data['processor'].get('processing') == 'bypass' or self.compare_left() > 0
+        return self.bypass_set() or self.compare_left() > 0
 
     def compare(self, body):
-        """POST /api/compare {"seconds": n}: bypass for n s (1-120, default 30),
-        then back by itself; 0 ends it now."""
+        """POST /api/compare {"seconds": n}: no tone mapping for n s (1-120,
+        default 30), then back by itself; 0 ends it now. The picture's place,
+        the EDID and the output mode stay (bypass_set)."""
         n = (body or {}).get('seconds', COMPARE_S) if isinstance(body, dict) else None
         if isinstance(n, bool) or not isinstance(n, (int, float)) or not 0 <= n <= 120:
             raise ValueError('seconds: 0 to 120')
@@ -1851,7 +1890,7 @@ class Store:
                 self.compare_timer = threading.Timer(n + 0.05, self._compare_end)
                 self.compare_timer.daemon = True
                 self.compare_timer.start()
-            self.write_kernel(self.active())
+            self.write_kernel()
         return self.processing_view()
 
     def _compare_end(self):
@@ -1860,7 +1899,7 @@ class Store:
                 return
             self.compare_timer = None
             self.compare_until = 0.0
-            self.write_kernel(self.active())
+            self.write_kernel()
 
     def processing_view(self):
         return {'processing': 'bypass' if self.bypassed() else 'on',
@@ -1869,15 +1908,16 @@ class Store:
 
     def source_direct_view(self, inp):
         """Source Direct now (GET /api/status source_direct): None when the
-        setting is None or Processing is bypassed; else what the picture on the
-        input is sent as: 'dolby_vision' (a standard Dolby Vision picture
+        setting is None (and Processing is not on Bypass, which sends every
+        picture on) or during a Compare; else what the picture on the input is
+        sent as: 'dolby_vision' (a standard Dolby Vision picture
         passed on: vpin's run_dir/passing), 'hdr10plus' (an HDR10+ input's
         packets sent on with its frames), 'as_input' (HDR10 as HDR10 when
         chosen; with All, anything else too: the kernel's own handling), 'processed' (a
         format the setting does not send on: tone mapped, Video Output
         Format), 'none' (no picture)."""
-        sends = direct_of(self.active())
-        if not sends or self.bypassed():
+        sends = direct_of(self.profile())
+        if not sends or (self.compare_left() > 0 and not self.bypass_set()):
             return None
         if not inp.get('present'):
             return 'none'
@@ -2282,9 +2322,9 @@ class Live:
             out['lookahead'] = {'frames': la, 'ms': round(la * 1000 / rate) if la and rate else 0,
                                 'sdr_low_latency': self.store.sdr_low_latency()}
             out['low_latency_s'] = round(self.store.low_latency_left(), 1)
-            out['scaler'] = scaler_view(self.store.data['processor'].get('scaler', 'gpu'),
+            out['scaler'] = scaler_view(self.store.processor().get('scaler', 'gpu'),
                                         os.path.dirname(self.status_path),
-                                        short=not gpu_scaler_of(self.store.data['processor']))
+                                        short=not gpu_scaler_of(self.store.processor()))
             # the sound: what vpaudio is doing (audio.json) and the delays it is given
             audio = {'setting': self.store.data['processor'].get('audio', 'on'),
                      'picture_ms': self.store.picture_delay_ms(rate),
@@ -2398,7 +2438,7 @@ class InputEdid:
         setting leaves the EDID as it is, and an HDR10+ block when that
         setting asks for one."""
         raw, source, note = self.base()
-        sends = direct_of(self.store.active())
+        sends = direct_of(self.store.profile())
         if os.path.exists(os.path.join(self.store.run_dir, EDID_AS_SET_FLAG)):
             sends = frozenset()
         if 'rest' in sends:
@@ -2411,7 +2451,10 @@ class InputEdid:
             d, why = self.display()
             if d is not None:
                 note = ' '.join(x for x in (why, "Source Direct: the display's own formats are offered.") if x)
-                if self.store.data['processor'].get('edid_mode') != 'follow_strict':
+                if self.store.bypass_set():
+                    # nothing is resized: only the modes the display has
+                    note = ' '.join(x for x in (why, "Bypass: the display's own EDID is offered.") if x)
+                elif self.store.data['processor'].get('edid_mode') != 'follow_strict':
                     try:
                         d = edidedit.add_4k(d)
                     except edidedit.EditError as e:
@@ -2639,6 +2682,7 @@ class Geometry:
         self.shift, self.zoom, self.crop = 0.0, 1.0, {e: 0.0 for e in CROP_EDGES}
         self.auto = None                       # a placement from the Screen, or None
         self.panel = FRAME_RATIO               # the display panel's ratio (the Panel setting)
+        self.bypass = False                    # Processing on Bypass: the whole picture, 1:1
         try:
             with open(self.path) as f:
                 d = json.load(f)
@@ -2679,6 +2723,8 @@ class Geometry:
         return placement([self.crop[e] for e in CROP_EDGES], (x, y, w, h))
 
     def effective(self):
+        if self.bypass:
+            return placement()
         return self.auto if self.auto is not None else self.manual()
 
     def view(self):
@@ -2688,7 +2734,7 @@ class Geometry:
                 'crop': dict(zip(CROP_EDGES, pl['crop'])),
                 'window': dict(zip(('x', 'y', 'width', 'height'), pl['window'])),
                 'stretch': 'non-linear' if pl['stretch'] == 4 else 'linear',
-                'source': 'screen' if self.auto is not None else 'manual',
+                'source': 'bypass' if self.bypass else 'screen' if self.auto is not None else 'manual',
                 'panel': round(pl.get('panel', FRAME_RATIO), 6),
                 **({'shift3d': pl['shift3d']} if 'shift3d' in pl else {}),
                 'manual': {'shift': self.shift, 'zoom': self.zoom, 'crop': dict(self.crop)}}
@@ -2708,11 +2754,13 @@ class Geometry:
             self.publish()
         return self.view()
 
-    def set_auto(self, value, panel=None):
+    def set_auto(self, value, panel=None, bypass=False):
         """The Screen's placement, or None to hand back to the manual values;
-        `panel` the Panel setting's ratio (None: kept)."""
+        `panel` the Panel setting's ratio (None: kept); `bypass`: neither, the
+        whole picture as it comes."""
         with self.lock:
-            changed = value != self.auto
+            changed = value != self.auto or bypass != self.bypass
+            self.bypass = bypass
             self.auto = value
             if panel is not None and panel != self.panel:
                 self.panel, changed = panel, True
@@ -3905,7 +3953,7 @@ class Aspect:
       searching    no ratio taken yet on this input
       cropped      (Dolby Vision only: the tone mapper sees the picture as
                    shown) a crop on both sides hides how far it goes
-      unavailable  no bars are being found (no input)
+      unavailable  no bars are being found (no input, or Processing on Bypass)
 
     The input's bars (one reading a second): the picture is the frame less
     the bars found at the top and bottom, when they are the same or all on
@@ -3964,6 +4012,7 @@ class Aspect:
         self.ahead = False                      # the ratio is tonemap.ko's, decided in the look-ahead
         self.last = {'state': 'unavailable', 'ratio': None, 'measured': None, 'bars': None,
                      'frame': None, 'source': None, 'since_s': None}
+        self.off = lambda: False                # Processing on Bypass: no ratio is found
 
     def _param(self, name):
         return (read_text(os.path.join(self.params, name)) or '').strip()
@@ -4061,6 +4110,10 @@ class Aspect:
         return self._view('detected' if self.detected else 'searching', now, raw, bars)
 
     def _update(self, now):
+        if self.off():
+            self._reset()
+            self.frame = None
+            return self._view('unavailable', now)
         # tonemap.ko marks a standard Dolby Vision input frame by frame ("dv")
         if self._param('in_state').startswith('dv'):
             return self._update_tonemap(now)
@@ -4271,7 +4324,7 @@ class Screen:
         self.refresh_lock = threading.Lock()
 
     def state(self):
-        proc = self.store.data['processor']
+        proc = self.store.processor()
         with self.lock:
             client, detected, whole = self.client_ratio, self.detected_ratio, self.whole_frame
             follow, wshift = self.follow_wider, self.wider_shift
@@ -4295,7 +4348,8 @@ class Screen:
     def refresh(self):
         with self.refresh_lock:
             st = self.state()
-            self.geometry.set_auto(st['placement'], panel_ratio(self.store.data['processor']))
+            self.geometry.set_auto(st['placement'], panel_ratio(self.store.processor()),
+                                   bypass=self.store.bypass_set())
             self.publish_placements(st)
         return st
 
@@ -4312,7 +4366,7 @@ class Screen:
         Else none: every frame is laid out the one way (the
         geometry file). A frame of a ratio not listed keeps that one way."""
         st = st or self.state()
-        proc = self.store.data['processor']
+        proc = self.store.processor()
         if st['mode'] == 'off' or st['source'] == 'whole_frame' or \
            proc.get('aspect_switch', 'normal') == 'off':
             return []
@@ -4490,7 +4544,7 @@ class Visible:
         return self.out
 
     def view(self):
-        proc = self.store.data['processor']
+        proc = self.store.processor()
         mode = proc.get('screen_mode', 'off')
         pl = self.geometry.effective()
         shown = (self.placement.last or {}).get('placed_ratio') if self.placement else None
@@ -4519,9 +4573,11 @@ def source_hints(store):
     """What a source feeding this box should send (GET /api/source_hints), in
     words a player turns into its own settings. The box does the scaling, the
     tone mapping and the placement, so the source sends each film as it is."""
-    proc = store.data['processor']
+    proc = store.processor()
     bypass = store.bypassed()
-    if proc.get('edid_mode', 'follow') not in EDID_ADDS or proc.get('edid_dv', 'standard') == 'edid':
+    if store.bypass_set():
+        dv = None                           # the display's own EDID: what it takes
+    elif proc.get('edid_mode', 'follow') not in EDID_ADDS or proc.get('edid_dv', 'standard') == 'edid':
         dv = None                           # the EDID is not ours to speak for
     else:
         dv = 'lldv' if proc.get('edid_dv') == 'lldv' else 'standard'
@@ -5250,6 +5306,7 @@ def main():
     srv.screen = Screen(srv.store, srv.geometry, a.run_dir)
     srv.screen.refresh()
     srv.aspect = Aspect()
+    srv.aspect.off = srv.store.bypass_set
     srv.placement = Placement(srv.screen)
 
     def keep_kernel():
@@ -5295,7 +5352,7 @@ def main():
                     srv.menus.follow_aspect(aspect)
                 if n % 5 == 0:
                     with srv.store.lock:
-                        srv.store.write_kernel(srv.store.active())
+                        srv.store.write_kernel()
             except Exception as e:          # keep going whatever happens
                 print(f'vpapi: kernel settings: {e!r}', flush=True)
     threading.Thread(target=keep_kernel, daemon=True, name='kernel').start()

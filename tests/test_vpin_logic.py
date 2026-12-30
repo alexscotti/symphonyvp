@@ -99,6 +99,9 @@ class VpinLogicTest(unittest.TestCase):
     def test_low_latency_after_standard_dolby_vision(self):
         self.check('lldv_after_standard')
 
+    def test_bypass(self):
+        self.check('tx_attr_input', 'bypass_key', 'keep_444', 'out_wide', 'whole_frames')
+
     def test_source_direct(self):
         self.check('pass_dv')
         self.check('direct_has')

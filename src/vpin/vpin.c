@@ -363,6 +363,13 @@ static void route_dv_to_video(void)
 #define PASS_DV "/sys/module/tonemap/parameters/pass_dv"
 #define VP_PKT_AGAIN "/sys/module/aml_media/parameters/vp_pkt_again"	/* a kernel with patch 0029 */
 #define PASSING "/run/symphonyvp/passing"	/* to vpapi: "dolby_vision" while such a picture is passed on, else "none" */
+/* Processing on Bypass (from vpapi): "on": the output is the input's own size,
+ * rate and colour format (logic.h, tx_attr_input, out_wide), "off" (or no
+ * file): as the settings say. A change starts the capture again. */
+#define BYPASS "/run/symphonyvp/bypass"
+static int bypass;		/* as read at this capture's start */
+static int in_space = -1, in_depth;	/* the input's colour space and bits a colour, as the receiver counts them */
+static int bypass_set;		/* the output was last set for this (logic.h, bypass_key) */
 static int cap_pass;		/* this capture's standard Dolby Vision picture is passed on */
 /* A YCbCr 4:2:2 input's 12 bits (HDMI carries 4:2:2 at 12 whatever the
  * source's depth): "1" has vdin, which stores 10 bits at most, carry it as
@@ -635,6 +642,11 @@ static int set_tx_attr(const char *name, int clear)
 	if (cap_pass) {		/* the Dolby Vision tunnel: 8 bits, 4:4:4, and no other way */
 		write_file(TX_ATTR, "444,8bit");
 		return 0;
+	}
+	if (bypass && !clear) {
+		asked = tx_attr_input(in_space, in_depth, name, a, sizeof(a));
+		write_file(TX_ATTR, a);
+		return asked;
 	}
 	asked = tx_attr_string(clear ? 0 : atoi(d), !clear && !strncmp(f, "422", 3), name, a, sizeof(a));
 	write_file(TX_ATTR, a);
@@ -928,7 +940,7 @@ static int match_output(int height, int rate_x100, int force)
 	 * input's rate, else 60 (50); the placement then reaches all 4096
 	 * columns. Frame packing keeps its own mode. */
 	read_file(PANEL, panel, sizeof(panel));
-	if (panel_wide(panel) == 1 && out_3d != 1) {
+	if (out_wide(bypass, panel_wide(panel), src_w, height) && out_3d != 1) {
 		int rates[2] = { rate, (rate == 25 || rate == 50) ? 50 : 60 };
 
 		for (int i = 0; i < 2 && !wide; i++) {
@@ -942,7 +954,7 @@ static int match_output(int height, int rate_x100, int force)
 			}
 		}
 		if (!wide)
-			logf_("vpin: output: Panel 17:9, but the display lists no 4096 x 2160 mode: 16:9 modes");
+			logf_("vpin: output: 4096 x 2160 wanted, but the display lists no such mode: 16:9 modes");
 	}
 	if (!wide) {
 		for (size_t i = 0; i < sizeof(heights) / sizeof(heights[0]) && !pick; i++)
@@ -1601,6 +1613,8 @@ int main(int argc, char **argv)
 	double next_start = 0, next_rate_read = 0;
 	struct rate_watch rw = { 0 };
 	struct early early = { 0 };
+	double hp_at = 0, next_hp = 0;	/* an HDR10+ packet last seen on an input sent on */
+	int cap_hp = 0;			/* such an input's packets are sent on */
 	struct relock rl = { 0 };
 	struct fp422 f422 = { 0 };
 	int cap_fp = 0, cap_422 = 0;	/* the input being captured: frame packed, 4:2:2 */
@@ -1663,7 +1677,7 @@ int main(int argc, char **argv)
 		 * (its buffers released). */
 		{
 			static struct fstamp depth_stamp, format_stamp, stereo_stamp, panel_stamp, scaler_stamp;
-			static struct fstamp direct_stamp;
+			static struct fstamp direct_stamp, bypass_stamp;
 			static int gpu_was = -1;
 			static int ask = -1;		/* what the two files asked for last (logic.h, tx_ask) */
 			static int wide_was = -1;	/* the Panel file last read (logic.h, panel_wide) */
@@ -1711,6 +1725,8 @@ int main(int argc, char **argv)
 			}
 			/* Source Direct on or off: what a capture's start decides */
 			if (file_changed(SOURCE_DIRECT, &direct_stamp) && !first)
+				restart_capture |= started;
+			if (file_changed(BYPASS, &bypass_stamp) && !first)
 				restart_capture |= started;
 			/* 3D or 2D: only a packed input cares */
 			if (file_changed(STEREO, &stereo_stamp) && !first && started && pic_h > 0 && src_h > pic_h)
@@ -1772,6 +1788,14 @@ int main(int argc, char **argv)
 			int eye = fp_eye_height(info.fmt, vact);
 			cap_fp = eye != 0;
 			cap_422 = strstr(rx, "YUV422") != NULL;
+			in_space = rx[0] ? rx_field(rx, "Color Space") : -1;
+			in_depth = rx[0] ? rx_field(rx, "Color Depth") : 0;
+			{
+				char by[8] = "";
+
+				read_file(BYPASS, by, sizeof(by));
+				bypass = !strncmp(by, "on", 2);
+			}
 			pic_h = eye ? eye : src_h;
 			/* tonemap.ko's bar search: a frame packed frame in its first eye */
 			if (access(TONEMAP_EYE, W_OK) == 0) {
@@ -1791,14 +1815,22 @@ int main(int argc, char **argv)
 			 * which is frame packing whatever the format): HDR10 and Dolby
 			 * Vision low latency were tone mapped from 8 bits. */
 			write_file("/sys/class/vdin/vdin0/attr", eye ? "color_depth 8" : "color_depth 0");
+			/* Bypass: RGB and 4:4:4 stored as 4:4:4 (its dest_cfmt 2; 0 0: at
+			 * the size it has), else vdin's own rule (logic.h, keep_444) */
+			write_file(VDIN_ATTR, keep_444(bypass, in_space, in_depth, vact, eye, interlaced) ?
+				   "conversion 0 0 2" : "conversion");
 			/* the kind of Dolby Vision, the most of three readings (logic.h) */
 			int kind = 0, hdr_on = 0;	/* hdr_on: an HDR10+ or HDR10 picture sent on */
 			char direct[32] = "";
 			read_file(SOURCE_DIRECT, direct, sizeof(direct));
+			cap_hp = direct_has(direct, "hdr10plus");
+			hp_at = 0;
 			for (int k = 0; k < 3; k++) {
 				char hs[64] = "";
 				struct timespec t12 = { 0, 12 * 1000000L };
 				if (read_file(RX_HDR_STATUS, hs, sizeof(hs)) == 0) {
+					if (cap_hp && strcasestr(hs, "hdr10plus"))
+						hp_at = now_s();
 					if (dv_kind(hs) > kind)
 						kind = dv_kind(hs);
 					hdr_on = hdr_on || hdr_direct(direct, hs);
@@ -1912,6 +1944,13 @@ int main(int argc, char **argv)
 				logf_("vpin: 3D: frame packed input, %d lines an eye", eye);
 			int force = set_3d(eye, rate, match) | pending_force;
 			pending_force = 0;
+			if (bypass_key(bypass, in_space, in_depth) != bypass_set) {
+				bypass_set = bypass_key(bypass, in_space, in_depth);
+				force = 1;	/* another colour format out */
+				if (bypass)
+					logf_("vpin: Bypass: the output is the input's own (colour space %d, %d bits)",
+					      in_space, in_depth);
+			}
 			out_h = eye ? eye : out_height(vact, interlaced);	/* src_h stays the field */
 			out_rate = rate;
 			if (match && force && (out_h <= 0 || out_rate <= 0)) {
@@ -2104,6 +2143,16 @@ int main(int argc, char **argv)
 			char la[16];
 			/* no hold module, or its depth unread: as if frames were held */
 			int depth = read_file(HOLD_LOOKAHEAD, la, sizeof(la)) == 0 ? atoi(la) : 1;
+
+			if (started && cap_hp && now_s() >= next_hp) {
+				char hs[64] = "";
+
+				next_hp = now_s() + 0.5;
+				if (read_file(RX_HDR_STATUS, hs, sizeof(hs)) == 0 && strcasestr(hs, "hdr10plus"))
+					hp_at = now_s();
+			}
+			if (whole_frames(cap_pass, hp_at, now_s()))
+				depth = depth ? depth : 1;	/* never early: each frame with its own metadata */
 
 			switch (early_step(&early, started, depth)) {
 			case 1:

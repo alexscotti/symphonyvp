@@ -49,7 +49,7 @@
         <h2>Now</h2>
         <div class="row-end">
           <label class="inline">Processing <select id="dash-processing"><option value="on">On</option><option value="bypass">Bypass</option></select></label>
-          <button class="btn" id="dash-compare" title="Bypass for 30 s, then back by itself">Compare</button>
+          <button class="btn" id="dash-compare" title="No tone mapping for 30 s, then back by itself">Compare</button>
           <label class="inline">Profile <select id="dash-profile"></select></label>
         </div>
       </div>
@@ -377,7 +377,7 @@
     <p class="muted">Settings for your room and equipment. They apply to every profile; the picture settings of each profile are on Tune.</p>
     <div class="card">
       <h2>Processing</h2>
-      <p class="help">On is the normal setting: the box tone maps HDR to fit your display. Bypass passes the picture through unchanged. Look-ahead lets the box see the frames that follow before it shows one, for smoother changes, at the cost of delaying the picture.</p>
+      <p class="help">On is the normal setting: the box tone maps HDR to fit your display. Bypass sends every picture on in the format, size and rate it came in, at once: no tone mapping, scaling, shift, aspect ratio detection or conversion. Look-ahead lets the box see the frames that follow before it shows one, for smoother changes, at the cost of delaying the picture.</p>
       <div id="proc-form" class="form"></div>
     </div>
     <div class="card">

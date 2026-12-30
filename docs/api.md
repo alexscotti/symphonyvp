@@ -65,7 +65,7 @@ controller can browse for that service instead of using the name.
 | `POST /api/edid/encode` | `{"json": ...}`: the EDID file (a download) |
 | `PUT /api/geometry` | `{"shift": f, "zoom": z, "crop": {"top": t, "left": l, "bottom": b, "right": r}}` (any of them; crop edges not given are kept): the manual placement, for every source: moved down by that share of the output height (negative: up), shrunk about the centre (0.5-1), each edge of the input cropped (0-0.25); kept until changed, across restarts. While the Screen's mode is on, its placement applies instead (`source` in the answer). 400 outside those ranges |
 | `PUT /api/screen` | `{"picture_ratio": r, "whole_frame": b, "follow_wider": f, "wider_shift": s}` (any of them; one not given is kept). `picture_ratio` (1.0-3.0): the aspect ratio of the picture now, for the Screen, from a controller that knows it (e.g. from a film database); `null`: none (the one found from the bars, else the whole frame). `whole_frame` `true`: the whole 16:9 frame, never cut off, pillarboxed into the screen at its full height whatever the ratio and Narrower Pictures say (a controller's own menus on screen); `false`: the ratio's placement again. `follow_wider` `true` (default `false`), for a film that mixes ratios (16:9 scenes in a scope film, say): with a `picture_ratio`, the frames the box finds wider than that ratio are placed as their own ratio, frame by frame as `aspect_switch` decides them (fitted to the screen as that ratio, with `screen_shift`), and every other frame as `picture_ratio`; the picture never gets narrower than the controller says. `wider_shift` `false` (default `true`): those wider frames are centred on the screen instead of moved by `screen_shift`. Not with `aspect_switch` `off`. Kept until changed (not across restarts) |
-| `POST /api/compare` | `{"seconds": n}` (0-120, default 30): bypass for n seconds, then back by itself (the processing setting is unchanged); `0` ends it at once. Answers `{"processing": "on"\|"bypass", "setting": ..., "compare_s": seconds left}` |
+| `POST /api/compare` | `{"seconds": n}` (0-120, default 30): no tone mapping for n seconds, then back by itself (the processing setting is unchanged); `0` ends it at once. Answers `{"processing": "on"\|"bypass", "setting": ..., "compare_s": seconds left}` |
 | `POST /api/lowlatency` | `{"seconds": n}` (0-600): no look-ahead for n seconds, then the Look-ahead setting again by itself; `0` ends it at once. With no look-ahead (this, a Look-ahead of 0, `sdr_low_latency` with an SDR input, or Processing Bypass) the picture leaves the box about 4 ms after it starts arriving (up to a frame more at first: the output's clock is brought to the input's by about 0.1 ms a second, so it can take a few minutes; and when their rates differ), the box's own measurements of the picture are two frames late, and the box no longer leaves out the frames around a break in the input's signal, which may show for a frame. For a controller showing an interactive picture (its own menus): it renews this while the picture is up, so a controller that goes away leaves the box as set. Not saved, no undo step; the setting is unchanged. Answers `low_latency_s` (seconds left) |
 | `GET /api/remote` | Bluetooth remotes: `paired` (`mac`, `name`, `connected`), `found` (this scan's HID devices not yet paired: `mac`, `name`, `amazon`), `scanning_s` (at least 1 while a remote is being paired), `pairing` (a remote is being paired), `message` |
 | `POST /api/remote/scan` | look for remotes for 60 s; an Amazon remote found is paired, trusted and connected by itself |
@@ -164,10 +164,17 @@ BT.709 and cut off outside); applied within a second. Processor settings, in gro
 schema: every processor setting's group, in the order to show them).
 
 PROCESSING: `processing`, `on` (the default: the box tone maps) or `bypass`
-(the picture passed on as it arrives: the kernel's stock HDR handling, so HDR
-stays HDR on a display that takes it, and on an SDR display the chip's own
-conversion). `GET /api/status` reports `processing` (in effect: `bypass`
-during a Compare too), `setting` and `compare_s`. Also in PROCESSING: `lookahead_ms`
+(every picture sent on in the format, size, rate and colour format it came
+in, as soon as it arrives). On `bypass` the box works as with `source_direct`
+`all` and no look-ahead, and nothing is scaled, shifted, cropped or converted:
+the settings for those, `PUT /api/geometry` and `PUT /api/screen` are kept and
+take effect again with `on`. The input EDID is the display's own, with nothing
+added, so switching announces the input again. `GET /api/aspect` reads
+`unavailable`, `geometry` has `source` `bypass`, and `source_direct` in the
+status says what the picture is sent as. (The limits: user guide, Bypass.)
+`GET /api/status` reports `processing` (in effect: `bypass` during a Compare
+too), `setting` and `compare_s`. A Compare leaves out the tone mapping alone:
+the picture's place, the EDID and the output mode stay. Also in PROCESSING: `lookahead_ms`
 (0, 50, 100, 150, 200, 250 or 300; 150 is the default): each frame is shown about that long after
 it arrives, measured when it arrives, and given a curve made knowing the
 frames that follow (it rises before a highlight is shown, holds through it,

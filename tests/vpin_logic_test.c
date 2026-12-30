@@ -67,6 +67,26 @@ int main(void)
 		int asked = tx_attr_string(0, 0, "2160p24hz", a, sizeof(a));
 		CHECK("tx_attr_automatic", !asked && !strcmp(a, "\n"), "asked %d, '%s' (a write of length 0 never reaches the driver)", asked, a);
 	}
+	{	/* Bypass: the output in the input's own format */
+		char a[16];
+		int ok = tx_attr_input(1, 8, "2160p24hz", a, sizeof(a)) && !strcmp(a, "422,12bit");
+		ok = ok && tx_attr_input(0, 8, "1080p60hz", a, sizeof(a)) && !strcmp(a, "444,8bit");
+		ok = ok && tx_attr_input(2, 10, "2160p24hz", a, sizeof(a)) && !strcmp(a, "444,10bit");
+		ok = ok && tx_attr_input(3, 10, "2160p60hz", a, sizeof(a)) && !strcmp(a, "420,10bit");
+		ok = ok && tx_attr_input(3, 8, "1080p60hz", a, sizeof(a)) && !strcmp(a, "444,8bit");
+		ok = ok && !tx_attr_input(-1, 0, "1080p60hz", a, sizeof(a)) && !strcmp(a, "\n");
+		CHECK("tx_attr_input", ok, "%s", a);
+		CHECK("bypass_key", !bypass_key(0, 2, 8) && bypass_key(1, 2, 8) && bypass_key(1, 2, 8) == bypass_key(1, 0, 8) &&
+		      bypass_key(1, 2, 8) != bypass_key(1, 2, 10) && bypass_key(1, 1, 8) == bypass_key(1, 1, 12) &&
+		      bypass_key(1, 1, 12) != bypass_key(1, 2, 12) && bypass_key(1, -1, 0), "%d", bypass_key(1, 2, 8));
+		CHECK("keep_444", keep_444(1, 0, 8, 1080, 0, 0) && keep_444(1, 2, 12, 1080, 0, 0) && keep_444(1, 2, 8, 2160, 0, 0) &&
+		      !keep_444(1, 2, 10, 2160, 0, 0) && !keep_444(1, 1, 12, 1080, 0, 0) && !keep_444(0, 0, 8, 1080, 0, 0) &&
+		      !keep_444(1, 2, 8, 2205, 1080, 0) && !keep_444(1, 2, 8, 540, 0, 1), "%d", 0);
+		CHECK("out_wide", out_wide(0, 1, 1920, 1080) && !out_wide(0, 0, 4096, 2160) && !out_wide(1, 1, 3840, 2160) &&
+		      out_wide(1, 0, 4096, 2160) && !out_wide(0, -1, 4096, 2160), "%d", 0);
+		CHECK("whole_frames", whole_frames(1, 0, 100) && !whole_frames(0, 0, 100) && whole_frames(0, 98, 100) &&
+		      !whole_frames(0, 90, 100), "%d", 0);
+	}
 	{	/* the old menu cleared on a smaller buffer: nothing past it */
 		enum { W = 1920, H = 1080, P = W * 4, GUARD = 4096 };
 		uint8_t *buf = malloc((size_t)P * H + GUARD);

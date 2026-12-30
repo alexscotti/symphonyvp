@@ -213,7 +213,7 @@ as Video Output Format says.
   and Colour Depth for Dolby Vision.
 - **The on-screen menu** has wrong colours over a Dolby Vision picture: the
   display reads the whole frame as Dolby Vision.
-- Processing on Bypass still bypasses.
+- Processing on Bypass sends every format on, whatever is chosen here (below).
 
 Measured on a Cube, with every format sent on (a UHD Blu-ray from a CoreELEC player, the output pictured
 behind the chip's Dolby Vision packer and compared with the input, same
@@ -221,6 +221,29 @@ size): the brightness samples equal on every pixel at 12 bits; the two colour
 samples within one code of the 11 bits the format carries on 99 % of the
 pixels; the metadata's packets whole and equal to the input's, byte for byte.
 Not yet seen on a television.
+
+### Bypass
+
+Processing on Bypass makes the box as good as absent. Every picture goes out in the
+format it came in (as Source Direct on All), as soon as it arrives
+(as Low Latency), at its own size, rate and colour format. Nothing is tone
+mapped, resized, shifted, cropped or filtered, and no aspect ratio is found.
+All other settings are kept, and are back with Processing on On.
+
+- The sources are offered the display's own EDID, with nothing added, so they
+  send what the display takes. Switching Bypass on or off announces the input
+  again: the picture is gone for a few seconds.
+- Dolby Vision (not low latency) and HDR10+ carry figures for each frame. Such
+  a picture is shown once each frame is whole, 110 to 165 ms after it arrives
+  at 24 frames a second, so that every frame goes out with its own. Any other
+  picture is shown as it arrives, within one frame.
+- What cannot be exact: RGB goes out as YCbCr 4:4:4; 4:4:4 and 4:2:0 above 10
+  bits are kept at 10; 4:4:4 above 8 bits and 1080 lines, and all 4:2:0, are kept
+  as 4:2:2; an interlaced picture goes out progressive; a size or
+  rate the display does not list goes out in the nearest one it does; low latency Dolby
+  Vision goes out as HDR10.
+- A Compare is not a Bypass: for its 30 seconds only the tone mapping is left
+  out, so that the picture changes at once and stays in its place.
 
 **Standard Dolby Vision.** With Standard and LLDV (or an EDID of its own
 that offers standard Dolby Vision), a player can send its Dolby Vision picture
@@ -638,7 +661,7 @@ closes it, **Up/Down** pick a row, **Left/Right** change a setting, **OK**
 changes it too, opens a page or runs an action, **Back** goes back a page,
 then closes. **Play/Pause** starts or ends a Compare from anywhere. The menu
 closes by itself after the Menu Timeout (Setup > Processing, 10 s by
-default). While the picture is bypassed a red BYPASS tag shows in its corner.
+default). During a Compare a red BYPASS tag shows in the picture's corner.
 
 The menu follows the web page. Its first page has the Dashboard's controls
 (Profile, Processing, Compare), then a page for each tab:

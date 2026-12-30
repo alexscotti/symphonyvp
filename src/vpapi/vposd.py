@@ -18,9 +18,9 @@ move; Left/Right change the setting (OK too, and OK opens a page or runs an
 action; Delete and Restart want a second OK); Back goes back, then closes;
 Play/Pause starts or ends a Compare. The menu closes by itself after
 the Menu Timeout setting with no key. Drawn small, at the bottom of the
-picture and inside it (never in its black bars). While the picture is
-bypassed (Processing: Bypass, or a Compare) a BYPASS tag stays in its top
-left corner, menu open or not.
+picture and inside it (never in its black bars). During a Compare a BYPASS
+tag stays in its top left corner, menu open or not. (Not with Processing on
+Bypass: nothing is drawn on a picture that is to go out as it came.)
 
 On-screen messages (vpapi's /api/osd: text a controller shows in a named
 area for a while) are drawn from /run/symphonyvp/osd_draw.json, under the
@@ -1229,7 +1229,8 @@ class Painter:
     def draw(self, menu, status, show_menu):
         W, H = self.layer_size()
         x0, y0, x1, y1 = self.picture_area(status, W, H)
-        bypass = status.get('processing') == 'bypass'
+        left = status.get('compare_s') or 0
+        bypass = left > 0
         pattern = read_pattern(self.pattern_path)
         messages = read_messages(self.messages_path)
         # a test pattern is signal levels: never encoded
@@ -1257,8 +1258,7 @@ class Painter:
             d = ImageDraw.Draw(img)
             u = H / 1080                                   # sizes for 1080 lines, scaled
             if bypass:
-                left = status.get('compare_s') or 0
-                text = f'BYPASS {int(left + 0.99)} s' if left > 0 else 'BYPASS'
+                text = f'BYPASS {int(left + 0.99)} s'
                 f = self.font(int(26 * u))
                 tw = d.textlength(text, font=f)
                 bx, by = x0 + 24 * u, y0 + 20 * u

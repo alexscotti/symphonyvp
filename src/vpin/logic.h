@@ -79,6 +79,69 @@ static inline int tx_attr_string(int depth, int yuv422, const char *name, char *
 	return 1;
 }
 
+/* Processing on Bypass: the transmitter's attr for an output in the input's
+ * own colour format. `space` is the receiver's "Color Space" (0 RGB, 1 YCbCr
+ * 4:2:2, 2 4:4:4, 3 4:2:0), `depth` its bits a colour. 4:2:2 is always 12 on
+ * the link. RGB goes out as 4:4:4: the capture has made YCbCr of it, and the
+ * transmitter's way back to RGB is not a checked one. 4:2:0 only where
+ * HDMI has it (2160p50/60), 4:4:4 elsewhere. Unknown: the driver's own
+ * choice ("\n"), and 0 returned. */
+static inline int tx_attr_input(int space, int depth, const char *name, char *out, size_t len)
+{
+	int fast4k = (!strncmp(name, "2160p", 5) && atoi(name + 5) >= 50) ||
+		     (!strncmp(name, "smpte", 5) && atoi(name + 5) >= 50);
+
+	if (space < 0 || space > 3 || (space != 1 && depth != 8 && depth != 10 && depth != 12)) {
+		snprintf(out, len, "\n");
+		return 0;
+	}
+	if (space == 1)
+		snprintf(out, len, "422,12bit");
+	else
+		snprintf(out, len, "%s,%dbit", space == 3 && fast4k ? "420" : "444", depth);
+	return 1;
+}
+
+/* The same as one number, to tell when an input asks for another output than
+ * the last did (0: not on Bypass). RGB and 4:4:4 are one output. */
+static inline int bypass_key(int bypass, int space, int depth)
+{
+	if (!bypass)
+		return 0;
+	if (space == 0)
+		space = 2;
+	return 1 + (space < 0 ? 0 : (space + 1) * 16 + (space == 1 ? 12 : depth < 0 ? 0 : depth));
+}
+
+/* Bypass: is the input's full colour resolution to be stored (vdin makes 4:2:2
+ * of RGB and 4:4:4 by itself)? Above 1080 lines vdin stores 4:4:4 at 8 bits
+ * only, so a deeper such picture stays 4:2:2 at 10. Not frame packing (`eye`:
+ * its own storage) nor an interlaced input. Measured 2026-12-30: 1080p60 RGB,
+ * the output equal to the stored frame on every sample. */
+static inline int keep_444(int bypass, int space, int depth, int lines, int eye, int interlaced)
+{
+	return bypass && (space == 0 || space == 2) && !eye && !interlaced && (lines <= 1080 || depth == 8);
+}
+
+/* Is an output `wide` (4096 x 2160)? On a 17:9 panel every 2D picture; on
+ * Bypass a picture that is that wide itself, whatever the panel. */
+static inline int out_wide(int bypass, int panel, int src_w, int height)
+{
+	return bypass ? src_w == 4096 && height == 2160 : panel == 1;
+}
+
+/* Must each frame be whole before it is shown? Its own metadata goes out with
+ * it when a standard Dolby Vision picture (`pass`) or an HDR10+ one (`hp_at`:
+ * when its packet was last seen, 0 never) is sent on, and the frames handed
+ * out as they are captured do not have theirs yet (vdin's game mode: the
+ * buffer still says what it said a second before). The packet's flag reads
+ * absent for moments, so it counts for WHOLE_HP_S. */
+#define WHOLE_HP_S 5.0
+static inline int whole_frames(int pass, double hp_at, double t)
+{
+	return pass || (hp_at > 0 && t - hp_at < WHOLE_HP_S);
+}
+
 /* Does vpapi's Source Direct file (the formats sent on as they came, "dv",
  * "hdr10plus" and "hdr10", a space between, or "none") name `word`? */
 static inline int direct_has(const char *text, const char *word)

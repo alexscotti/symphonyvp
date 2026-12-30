@@ -26,6 +26,11 @@
  *   transmitter's own function. The picture is HDR10 and is passed on by the
  *   kernel's own handling.
  *
+ * Every picture (pass_exact, set with Processing on Bypass): the video
+ *   layer's brightness and contrast stage is out of the path (VPP_VADJ1_MISC
+ *   below): it cuts off what is blacker than video black.
+ *
+ *   /sys/module/tonemap/parameters/pass_exact  1: samples below video black are kept
  *   /sys/module/tonemap/parameters/pass_dv     1: a standard Dolby Vision picture goes out as one
  *   /sys/module/tonemap/parameters/pass_hp     1: an HDR10+ input's packets go out with its frames
  *   /sys/module/tonemap/parameters/pass_state  what is being sent
@@ -48,6 +53,9 @@ MODULE_PARM_DESC(pass_dv, "Source Direct: a standard Dolby Vision picture goes o
 static uint pass_hp;
 module_param(pass_hp, uint, 0644);
 MODULE_PARM_DESC(pass_hp, "Source Direct: an HDR10+ input's packets go out with its frames: 1 on, 0 off (default)");
+static uint pass_exact;
+module_param(pass_exact, uint, 0644);
+MODULE_PARM_DESC(pass_exact, "Bypass: samples below video black are kept: 1 on, 0 off (default)");
 static char pass_state[160] = "off";
 module_param_string(pass_state, pass_state, sizeof(pass_state), 0444);
 MODULE_PARM_DESC(pass_state, "Source Direct: what is being sent");
@@ -80,7 +88,7 @@ void aml_write_vcbus(unsigned int reg, unsigned int val);
 #define PASS_AGAIN 48				/* frames between two sendings of an unchanged packet */
 
 static bool dv_on;				/* core 3 is in the path */
-static u32 dv_vadj;				/* VPP_VADJ1_MISC's two bits as they were found */
+static u32 vadj_was;				/* VPP_VADJ1_MISC's two bits as they were found */
 static u32 dv_words;				/* metadata words written last */
 static u32 dv_since;				/* frames since the Dolby packet was sent */
 static unsigned long dv_frames, dv_newest, dv_none, dv_big;
@@ -129,15 +137,31 @@ static void dv_packet(bool on)
 	dev->fresh_tx_vsif_pkt(EOTF_T_DOLBYVISION, RGB_8BIT, &para, false);
 }
 
+/* The brightness and contrast stage out of the path: at the start, and
+ * whenever the kernel turns it on again. */
+static void vadj_off(void)
+{
+	u32 vadj = VSYNC_RD_MPEG_REG(VPP_VADJ1_MISC);
+
+	if (vadj & 3) {
+		vadj_was |= vadj & 3;
+		VSYNC_WR_MPEG_REG(VPP_VADJ1_MISC, vadj & ~3u);
+	}
+}
+
+static void vadj_back(void)
+{
+	if (vadj_was)
+		VSYNC_WR_MPEG_REG(VPP_VADJ1_MISC, VSYNC_RD_MPEG_REG(VPP_VADJ1_MISC) | vadj_was);
+	vadj_was = 0;
+}
+
 static void dv_stop(void)
 {
 	if (!dv_on)
 		return;
 	VSYNC_WR_MPEG_REG(VPP_AMDV_CTRL, VSYNC_RD_MPEG_REG(VPP_AMDV_CTRL) & ~8u);
 	VSYNC_WR_MPEG_REG(CORE3_SWAP0, 0);
-	if (dv_vadj)
-		VSYNC_WR_MPEG_REG(VPP_VADJ1_MISC, VSYNC_RD_MPEG_REG(VPP_VADJ1_MISC) | dv_vadj);
-	dv_vadj = 0;
 	dv_on = false;
 	dv_words = 0;
 	dv_packet(false);
@@ -147,12 +171,8 @@ static void dv_stop(void)
  * values. w x h: the output frame. */
 static void dv_core3(u32 w, u32 h, const u32 *md, u32 n)
 {
-	u32 i, vadj = VSYNC_RD_MPEG_REG(VPP_VADJ1_MISC);
+	u32 i;
 
-	if (vadj & 3) {			/* at the start, and whenever the kernel turns it on again */
-		dv_vadj |= vadj & 3;
-		VSYNC_WR_MPEG_REG(VPP_VADJ1_MISC, vadj & ~3u);
-	}
 	VSYNC_WR_MPEG_REG(CORE3_CLKGATE, 0);
 	VSYNC_WR_MPEG_REG(CORE3 + 0xf2, ((w + 0xc0) << 16) | (h + 0x40 + CORE3_HOLD * 2));
 	VSYNC_WR_MPEG_REG(CORE3 + 0xf3, (w << 16) | h);
@@ -307,6 +327,10 @@ void pass_frame_out(struct vframe_s *vf, u32 seq)
 		hp_frame_out(vf);
 	else
 		hp_stop();
+	if (dv_on || READ_ONCE(pass_exact))
+		vadj_off();
+	else
+		vadj_back();
 	if (said++ % 24)
 		return;
 	if (dv_on)
@@ -342,12 +366,12 @@ void pass_exit(void)
 	if (dv_on) {
 		aml_write_vcbus(VPP_AMDV_CTRL, aml_read_vcbus(VPP_AMDV_CTRL) & ~8u);
 		aml_write_vcbus(CORE3_SWAP0, 0);
-		if (dv_vadj)
-			aml_write_vcbus(VPP_VADJ1_MISC, aml_read_vcbus(VPP_VADJ1_MISC) | dv_vadj);
-		dv_vadj = 0;
 		dv_on = false;
 		dv_packet(false);
 	}
+	if (vadj_was)
+		aml_write_vcbus(VPP_VADJ1_MISC, aml_read_vcbus(VPP_VADJ1_MISC) | vadj_was);
+	vadj_was = 0;
 	hp_stop();
 	if (pkt_again)
 		__symbol_put("vp_pkt_again");

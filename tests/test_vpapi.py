@@ -258,10 +258,48 @@ class StoreTest(unittest.TestCase):
         with open(os.path.join(self.run, 'passing'), 'w') as f:
             f.write('dolby_vision\n')
         self.assertEqual(s.source_direct_view({'present': True, 'dolby_vision': True, 'lldv': False}), 'dolby_vision')
-        # Bypass wins: nothing of ours in the path
-        s.change(lambda d: d['processor'].update(processing='bypass'))
+        # a Compare: nothing of ours in the path
+        s.compare({'seconds': 30})
         self.assertEqual((rd(tm, 'pass_hp'), rd(self.run, 'source_direct')), ('0', 'none'))
         self.assertIsNone(s.source_direct_view({'present': True}))
+        s.compare({'seconds': 0})
+        self.assertEqual(rd(self.run, 'source_direct'), 'dv hdr10plus hdr10')
+
+    def test_bypass_sends_everything_on(self):
+        """Processing on Bypass: Source Direct All with nothing held, whatever
+        the profile and the processor settings say, and those kept."""
+        params, tm = os.path.join(self.tmp.name, 'params'), os.path.join(self.tmp.name, 'tm')
+        for d, names in ((params, ('force_sdr_out', 'hdr10_tm_sel', 'vp_sdr_map', 'super_scaler')),
+                         (tm, ('pass_hp', 'pass_exact', 'gs', 'lookahead', 'aspect_hold'))):
+            os.makedirs(d)
+            for n in names:
+                with open(os.path.join(d, n), 'w') as f:
+                    f.write('N\n' if n == 'super_scaler' else '9\n')
+        s = vpapi.Store(self.settings, self.run, kernel_params=params, tonemap_params=tm)
+        rd = lambda d, n: open(os.path.join(d, n)).read().strip()
+        now = lambda: ([rd(params, n) for n in ('force_sdr_out', 'hdr10_tm_sel', 'vp_sdr_map', 'super_scaler')],
+                       [rd(tm, n) for n in ('pass_hp', 'pass_exact', 'gs', 'lookahead', 'aspect_hold')],
+                       [rd(self.run, n) for n in ('source_direct', 'bypass', 'scaler', 'panel', 'stereo',
+                                                  'output_depth', 'output_format')])
+        s.change(lambda d: (d['processor'].update(screen_mode='ratio', screen_panel='17:9', stereo='2d',
+                                                  super_resolution='on'),
+                            d['profiles'][0].update(output_mode='sdr2020_p3', sdr_input='output', output_depth=12,
+                                                    output_format='422')))
+        on = now()
+        self.assertEqual((on[1][1], on[1][2], on[2][1]), ('0', '1', 'off'))
+        self.assertNotEqual((on[1][3], on[1][4]), ('0', '0'))
+        kept = json.loads(json.dumps(s.data))
+        s.change(lambda d: d['processor'].update(processing='bypass'))
+        self.assertEqual(now(), (['0', '1', '0', '0'], ['1', '1', '0', '0', '0'],
+                                 ['dv hdr10plus hdr10', 'on', 'hardware', '16:9', 'auto', '0', 'auto']))
+        self.assertEqual(vpapi.gamut_of(s.profile())[0], 'bt2020')
+        self.assertEqual(s.source_direct_view({'present': True, 'hdr10plus': True}), 'hdr10plus')
+        self.assertEqual(s.compare({'seconds': 30})['processing'], 'bypass')
+        self.assertEqual(rd(self.run, 'source_direct'), 'dv hdr10plus hdr10', 'a Compare changes nothing')
+        s.compare({'seconds': 0})
+        s.change(lambda d: d['processor'].update(processing='on'))
+        self.assertEqual(now(), on)
+        self.assertEqual(s.data, kept)
 
     def test_source_direct_by_format(self):
         """One format sent on, the others tone mapped as Video Output Format says."""
@@ -1107,11 +1145,12 @@ class ApiTest(unittest.TestCase):
         self.call('PATCH', '/api/processor', {'edid_dv': 'standard', 'edid_mode': 'follow_strict'})
         h = self.call('GET', '/api/source_hints')[1]
         self.assertEqual((h['dolby_vision'], h['dolby_vision_direct']), (None, False))
-        # bypassed: the picture goes on as it arrives, so the metadata must be the usual kind
+        # bypassed: the picture goes on as it arrives, so the metadata must be the usual kind;
+        # which Dolby Vision is the display's own EDID's to say
         self.call('PATCH', '/api/processor', {'edid_mode': 'follow', 'processing': 'bypass', 'stereo': '2d'})
         h = self.call('GET', '/api/source_hints')[1]
         self.assertEqual((h['dolby_vision'], h['dolby_vision_direct'], h['dolby_vision_film'], h['processing'], h['stereo']),
-                         ('standard', False, False, 'bypass', '2d'))
+                         (None, False, False, 'bypass', 'frame_packing'))
 
     def test_patch_undo_and_errors(self):
         pid = self.call('GET', '/api/settings')[1]['profiles'][0]['id']

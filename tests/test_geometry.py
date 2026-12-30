@@ -1057,7 +1057,7 @@ class KernelSettingsTest(unittest.TestCase):
         self.assertEqual(self.read(tm, 'gs'), '1')
         self.store.low_latency({'seconds': 30})
         self.assertEqual(self.store.lookahead_frames(24), 0)
-        self.store.write_kernel(self.store.active())
+        self.store.write_kernel()
         self.assertEqual(chip(), ('gpu', '0'), 'frames stay stored whole: the capture is not started again')
         self.store.low_latency({'seconds': 0})
         self.store.change(lambda d: d['processor'].update(scaler='hardware'))
@@ -1083,11 +1083,11 @@ class KernelSettingsTest(unittest.TestCase):
             f.write('')
         s = vpapi.Store(os.path.join(self.tmp.name, 'settings.json'), self.run, kernel_params=self.params,
                         tonemap_params=os.path.join(self.tmp.name, 'tm'), video_class=self.video, pq_reg=reg)
-        s.write_kernel(s.active())
+        s.write_kernel()
         self.assertEqual(open(reg).read(), 'bw 3e64 0 0 1\n', 'off: the bit the chip starts with is cleared')
         with open(reg, 'w') as f:
             f.write('')
-        s.write_kernel(s.active())
+        s.write_kernel()
         self.assertEqual(open(reg).read(), '', 'written once')
         s.change(lambda d: d['processor'].update(super_resolution='on', edge_smoothing='on'))
         self.assertEqual(open(reg).read(), 'bw 3e64 1 0 1\n')
@@ -1113,6 +1113,31 @@ class KernelSettingsTest(unittest.TestCase):
         put(display_peak=100)
         self.assertEqual(self.read(self.params, 'vp_sdr_oe').split(',')[-1], str(round(4095 * vpapi.sdrmap.pq(100))),
                          'no brighter than the display')
+
+    def test_bypass_places_nothing(self):
+        """Bypass: the whole picture 1:1 whatever the Screen, the manual values
+        and a controller ask; all back with it off. Not in a Compare."""
+        geo = vpapi.Geometry(self.tmp.name, self.run)
+        geo.set({'shift': 0.1, 'zoom': 0.9})
+        scr = vpapi.Screen(self.store, geo, self.run)
+        self.store.change(lambda d: d['processor'].update(screen_mode='ratio', screen_ratio=2.4))
+        scr.set_client({'picture_ratio': 2.39})
+        line = lambda: self.read(self.run, 'geometry')
+        placed = line()
+        self.store.compare({'seconds': 30})
+        scr.refresh()
+        self.assertEqual(line(), placed)
+        self.store.compare({'seconds': 0})
+        self.store.change(lambda d: d['processor'].update(processing='bypass'))
+        scr.refresh()
+        self.assertEqual(line(), 'crop 0.0 0.0 0.0 0.0 window 0.0 0.0 1.0 1.0 stretch 1')
+        self.assertEqual((geo.view()['source'], scr.placements()), ('bypass', []))
+        self.store.change(lambda d: d['processor'].update(screen_mode='off'))
+        scr.refresh()
+        self.assertEqual(geo.view()['zoom'], 1.0, 'the manual values too')
+        self.store.change(lambda d: d['processor'].update(processing='on', screen_mode='ratio'))
+        scr.refresh()
+        self.assertEqual(line(), placed)
 
     def test_bypass_and_compare(self):
         self.assertEqual((self.read(self.params, 'force_sdr_out'), self.read(self.params, 'hdr10_tm_sel')), ('1', '2'))

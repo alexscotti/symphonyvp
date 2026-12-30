@@ -1,0 +1,38 @@
+SymphonyVP: a low latency Dolby Vision picture sent on with its own packet
+
+Low latency Dolby Vision is PQ video the source has mapped for the display,
+told to the display by Dolby's packet with the low latency bit (patch 0002
+has the input side: the frames are labelled PQ / BT.2020 and take the HDR10
+path). Sent on as it came (Source Direct on All, Processing on Bypass),
+tonemap.ko sends the source's own packet through the transmitter's
+function. The kernel would send the HDR packet for the same frames:
+vp_pkt_none (exported, tonemap.ko's) has it send none, as vp_ipt 2 does for
+a standard Dolby Vision picture (patch 0029).
+
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-30 18:44:46
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-30 18:44:46
+@@ -64,6 +64,15 @@
+ EXPORT_SYMBOL_GPL(vp_pkt_again);
+ module_param(vp_pkt_again, uint, 0664);
+ MODULE_PARM_DESC(vp_pkt_again, "\n 1: the display's packets for the picture are sent again at the next frame\n");
++/* SymphonyVP: while set, the display's packets for the VD1 picture are a
++ * client's (tonemap.ko: a low latency Dolby Vision picture sent on as one
++ * goes out with the Dolby packet, and the HDR one this file would send for
++ * its PQ samples must not go with it).
++ */
++uint vp_pkt_none;
++EXPORT_SYMBOL_GPL(vp_pkt_none);
++module_param(vp_pkt_none, uint, 0664);
++MODULE_PARM_DESC(vp_pkt_none, "\n 1: no packets of the kernel's own for the VD1 picture\n");
+ 
+ /* SymphonyVP (force_sdr_out 1, 3 or 4): the layer's output is in BT.2020,
+  * processed as HDR->SDR with the client's own output curve. 4 is 1 with the
+@@ -2611,7 +2620,7 @@
+ 	 * packets are tonemap.ko's (the Dolby one; no HDR one). The format on
+ 	 * record is forgotten, so the first picture after it sends its own.
+ 	 */
+-	if (vp_ipt == 2 && vd_path == VD1_PATH) {
++	if ((vp_ipt == 2 || vp_pkt_none) && vd_path == VD1_PATH) {
+ 		output_format = UNKNOWN_FMT;
+ 		return;
+ 	}

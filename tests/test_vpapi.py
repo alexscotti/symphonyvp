@@ -247,7 +247,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual((rd(params, 'force_sdr_out'), rd(params, 'hdr10_tm_sel'), rd(tm, 'pass_hp'), rd(tm, 'gs')),
                          ('0', '1', '1', '0'))
         self.assertEqual(rd(tm, 'lookahead'), '8')
-        self.assertEqual(rd(self.run, 'source_direct'), 'dv hdr10plus hdr10')
+        self.assertEqual(rd(self.run, 'source_direct'), 'dv hdr10plus hdr10 lldv')
         self.assertEqual(rd(self.run, 'scaler'), 'hardware')      # the chip's storage: 12 bits kept
         self.assertEqual(vpapi.gamut_of(s.active())[0], 'bt2020')
         # what the picture is sent as
@@ -263,7 +263,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual((rd(tm, 'pass_hp'), rd(self.run, 'source_direct')), ('0', 'none'))
         self.assertIsNone(s.source_direct_view({'present': True}))
         s.compare({'seconds': 0})
-        self.assertEqual(rd(self.run, 'source_direct'), 'dv hdr10plus hdr10')
+        self.assertEqual(rd(self.run, 'source_direct'), 'dv hdr10plus hdr10 lldv')
 
     def test_bypass_sends_everything_on(self):
         """Processing on Bypass: Source Direct All with nothing held, whatever
@@ -291,11 +291,11 @@ class StoreTest(unittest.TestCase):
         kept = json.loads(json.dumps(s.data))
         s.change(lambda d: d['processor'].update(processing='bypass'))
         self.assertEqual(now(), (['0', '1', '0', '0'], ['1', '1', '0', '0', '0'],
-                                 ['dv hdr10plus hdr10', 'on', 'hardware', '16:9', 'auto', '0', 'auto']))
+                                 ['dv hdr10plus hdr10 lldv', 'on', 'hardware', '16:9', 'auto', '0', 'auto']))
         self.assertEqual(vpapi.gamut_of(s.profile())[0], 'bt2020')
         self.assertEqual(s.source_direct_view({'present': True, 'hdr10plus': True}), 'hdr10plus')
         self.assertEqual(s.compare({'seconds': 30})['processing'], 'bypass')
-        self.assertEqual(rd(self.run, 'source_direct'), 'dv hdr10plus hdr10', 'a Compare changes nothing')
+        self.assertEqual(rd(self.run, 'source_direct'), 'dv hdr10plus hdr10 lldv', 'a Compare changes nothing')
         s.compare({'seconds': 0})
         s.change(lambda d: d['processor'].update(processing='on'))
         self.assertEqual(now(), on)

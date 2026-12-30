@@ -15,7 +15,8 @@ packet. What the kernel adds:
   packet alone).
 - set_hdr2_v0.c: the block's input matrix, which stays on in a bypass,
   halves P and T about their middle. Core 3 in mode 1 doubles them.
-- vp_pkt_again (exported, tonemap.ko's): the kernel's packets for the
+- vp_pkt_again (exported for GPL modules, as symbol_get takes no other
+  since 5.15.132; tonemap.ko's): the kernel's packets for the
   picture sent again at the next frame, after a client's own packet (the
   Dolby one, an HDR10+ one) ended and took the colorimetry with it.
 
@@ -43,7 +44,7 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
 + * they are sent again at the next frame.
 + */
 +uint vp_pkt_again;
-+EXPORT_SYMBOL(vp_pkt_again);
++EXPORT_SYMBOL_GPL(vp_pkt_again);
 +module_param(vp_pkt_again, uint, 0664);
 +MODULE_PARM_DESC(vp_pkt_again, "\n 1: the display's packets for the picture are sent again at the next frame\n");
  

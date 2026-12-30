@@ -134,6 +134,69 @@ static inline u32 pass_set_l5(u8 *p, u32 size, u32 cap, const u32 *bars)
 	return size + PASS_L5_BLOCK;
 }
 
+/* A low latency Dolby Vision input's packet as the receiver hands it on with
+ * each frame (vdin's tvin_dv_vsif_raw_s: type, version, length, checksum, then
+ * the body): Dolby's OUI 00-D0-46 and its bytes, as the transmitter builds
+ * the same packet from them (hdmitx_set_vsif_pkt). False when it is not that
+ * packet, or does not have the low latency bit. */
+#define PASS_LL_BODY 4		/* the body's place in the raw packet */
+#define PASS_LL_MIN (PASS_LL_BODY + 9)
+struct pass_ll {
+	u8 low_latency, signal, dm_version;	/* the first byte's bits 0, 4-1, 7-5 */
+	u8 tmax_hi, aux_md, backlight, l11;	/* the second's 3-0, 6, 7, 5 */
+	u8 tmax_lo, aux[3];
+	u8 content, sub, white, crf, l11_2, l11_3;	/* with l11: the next four bytes */
+};
+
+static inline bool pass_ll_fields(const u8 *raw, u32 size, struct pass_ll *f)
+{
+	const u8 *b = raw + PASS_LL_BODY;
+
+	memset(f, 0, sizeof(*f));
+	if (!raw || size < PASS_LL_MIN || raw[0] != 0x81 || b[0] != 0x46 || b[1] != 0xd0 || b[2] != 0x00)
+		return false;
+	if (!(b[3] & 1))
+		return false;
+	f->low_latency = 1;
+	f->signal = (b[3] >> 1) & 15;
+	f->dm_version = b[3] >> 5;
+	f->tmax_hi = b[4] & 15;
+	f->l11 = (b[4] >> 5) & 1;
+	f->aux_md = (b[4] >> 6) & 1;
+	f->backlight = b[4] >> 7;
+	f->tmax_lo = b[5];
+	f->aux[0] = b[6];
+	f->aux[1] = b[7];
+	f->aux[2] = b[8];
+	if (f->l11 && size >= PASS_LL_MIN + 4) {
+		f->content = b[9] & 15;
+		f->sub = b[9] >> 4;
+		f->white = b[10] & 15;
+		f->crf = b[10] >> 4;
+		f->l11_2 = b[11];
+		f->l11_3 = b[12];
+	} else {
+		f->l11 = 0;
+	}
+	return true;
+}
+
+/* The ten bytes the transmitter makes of those fields (the body after the
+ * OUI): the source's own. */
+static inline void pass_ll_bytes(const struct pass_ll *f, u8 *b)
+{
+	b[0] = f->low_latency | f->signal << 1 | f->dm_version << 5;
+	b[1] = f->tmax_hi | f->l11 << 5 | f->aux_md << 6 | f->backlight << 7;
+	b[2] = f->tmax_lo;
+	b[3] = f->aux[0];
+	b[4] = f->aux[1];
+	b[5] = f->aux[2];
+	b[6] = f->l11 ? f->content | f->sub << 4 : 0;
+	b[7] = f->l11 ? f->white | f->crf << 4 : 0;
+	b[8] = f->l11 ? f->l11_2 : 0;
+	b[9] = f->l11 ? f->l11_3 : 0;
+}
+
 /* An HDR10+ packet's fields as the transmitter builds a packet from them
  * (hdmitx_set_hdr10plus_pkt): 24 numbers in the order of struct
  * hdr10plus_para. False when the bytes are not a packet hp_parse takes. */

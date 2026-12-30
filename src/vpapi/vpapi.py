@@ -1630,7 +1630,9 @@ class Store:
                     f.write(proc.get('screen_panel', '16:9') + '\n')
                 os.replace(path + '.tmp', path)
             path = os.path.join(self.run_dir, 'source_direct')     # vpin: the formats sent on
-            want = (' '.join(k for k in ('dv', 'hdr10plus', 'hdr10') if k in sends) or 'none') + '\n'
+            # ('lldv': a low latency Dolby Vision input goes out with its own Dolby packet)
+            want = (' '.join(k for k in ('dv', 'hdr10plus', 'hdr10') if k in sends) or 'none') + \
+                (' lldv' if 'rest' in sends else '') + '\n'
             if read_text(path) != want:
                 write_atomic(path, want)
             path = os.path.join(self.run_dir, 'bypass')            # vpin: the input's own mode and colour format out
@@ -1921,8 +1923,9 @@ class Store:
             return None
         if not inp.get('present'):
             return 'none'
-        if (read_text(os.path.join(self.run_dir, 'passing')) or '').strip() == 'dolby_vision':
-            return 'dolby_vision'
+        passing = (read_text(os.path.join(self.run_dir, 'passing')) or '').strip()
+        if passing in ('dolby_vision', 'dolby_vision_ll'):
+            return passing
         other = 'as_input' if 'rest' in sends else 'processed'
         if inp.get('dolby_vision') and not inp.get('lldv'):
             return other                # not passed on (not chosen, or a kernel or module without it)
@@ -2188,13 +2191,18 @@ def input_source(dev='/dev/hdmirx0'):
 
 # vpin: "dolby_vision" while a standard Dolby Vision picture is passed on (Source Direct)
 PASSING = '/run/symphonyvp/passing'
+PASS_STATE = '/sys/module/tonemap/parameters/pass_state'
 
 
 def output_signal():
     # Source Direct passing Dolby Vision on: the transmitter is set for 8-bit
     # 4:4:4 and knows nothing of the packets tonemap.ko sends through it (its
     # report reads SDR, YUV444); what the display is told is Dolby Vision over RGB.
-    passing_dv = (read_text(PASSING) or '').strip() == 'dolby_vision'
+    passing = (read_text(PASSING) or '').strip()
+    passing_dv = passing == 'dolby_vision'
+    # Bypass sending an RGB input on: its samples go through the transmitter's
+    # YCbCr 4:4:4 mode untouched and the display is told RGB (tonemap.ko, pass.c)
+    rgb = (read_text(PASS_STATE) or '').startswith('as it came: colour format 0 ')
     mode = (read_text('/sys/class/display/mode') or '').strip()
     cfg = read_text('/sys/class/amhdmitx/amhdmitx0/config') or ''
     m = re.search(r'Colour depth:\s*(\d+)-bit\s*Colourspace:\s*(\S+)', cfg)
@@ -2202,8 +2210,8 @@ def output_signal():
     eotf = re.search(r'EOTF:\s*(\S+)', cfg)
     cm = re.search(r'Colourimetry:\s*(\S+)', cfg)
     return {'mode': mode or None, 'depth': int(m.group(1)) if m else None,
-            'colour_format': 'RGB' if passing_dv else m.group(2) if m else None,
-            'signal': 'Dolby Vision' if passing_dv else
+            'colour_format': 'RGB' if passing_dv or rgb else m.group(2) if m else None,
+            'signal': 'Dolby Vision' if passing.startswith('dolby_vision') else
                       'SDR' if not eotf or eotf.group(1) == 'SDR' else eotf.group(1),
             'colorimetry': cm.group(1) if cm else None,
             'frame_packing': stereo == '8'}     # RENDER_STEREO_MODE_HARDWAREBASED: 3D frame packing

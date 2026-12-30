@@ -100,7 +100,7 @@ class VpinLogicTest(unittest.TestCase):
         self.check('lldv_after_standard')
 
     def test_bypass(self):
-        self.check('tx_attr_input', 'bypass_key', 'keep_444', 'out_wide', 'whole_frames')
+        self.check('tx_attr_input', 'bypass_key', 'keep_444', 'deep_444', 'raw_input', 'attr_cs', 'told_cs', 'pass_lldv', 'out_wide', 'whole_frames')
 
     def test_source_direct(self):
         self.check('pass_dv')

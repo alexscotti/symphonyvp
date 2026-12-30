@@ -1,0 +1,46 @@
+SymphonyVP: the AVI InfoFrame's colour format and ranges set by a client
+
+Processing on Bypass sends a picture on as it came. An RGB input is stored
+as RGB and goes through the video path untouched, in the transmitter's
+YCbCr 4:4:4 mode, which converts nothing (the transmitter's RGB mode runs
+its own YCbCr to RGB conversion on T7); a full range input, RGB or YCbCr,
+goes through as it is too. The display must then be told what the samples
+are: vp_tx_avi (exported, tonemap.ko's) sets the AVI InfoFrame's colour
+format and its two quantization ranges, as the driver's own Dolby Vision
+path does for its RGB tunnel.
+
+--- a/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_infoframe.c	2026-12-30 18:43:43
++++ b/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_infoframe.c	2026-12-30 18:43:43
+@@ -508,7 +508,32 @@
+ 	}
+ 	hdmi_avi_infoframe_set(info);
+ }
++
++/* SymphonyVP: the AVI InfoFrame's colour format and ranges as a client says
++ * (tonemap.ko, for a picture sent on as it came in: its samples go out
++ * untouched in the transmitter's YCbCr 4:4:4 mode, and the display is told
++ * what they are). cs: 0 RGB, 1 YCbCr 4:2:2, 2 4:4:4, 3 4:2:0; q: 0 default,
++ * 1 limited, 2 full; yq: 0 limited, 1 full; a negative one is left as it is.
++ * One packet for all three. The next mode set puts the driver's own back.
++ */
++void vp_tx_avi(int cs, int q, int yq)
++{
++	struct hdmitx_dev *hdev = get_hdmitx21_device();
++	struct hdmi_avi_infoframe *info;
+ 
++	if (!hdev)
++		return;
++	info = &hdev->infoframes.avi.avi;
++	if (cs >= 0)
++		info->colorspace = cs;
++	if (q >= 0)
++		info->quantization_range = q;
++	if (yq >= 0)
++		info->ycc_quantization_range = yq;
++	hdmi_avi_infoframe_set(info);
++}
++EXPORT_SYMBOL_GPL(vp_tx_avi);
++
+ /* EMP packets is different as other packets
+  * no checksum, the successive packets in a video frame...
+  */

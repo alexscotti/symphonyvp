@@ -127,7 +127,8 @@ class TonemapLogicTest(unittest.TestCase):
         for n in ('pass_words', 'pass_words_round_trip', 'pass_words_limits', 'pass_area_same',
                   'pass_area_shrunk', 'pass_area_cropped', 'pass_area_clipped', 'pass_area_nothing',
                   'pass_l5_rewritten', 'pass_l5_second_payload', 'pass_l5_not_a_payload',
-                  'pass_hp_fields', 'pass_hp_same_bytes', 'pass_hp_bad_sum'):
+                  'pass_hp_fields', 'pass_hp_same_bytes', 'pass_hp_bad_sum',
+                  'pass_ll_same_bytes', 'pass_ll_l11', 'pass_ll_standard_not', 'pass_ll_other_oui'):
             with self.subTest(n):
                 self.check(n)
 

@@ -207,6 +207,8 @@ as Video Output Format says.
   another format than the picture before it. HDR10+ and HDR10 are recognised
   up to about a second after the film starts, so its first moment can still
   be the tone mapped picture (not with All).
+- **Low latency Dolby Vision** is sent on with All: the picture as it came,
+  with the source's own Dolby packet, so the display shows it as Dolby Vision.
 - **What does nothing** for a picture sent on: every tone mapping setting,
   Display Peak and the
   rest of the profile's picture settings, the GPU scaler (the chip resizes)
@@ -237,11 +239,16 @@ All other settings are kept, and are back with Processing on On.
   a picture is shown once each frame is whole, 110 to 165 ms after it arrives
   at 24 frames a second, so that every frame goes out with its own. Any other
   picture is shown as it arrives, within one frame.
-- What cannot be exact: RGB goes out as YCbCr 4:4:4; 4:4:4 and 4:2:0 above 10
-  bits are kept at 10; 4:4:4 above 8 bits and 1080 lines, and all 4:2:0, are kept
-  as 4:2:2; an interlaced picture goes out progressive; a size or
-  rate the display does not list goes out in the nearest one it does; low latency Dolby
-  Vision goes out as HDR10.
+- RGB goes out as RGB and YCbCr as YCbCr, 4:4:4, 4:2:2 or 4:2:0 as it came,
+  full range as full range, with no conversion on the way. Low latency Dolby
+  Vision goes out as low latency Dolby Vision, with the source's own Dolby
+  packet.
+- What cannot be exact: 4:4:4, RGB and 4:2:0 above 10 bits are kept at 10 (the
+  chip captures no more; 4:2:2 keeps its 12); an interlaced picture goes out
+  progressive; a size or rate the display does not list goes out in the
+  nearest one it does.
+- The on-screen menu has wrong colours over an RGB, a full range or a Dolby
+  Vision picture: it is drawn for the usual kind.
 - A Compare is not a Bypass: for its 30 seconds only the tone mapping is left
   out, so that the picture changes at once and stays in its place.
 

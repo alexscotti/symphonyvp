@@ -114,13 +114,65 @@ static inline int bypass_key(int bypass, int space, int depth)
 }
 
 /* Bypass: is the input's full colour resolution to be stored (vdin makes 4:2:2
- * of RGB and 4:4:4 by itself)? Above 1080 lines vdin stores 4:4:4 at 8 bits
- * only, so a deeper such picture stays 4:2:2 at 10. Not frame packing (`eye`:
- * its own storage) nor an interlaced input. Measured 2026-12-30: 1080p60 RGB,
- * the output equal to the stored frame on every sample. */
-static inline int keep_444(int bypass, int space, int depth, int lines, int eye, int interlaced)
+ * of RGB and 4:4:4 by itself)? Not frame packing (`eye`: its own storage) nor
+ * an interlaced input. Measured 2026-12-30: 1080p60 RGB, the output equal to
+ * the stored frame on every sample. */
+static inline int keep_444(int bypass, int space, int lines, int eye, int interlaced)
 {
-	return bypass && (space == 0 || space == 2) && !eye && !interlaced && (lines <= 1080 || depth == 8);
+	(void)lines;
+	return bypass && (space == 0 || space == 2) && !eye && !interlaced;
+}
+
+/* ... and must vdin be asked for 10 bits? Above 1080 lines it stores 4:4:4 at
+ * 8 by its own rule, whatever the input's depth. */
+static inline int deep_444(int keep, int depth, int lines)
+{
+	return keep && lines > 1080 && depth > 8;
+}
+
+/* Bypass: is this input stored with no conversion at all (vdin's matrix off)?
+ * With a kernel that can tell the display what the samples then are (`can`:
+ * tonemap.ko's pass_can, bit 0). An RGB input (`space` 0) only when it is
+ * stored whole (`keep`) and in the order it goes out in (`rgb_order`: the
+ * kernel has vp_rgb_raw); else it is made YCbCr as before. */
+static inline int raw_input(int bypass, int can, int space, int keep, int rgb_order)
+{
+	if (!bypass || !(can & 1))
+		return 0;
+	return space != 0 || (keep && rgb_order);
+}
+
+/* The colour format a transmitter's attr names, as the AVI InfoFrame counts
+ * them: 0 RGB, 1 YCbCr 4:2:2, 2 4:4:4, 3 4:2:0; -1 when it names none (the
+ * driver's own choice). */
+static inline int attr_cs(const char *attr)
+{
+	if (strstr(attr, "rgb"))
+		return 0;
+	if (strstr(attr, "422"))
+		return 1;
+	if (strstr(attr, "444"))
+		return 2;
+	if (strstr(attr, "420"))
+		return 3;
+	return -1;
+}
+
+/* What the display is told the output's samples are (tonemap.ko's pass_cs):
+ * the transmitter's colour format, but RGB for an RGB input that Bypass
+ * stores and sends unconverted (`raw_rgb`) in the transmitter's 4:4:4. */
+static inline int told_cs(int out_cs, int raw_rgb)
+{
+	return raw_rgb && out_cs == 2 ? 0 : out_cs;
+}
+
+/* Is this capture's low latency Dolby Vision picture sent on with the
+ * source's Dolby packet? When the setting asks (Source Direct's "lldv"), the
+ * output's colour format is known (the packet's function tells the display
+ * that too) and tonemap.ko and the kernel can (`can`: pass_can's bit 1). */
+static inline int pass_lldv(int dv, int asked, int cs, int can)
+{
+	return dv == 1 && asked && cs >= 0 && (can & 2);
 }
 
 /* Is an output `wide` (4096 x 2160)? On a 17:9 panel every 2D picture; on

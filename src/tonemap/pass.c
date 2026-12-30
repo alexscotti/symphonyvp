@@ -26,10 +26,26 @@
  *   transmitter's own function. The picture is HDR10 and is passed on by the
  *   kernel's own handling.
  *
+ * Low latency Dolby Vision (pass_ll, set by the capture's starter for such an
+ *   input): the picture is PQ video and goes on as any picture does; the
+ *   source's own Dolby packet goes out with it, through the transmitter's
+ *   function, and the kernel sends no HDR packet of its own meanwhile
+ *   (vp_pkt_none, kernel patch 0033).
+ *
  * Every picture (pass_exact, set with Processing on Bypass): the video
  *   layer's brightness and contrast stage is out of the path (VPP_VADJ1_MISC
- *   below): it cuts off what is blacker than video black.
+ *   below): it cuts off what is blacker than video black. And the samples
+ *   are no longer called full range for the video path, which would make
+ *   limited range of them: they go out as they are, and the display is told
+ *   their range, and that they are RGB when they are (pass_cs, from the
+ *   capture's starter, which has vdin store them unconverted): the AVI
+ *   InfoFrame through the kernel's vp_tx_avi (patch 0032).
  *
+ *   /sys/module/tonemap/parameters/pass_ll     1: a low latency Dolby Vision input's packet goes out
+ *   /sys/module/tonemap/parameters/pass_cs     the output's colour format for the display's packets:
+ *                                              0 RGB, 1 4:2:2, 2 4:4:4, 3 4:2:0, -1 not known
+ *   /sys/module/tonemap/parameters/pass_can    what this kernel can: bit 0 the AVI InfoFrame, bit 1
+ *                                              no packets of its own
  *   /sys/module/tonemap/parameters/pass_exact  1: samples below video black are kept
  *   /sys/module/tonemap/parameters/pass_dv     1: a standard Dolby Vision picture goes out as one
  *   /sys/module/tonemap/parameters/pass_hp     1: an HDR10+ input's packets go out with its frames
@@ -56,6 +72,15 @@ MODULE_PARM_DESC(pass_hp, "Source Direct: an HDR10+ input's packets go out with 
 static uint pass_exact;
 module_param(pass_exact, uint, 0644);
 MODULE_PARM_DESC(pass_exact, "Bypass: samples below video black are kept: 1 on, 0 off (default)");
+static uint pass_ll;
+module_param(pass_ll, uint, 0644);
+MODULE_PARM_DESC(pass_ll, "Source Direct: a low latency Dolby Vision input's packet goes out: 1 on, 0 off (default)");
+static int pass_cs = -1;
+module_param(pass_cs, int, 0644);
+MODULE_PARM_DESC(pass_cs, "the output's colour format for the display's packets: 0 RGB, 1 4:2:2, 2 4:4:4, 3 4:2:0, -1 not known (default)");
+static uint pass_can;
+module_param(pass_can, uint, 0444);
+MODULE_PARM_DESC(pass_can, "what the kernel can: bit 0 the AVI InfoFrame set (vp_tx_avi), bit 1 no packets of its own (vp_pkt_none)");
 static char pass_state[160] = "off";
 module_param_string(pass_state, pass_state, sizeof(pass_state), 0444);
 MODULE_PARM_DESC(pass_state, "Source Direct: what is being sent");
@@ -102,6 +127,19 @@ static u32 hp_since, hp_gone;
 static unsigned long hp_frames, hp_sent;
 
 static uint *pkt_again;				/* the kernel's vp_pkt_again (patch 0029), when it has one */
+static uint *pkt_none;				/* ... vp_pkt_none (patch 0033) */
+static void (*tx_avi)(int cs, int q, int yq);	/* ... vp_tx_avi (patch 0032) */
+
+static bool ll_on;				/* a low latency Dolby packet is being sent */
+static u8 ll_last[10];
+static u32 ll_since, ll_gone;
+static unsigned long ll_frames, ll_sent;
+
+static u32 in_full;				/* the frames taken from vdin are full range (pass_mark) */
+static bool avi_on;				/* the AVI InfoFrame is ours */
+static int avi_cs, avi_full;
+static u32 avi_since;
+static unsigned long avi_sent;
 
 static struct vout_device_s *tx(const struct vinfo_s **vi)
 {
@@ -314,6 +352,125 @@ static void hp_frame_out(struct vframe_s *vf)
 	hp_sent++;
 }
 
+static void ll_stop(void)
+{
+	struct vout_device_s *dev = tx(NULL);
+
+	if (!ll_on)
+		return;
+	ll_on = false;
+	if (pkt_none)
+		WRITE_ONCE(*pkt_none, 0);
+	if (dev && dev->fresh_tx_vsif_pkt)
+		dev->fresh_tx_vsif_pkt(EOTF_T_NULL, YUV422_BIT12, NULL, true);
+	kernel_packets_again();
+}
+
+static void ll_frame_out(struct vframe_s *vf)
+{
+	struct vout_device_s *dev = tx(NULL);
+	int cs = READ_ONCE(pass_cs);
+	struct dv_vsif_para para;
+	struct pass_ll f;
+	u8 now[10];
+
+	if (!dev || !dev->fresh_tx_vsif_pkt || !pkt_none || cs < 0 || cs > 3) {
+		ll_stop();
+		return;
+	}
+	if (!pass_ll_fields(vf->vsif.addr, vf->vsif.addr ? vf->vsif.size : 0, &f)) {
+		/* frames without one: the packet ends after half a second of them */
+		if (ll_on && ++ll_gone >= 12)
+			ll_stop();
+		return;
+	}
+	ll_gone = 0;
+	ll_frames++;
+	pass_ll_bytes(&f, now);
+	if (ll_on && !memcmp(now, ll_last, sizeof(now)) && ++ll_since < PASS_AGAIN)
+		return;
+	memset(&para, 0, sizeof(para));
+	if (f.l11) {
+		para.ver2_l11_flag = 1;
+		para.vers.ver2_l11.low_latency = 1;
+		para.vers.ver2_l11.dobly_vision_signal = f.signal;
+		para.vers.ver2_l11.src_dm_version = f.dm_version;
+		para.vers.ver2_l11.eff_tmax_PQ_hi = f.tmax_hi;
+		para.vers.ver2_l11.auxiliary_MD_present = f.aux_md;
+		para.vers.ver2_l11.backlt_ctrl_MD_present = f.backlight;
+		para.vers.ver2_l11.eff_tmax_PQ_low = f.tmax_lo;
+		para.vers.ver2_l11.auxiliary_runmode = f.aux[0];
+		para.vers.ver2_l11.auxiliary_runversion = f.aux[1];
+		para.vers.ver2_l11.auxiliary_debug0 = f.aux[2];
+		para.vers.ver2_l11.content_type = f.content;
+		para.vers.ver2_l11.content_sub_type = f.sub;
+		para.vers.ver2_l11.intended_white_point = f.white;
+		para.vers.ver2_l11.crf = f.crf;
+		para.vers.ver2_l11.l11_byte2 = f.l11_2;
+		para.vers.ver2_l11.l11_byte3 = f.l11_3;
+	} else {
+		para.vers.ver2.low_latency = 1;
+		para.vers.ver2.dobly_vision_signal = f.signal;
+		para.vers.ver2.src_dm_version = f.dm_version;
+		para.vers.ver2.eff_tmax_PQ_hi = f.tmax_hi;
+		para.vers.ver2.auxiliary_MD_present = f.aux_md;
+		para.vers.ver2.backlt_ctrl_MD_present = f.backlight;
+		para.vers.ver2.eff_tmax_PQ_low = f.tmax_lo;
+		para.vers.ver2.auxiliary_runmode = f.aux[0];
+		para.vers.ver2.auxiliary_runversion = f.aux[1];
+		para.vers.ver2.auxiliary_debug0 = f.aux[2];
+	}
+	WRITE_ONCE(*pkt_none, 1);
+	/* (the function tells the display the colour format and limited range too) */
+	dev->fresh_tx_vsif_pkt(EOTF_T_LL_MODE, cs == 0 ? RGB_10_12BIT : cs == 1 ? YUV422_BIT12 : YUV444_10_12BIT,
+			       &para, false);
+	memcpy(ll_last, now, sizeof(ll_last));
+	ll_since = 0;
+	ll_on = true;
+	ll_sent++;
+}
+
+/* hold.c, as a frame is taken from vdin (interrupt context). With pass_exact
+ * its samples go out as they are: the video path is not to make limited
+ * range of full, so the frame is not called full range for it, and what it
+ * was is kept for the display (avi_frame). Not a standard Dolby Vision
+ * frame, which dvmeta.c labels. */
+void pass_mark(struct vframe_s *vf)
+{
+	if (!READ_ONCE(pass_exact) || !tx_avi || dvmeta_active())
+		return;
+	WRITE_ONCE(in_full, (vf->signal_type >> 25) & 1);
+	vf->signal_type &= ~(1u << 25);
+}
+
+/* The display told what the samples are: RGB or not, and their range. Again
+ * every PASS_AGAIN frames: the kernel writes the packet too, when the
+ * picture's format changes. When it ends, the ranges the driver starts a
+ * mode with (limited); the colour format is the starter's to put back, with
+ * a mode set. */
+static void avi_frame(void)
+{
+	int cs = READ_ONCE(pass_cs), full = READ_ONCE(in_full);
+
+	if (!READ_ONCE(pass_exact) || !tx_avi || dv_on || ll_on || cs < 0 || cs > 3) {
+		if (avi_on && tx_avi && !dv_on && !ll_on)
+			tx_avi(-1, 1, 0);
+		avi_on = false;
+		return;
+	}
+	if (avi_on && cs == avi_cs && full == avi_full && ++avi_since < PASS_AGAIN)
+		return;
+	if (cs == 0)
+		tx_avi(0, full ? 2 : 1, -1);
+	else
+		tx_avi(cs, -1, full ? 1 : 0);
+	avi_on = true;
+	avi_cs = cs;
+	avi_full = full;
+	avi_since = 0;
+	avi_sent++;
+}
+
 /* hold.c, as frame `seq` goes to the video layer (interrupt context). */
 void pass_frame_out(struct vframe_s *vf, u32 seq)
 {
@@ -327,6 +484,11 @@ void pass_frame_out(struct vframe_s *vf, u32 seq)
 		hp_frame_out(vf);
 	else
 		hp_stop();
+	if (READ_ONCE(pass_ll) && !dv_on)
+		ll_frame_out(vf);
+	else
+		ll_stop();
+	avi_frame();
 	if (dv_on || READ_ONCE(pass_exact))
 		vadj_off();
 	else
@@ -341,6 +503,12 @@ void pass_frame_out(struct vframe_s *vf, u32 seq)
 	else if (hp_on)
 		scnprintf(pass_state, sizeof(pass_state), "hdr10+: frames %lu sent %lu: %*phN",
 			  hp_frames, hp_sent, (int)sizeof(hp_last), hp_last);
+	else if (ll_on)
+		scnprintf(pass_state, sizeof(pass_state), "dolby vision low latency: frames %lu sent %lu: %*phN",
+			  ll_frames, ll_sent, (int)sizeof(ll_last), ll_last);
+	else if (avi_on)
+		scnprintf(pass_state, sizeof(pass_state), "as it came: colour format %d %s range, told %lu times",
+			  avi_cs, avi_full ? "full" : "limited", avi_sent);
 	else
 		scnprintf(pass_state, sizeof(pass_state), "off");
 }
@@ -352,11 +520,16 @@ void pass_reset(void)
 	dv_frames = dv_newest = dv_none = dv_big = 0;
 	hp_frames = hp_sent = 0;
 	hp_gone = 0;
+	ll_frames = ll_sent = 0;
+	ll_gone = 0;
 }
 
 void pass_init(void)
 {
 	pkt_again = (uint *)__symbol_get("vp_pkt_again");
+	pkt_none = (uint *)__symbol_get("vp_pkt_none");
+	tx_avi = (void (*)(int, int, int))__symbol_get("vp_tx_avi");
+	pass_can = (tx_avi ? 1 : 0) | (pkt_none ? 2 : 0);
 }
 
 /* The module goes: core 3 out of the path and the packets ended, at once (no
@@ -373,7 +546,19 @@ void pass_exit(void)
 		aml_write_vcbus(VPP_VADJ1_MISC, aml_read_vcbus(VPP_VADJ1_MISC) | vadj_was);
 	vadj_was = 0;
 	hp_stop();
+	ll_stop();
+	if (avi_on && tx_avi)
+		tx_avi(-1, 1, 0);
+	avi_on = false;
 	if (pkt_again)
 		__symbol_put("vp_pkt_again");
 	pkt_again = NULL;
+	if (pkt_none) {
+		WRITE_ONCE(*pkt_none, 0);
+		__symbol_put("vp_pkt_none");
+	}
+	pkt_none = NULL;
+	if (tx_avi)
+		__symbol_put("vp_tx_avi");
+	tx_avi = NULL;
 }

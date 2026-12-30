@@ -141,7 +141,9 @@ those and HLG, SDR and low latency Dolby Vision, `output_mode` then doing
 nothing. The input EDID offers the display's own version of a format chosen,
 or none when the display has none, whatever `edid_mode`, `edid_dv` and
 `edid_hdr10plus` say; with `all` it is the display's own EDID with 4K added.
-`GET /api/status` `source_direct` says what the picture is sent as. Until
+`GET /api/status` `source_direct` says what the picture is sent as
+(`dolby_vision_ll`: a low latency Dolby Vision input, sent on with `all` and
+with `processing` `bypass`, with the source's own Dolby packet). Until
 2026-12-29 this was the `output_mode` `source`: a stored or imported profile
 with it becomes `source_direct` `all`, and a `PATCH` with it is refused),
 `sdr_input` (what an SDR input is sent as: `source`, the default, BT.709 as it
@@ -168,7 +170,8 @@ PROCESSING: `processing`, `on` (the default: the box tone maps) or `bypass`
 in, as soon as it arrives). On `bypass` the box works as with `source_direct`
 `all` and no look-ahead, and nothing is scaled, shifted, cropped or converted:
 the settings for those, `PUT /api/geometry` and `PUT /api/screen` are kept and
-take effect again with `on`. The input EDID is the display's own, with nothing
+take effect again with `on`. An RGB input goes out as RGB (`output`
+`colour_format` `RGB`), a full range one as full range, unconverted. The input EDID is the display's own, with nothing
 added, so switching announces the input again. `GET /api/aspect` reads
 `unavailable`, `geometry` has `source` `bypass`, and `source_direct` in the
 status says what the picture is sent as. (The limits: user guide, Bypass.)

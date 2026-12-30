@@ -370,6 +370,12 @@ static void route_dv_to_video(void)
 static int bypass;		/* as read at this capture's start */
 static int in_space = -1, in_depth;	/* the input's colour space and bits a colour, as the receiver counts them */
 static int bypass_set;		/* the output was last set for this (logic.h, bypass_key) */
+#define PASS_LL "/sys/module/tonemap/parameters/pass_ll"	/* a low latency Dolby Vision input's packet sent on */
+#define PASS_CS "/sys/module/tonemap/parameters/pass_cs"	/* what the display is told the samples are (logic.h, told_cs) */
+#define RGB_RAW "/sys/module/aml_media/parameters/vp_rgb_raw"	/* an RGB input stored as it goes out (kernel patch 0034) */
+#define PASS_CAN "/sys/module/tonemap/parameters/pass_can"	/* bit 0: the AVI InfoFrame (kernel patch 0032), bit 1: 0033 */
+static int out_cs = -1;		/* the colour format the transmitter was last asked for (logic.h, attr_cs) */
+static int cap_ll;		/* this capture's low latency Dolby Vision picture goes out with its packet */
 static int cap_pass;		/* this capture's standard Dolby Vision picture is passed on */
 /* A YCbCr 4:2:2 input's 12 bits (HDMI carries 4:2:2 at 12 whatever the
  * source's depth): "1" has vdin, which stores 10 bits at most, carry it as
@@ -641,15 +647,15 @@ static int set_tx_attr(const char *name, int clear)
 	read_file(OUT_FORMAT, f, sizeof(f));
 	if (cap_pass) {		/* the Dolby Vision tunnel: 8 bits, 4:4:4, and no other way */
 		write_file(TX_ATTR, "444,8bit");
+		out_cs = 2;
 		return 0;
 	}
-	if (bypass && !clear) {
+	if (bypass && !clear)
 		asked = tx_attr_input(in_space, in_depth, name, a, sizeof(a));
-		write_file(TX_ATTR, a);
-		return asked;
-	}
-	asked = tx_attr_string(clear ? 0 : atoi(d), !clear && !strncmp(f, "422", 3), name, a, sizeof(a));
+	else
+		asked = tx_attr_string(clear ? 0 : atoi(d), !clear && !strncmp(f, "422", 3), name, a, sizeof(a));
 	write_file(TX_ATTR, a);
+	out_cs = attr_cs(a);
 	return asked;
 }
 
@@ -1814,11 +1820,29 @@ int main(int argc, char **argv)
 			 * for EVERY input (the test was made with a constant 2205 lines,
 			 * which is frame packing whatever the format): HDR10 and Dolby
 			 * Vision low latency were tone mapped from 8 bits. */
-			write_file("/sys/class/vdin/vdin0/attr", eye ? "color_depth 8" : "color_depth 0");
+			write_file("/sys/class/vdin/vdin0/attr", eye ? "color_depth 8" :
+				   deep_444(keep_444(bypass, in_space, vact, eye, interlaced), in_depth, vact) ?
+				   "color_depth 10" : "color_depth 0");
 			/* Bypass: RGB and 4:4:4 stored as 4:4:4 (its dest_cfmt 2; 0 0: at
 			 * the size it has), else vdin's own rule (logic.h, keep_444) */
-			write_file(VDIN_ATTR, keep_444(bypass, in_space, in_depth, vact, eye, interlaced) ?
-				   "conversion 0 0 2" : "conversion");
+			int can = 0, raw, keep;
+			{
+				char cs[16] = "";
+
+				if (read_file(PASS_CAN, cs, sizeof(cs)) == 0)
+					can = atoi(cs);
+			}
+			/* ... and with a kernel that can tell the display so (patch
+			 * 0032), unconverted: vdin with no matrix at all (its debug
+			 * switch, any number that is no matrix; it is read at a
+			 * capture's start), so RGB stays RGB, full range full and a
+			 * small picture's BT.601 colours as they are */
+			keep = keep_444(bypass, in_space, vact, eye, interlaced);
+			raw = raw_input(bypass, can, in_space, keep, access(RGB_RAW, W_OK) == 0);
+			write_file(VDIN_ATTR, raw ? "manual_change_csc 999" : "manual_change_csc 0");
+			if (access(RGB_RAW, W_OK) == 0)
+				write_file(RGB_RAW, raw && in_space == 0 ? "1" : "0");
+			write_file(VDIN_ATTR, keep ? "conversion 0 0 2" : "conversion");
 			/* the kind of Dolby Vision, the most of three readings (logic.h) */
 			int kind = 0, hdr_on = 0;	/* hdr_on: an HDR10+ or HDR10 picture sent on */
 			char direct[32] = "";
@@ -1855,10 +1879,14 @@ int main(int argc, char **argv)
 				 * device tree's way: its 12 bits are kept, and the chip
 				 * resizes it (logic.h, store_whole). */
 				char sc[16] = "";
-				int gpu;
+				int gpu, plain;
 
 				read_file(SCALER, sc, sizeof(sc));
 				gpu = store_whole(sc, eye, kind, hdr_on);
+				/* ... and a 2160p 4:4:4 picture kept at 10 bits (Bypass): vdin's
+				 * compressed frames of one come out a quarter as bright and
+				 * green (seen 2026-12-31), stored plain they are right */
+				plain = gpu || deep_444(keep_444(bypass, in_space, vact, eye, interlaced), in_depth, vact);
 				{
 					/* vdin decides a capture's compression from the flag it
 					 * had BEFORE this start, and takes the new one for the
@@ -1877,14 +1905,14 @@ int main(int argc, char **argv)
 						read_file(STORED, was, sizeof(was));
 						stored = scaler_gpu(was);
 					}
-					if (stored != gpu) {
+					if (stored != plain) {
 						int sfd = open(STORED, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 
 						/* kept here whether or not the file could be written:
 						 * one more start, never one after another */
-						stored = gpu;
+						stored = plain;
 						if (sfd >= 0) {
-							if (write(sfd, gpu ? "gpu\n" : "hardware\n", gpu ? 4 : 9) < 0)
+							if (write(sfd, plain ? "gpu\n" : "hardware\n", plain ? 4 : 9) < 0)
 								logf_("vpin: %s: %s", STORED, strerror(errno));
 							close(sfd);
 						} else {
@@ -1893,8 +1921,8 @@ int main(int argc, char **argv)
 						start_again = 1;
 					}
 				}
-				write_file(VDIN_ATTR, gpu ? "afbce_flag 0" : "afbce_flag 11");
-				write_file(VDIN_ATTR, gpu ? "double_write 0" : "double_write 1");
+				write_file(VDIN_ATTR, plain ? "afbce_flag 0" : "afbce_flag 11");
+				write_file(VDIN_ATTR, plain ? "double_write 0" : "double_write 1");
 				if (access(TUNNEL_422, W_OK) == 0)
 					write_file(TUNNEL_422,
 						   !gpu && tunnel_422(cap_422, eye, interlaced, src_w, vact) ? "1" : "0");
@@ -1914,6 +1942,8 @@ int main(int argc, char **argv)
 					write_file(PASS_DV, cap_pass ? "1" : "0");
 				{	/* write_file is for sysfs: no create */
 					const char *word = cap_pass ? "dolby_vision\n" : "none\n";
+
+					/* (a low latency one: said after the output is set, below) */
 					int pfd = open(PASSING, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 
 					if (pfd < 0 || write(pfd, word, strlen(word)) != (ssize_t)strlen(word))
@@ -1965,6 +1995,33 @@ int main(int argc, char **argv)
 					fp_eye = fp_gap = 0;
 					logf_("vpin: 3D: the frame packed mode could not be set; 2D (left eye)");
 				}
+			}
+			{
+				/* what the display's packets say (tonemap.ko): the colour
+				 * format, and a low latency Dolby Vision input's own packet */
+				char t[16];
+				int ll_was = cap_ll;
+				int cs = told_cs(out_cs, raw && in_space == 0);
+
+				cap_ll = pass_lldv(kind, direct_has(direct, "lldv"), cs, can) && access(PASS_LL, W_OK) == 0;
+				snprintf(t, sizeof(t), "%d", cs);
+				if (access(PASS_CS, W_OK) == 0)
+					write_file(PASS_CS, t);
+				if (access(PASS_LL, W_OK) == 0)
+					write_file(PASS_LL, cap_ll ? "1" : "0");
+				if (cap_ll || ll_was) {
+					const char *word = cap_ll ? "dolby_vision_ll\n" : cap_pass ? "dolby_vision\n" : "none\n";
+					int pfd = open(PASSING, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+					if (pfd < 0 || write(pfd, word, strlen(word)) != (ssize_t)strlen(word))
+						logf_("vpin: %s: %s", PASSING, strerror(errno));
+					if (pfd >= 0)
+						close(pfd);
+				}
+				if (cap_ll != ll_was)
+					logf_("vpin: Source Direct: %s", cap_ll ?
+					      "a low latency Dolby Vision input goes out as one" :
+					      "no longer a low latency Dolby Vision picture passed on");
 			}
 			early_off(&early);
 			if (ioctl(fd, TVIN_IOC_START_DEC, &parm) < 0) {
@@ -2207,6 +2264,11 @@ int main(int argc, char **argv)
 		ipt_apply(0);		/* not left for whatever is captured next */
 	if (cap_pass && access(PASS_DV, W_OK) == 0)
 		write_file(PASS_DV, "0");
+	if (cap_ll && access(PASS_LL, W_OK) == 0)
+		write_file(PASS_LL, "0");
+	write_file(VDIN_ATTR, "manual_change_csc 0");
+	if (access(RGB_RAW, W_OK) == 0)
+		write_file(RGB_RAW, "0");
 	unlink(PASSING);
 	if (ioctl(fd, TVIN_IOC_CLOSE) < 0)
 		logf_("vpin: TVIN_IOC_CLOSE: %s", strerror(errno));

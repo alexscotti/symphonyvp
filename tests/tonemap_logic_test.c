@@ -959,5 +959,26 @@ int main(void)
 		raw[9] ^= 1;				/* its checksum no longer adds up */
 		CHECK("pass_hp_bad_sum", !pass_hp_fields(raw, &f), "taken");
 	}
+	{	/* a low latency Dolby Vision packet: the bytes the transmitter makes are the source's */
+		u8 raw[32] = { 0x81, 0x01, 0x1b, 0x55, 0x46, 0xd0, 0x00, 0x03 | 2 << 5, 0x8a, 0x37, 1, 2, 3 }, out[10];
+		struct pass_ll f;
+		bool ok = pass_ll_fields(raw, 32, &f);
+
+		pass_ll_bytes(&f, out);
+		CHECK("pass_ll_same_bytes", ok && f.signal == 1 && f.dm_version == 2 && f.backlight && f.tmax_hi == 10 && !f.l11 &&
+		      !memcmp(out, raw + 7, 6) && !out[6] && !out[9], "%d %u %u", ok, f.signal, f.tmax_hi);
+		raw[8] |= 0x20;
+		raw[13] = 0x21; raw[14] = 0x43; raw[15] = 5; raw[16] = 6;
+		ok = pass_ll_fields(raw, 32, &f);
+		pass_ll_bytes(&f, out);
+		CHECK("pass_ll_l11", ok && f.l11 && f.content == 1 && f.sub == 2 && f.white == 3 && f.crf == 4 &&
+		      !memcmp(out, raw + 7, 10), "%d %u", ok, f.l11);
+		raw[7] &= ~1;
+		CHECK("pass_ll_standard_not", !pass_ll_fields(raw, 32, &f), "taken");
+		raw[7] |= 1;
+		raw[5] = 0x0c;
+		CHECK("pass_ll_other_oui", !pass_ll_fields(raw, 32, &f) && !pass_ll_fields(NULL, 0, &f) &&
+		      (raw[5] = 0xd0, !pass_ll_fields(raw, 8, &f)), "taken");
+	}
 	return fails != 0;
 }

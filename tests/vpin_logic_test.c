@@ -79,9 +79,18 @@ int main(void)
 		CHECK("bypass_key", !bypass_key(0, 2, 8) && bypass_key(1, 2, 8) && bypass_key(1, 2, 8) == bypass_key(1, 0, 8) &&
 		      bypass_key(1, 2, 8) != bypass_key(1, 2, 10) && bypass_key(1, 1, 8) == bypass_key(1, 1, 12) &&
 		      bypass_key(1, 1, 12) != bypass_key(1, 2, 12) && bypass_key(1, -1, 0), "%d", bypass_key(1, 2, 8));
-		CHECK("keep_444", keep_444(1, 0, 8, 1080, 0, 0) && keep_444(1, 2, 12, 1080, 0, 0) && keep_444(1, 2, 8, 2160, 0, 0) &&
-		      !keep_444(1, 2, 10, 2160, 0, 0) && !keep_444(1, 1, 12, 1080, 0, 0) && !keep_444(0, 0, 8, 1080, 0, 0) &&
-		      !keep_444(1, 2, 8, 2205, 1080, 0) && !keep_444(1, 2, 8, 540, 0, 1), "%d", 0);
+		CHECK("keep_444", keep_444(1, 0, 1080, 0, 0) && keep_444(1, 2, 1080, 0, 0) && keep_444(1, 2, 2160, 0, 0) &&
+		      !keep_444(1, 1, 1080, 0, 0) && !keep_444(1, 3, 2160, 0, 0) && !keep_444(0, 0, 1080, 0, 0) &&
+		      !keep_444(1, 2, 2205, 1080, 0) && !keep_444(1, 2, 540, 0, 1), "%d", 0);
+		CHECK("deep_444", deep_444(1, 10, 2160) && deep_444(1, 12, 2160) && !deep_444(1, 8, 2160) &&
+		      !deep_444(1, 12, 1080) && !deep_444(0, 12, 2160), "%d", 0);
+		CHECK("raw_input", raw_input(1, 3, 1, 0, 0) && raw_input(1, 1, 0, 1, 1) && !raw_input(1, 1, 0, 1, 0) &&
+		      !raw_input(1, 1, 0, 0, 1) && !raw_input(1, 2, 2, 1, 1) && !raw_input(0, 3, 2, 1, 1), "%d", 0);
+		CHECK("attr_cs", attr_cs("rgb,8bit") == 0 && attr_cs("422,12bit") == 1 && attr_cs("444,10bit") == 2 &&
+		      attr_cs("420,10bit") == 3 && attr_cs("\n") == -1 && attr_cs("10bit") == -1, "%d", attr_cs("\n"));
+		CHECK("told_cs", told_cs(2, 1) == 0 && told_cs(2, 0) == 2 && told_cs(1, 1) == 1 && told_cs(-1, 1) == -1, "%d", 0);
+		CHECK("pass_lldv", pass_lldv(1, 1, 1, 3) && pass_lldv(1, 1, 0, 2) && !pass_lldv(2, 1, 1, 3) &&
+		      !pass_lldv(1, 0, 1, 3) && !pass_lldv(1, 1, -1, 3) && !pass_lldv(1, 1, 1, 1), "%d", 0);
 		CHECK("out_wide", out_wide(0, 1, 1920, 1080) && !out_wide(0, 0, 4096, 2160) && !out_wide(1, 1, 3840, 2160) &&
 		      out_wide(1, 0, 4096, 2160) && !out_wide(0, -1, 4096, 2160), "%d", 0);
 		CHECK("whole_frames", whole_frames(1, 0, 100) && !whole_frames(0, 0, 100) && whole_frames(0, 98, 100) &&

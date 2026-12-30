@@ -1,0 +1,51 @@
+SymphonyVP: an RGB HDMI input stored in the order it goes out in
+
+Processing on Bypass sends an RGB input on as RGB, unconverted: vdin's
+matrix is off (its manual_change_csc switch) and the frames go through the
+video path and the transmitter's YCbCr 4:4:4 mode untouched, the display
+told they are RGB (patch 0032). The receiver hands R G B to vdin in the
+order its RGB to YCbCr matrix takes them; the path after it carries Y Cb Cr,
+which HDMI sends on the channels of G B R. aml_media parameter vp_rgb_raw
+(default 0, read at a capture's start; vpin sets it for each input) has
+vdin0 store an RGB HDMI input as G B R.
+
+Measured on the Cube 2026-12-31 (1080p60 limited RGB, the output pictured
+ahead of the transmitter and compared with the same screen through the
+matrix path): as stored, red was where Y goes out; with the three switched
+(VDIN_COM_CTRL0 bits 11-6 written by hand) green is, blue where Cb and red
+where Cr, each sample equal to the stored one.
+
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-30 19:11:58
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2026-12-30 19:11:58
+@@ -72,6 +72,19 @@
+ static bool vp_vdin_12bit;
+ module_param(vp_vdin_12bit, bool, 0644);
+ MODULE_PARM_DESC(vp_vdin_12bit, "\n store HDMI 4:2:2 input at 12 bits (compressed frames)\n");
++
++/* SymphonyVP: an RGB HDMI input stored as it is, to go out as RGB again
++ * (Processing on Bypass; vpin sets it for such an input, with vdin's matrix
++ * off). The receiver hands the three colours over in the order vdin's RGB to
++ * YCbCr matrix takes them, R G B, and the video path and the transmitter
++ * carry Y Cb Cr, which HDMI sends where it sends G B R. With this set they
++ * are stored G B R, so each goes out as itself. Read at a capture's start.
++ * Measured on the Cube 2026-12-31 (1080p60 RGB, the output ahead of the
++ * transmitter: as stored, R where Y is; with the three switched, G there).
++ */
++static uint vp_rgb_raw;
++module_param(vp_rgb_raw, uint, 0664);
++MODULE_PARM_DESC(vp_rgb_raw, "\n an RGB HDMI input stored in the order HDMI sends Y Cb Cr: 1 on, 0 off\n");
+ MODULE_PARM_DESC(cm_enable, "cm_enable");
+ 
+ static bool rgb_info_enable;
+@@ -1312,6 +1325,11 @@
+ 		if (devp->set_canvas_manual == 1) {
+ 			vdin_data_bus_0 = VDIN_MAP_RCR;
+ 			vdin_data_bus_1 = VDIN_MAP_BPB;
++			vdin_data_bus_2 = VDIN_MAP_Y_G;
++		} else if (vp_rgb_raw && IS_HDMI_SRC(port) && devp->index == 0) {
++			/* SymphonyVP: G B R */
++			vdin_data_bus_0 = VDIN_MAP_BPB;
++			vdin_data_bus_1 = VDIN_MAP_RCR;
+ 			vdin_data_bus_2 = VDIN_MAP_Y_G;
+ 		}
+ 		break;

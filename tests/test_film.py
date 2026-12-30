@@ -42,6 +42,33 @@ RUN = r'''async o => {
 }'''
 
 
+# One jump of the light, an ordinary video at 60 frames a second, a camera that
+# takes some of the change back, a projector whose own refresh flickers.
+JUMP = r'''async o => {
+  const m = await import('/film.js');
+  let seed = o.seed; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const flips = [], W = 64, H = 36, f = { w: W, h: H, t: [], px: [] };
+  for (let i = 0, w = 100, low = 1; i < 12; i++) { flips.push([low, w, -90, o.rate]); w += 6 + .1 * (rnd() - .5); low ^= 1; }
+  const shown = flips.map(([low, w]) => [low, Math.ceil((w + .004) * o.rate * .999) / (o.rate * .999)]), wait = .5 / o.rate;
+  let light = 1, gain = 1;
+  for (let at = 97; at < 100 + 12 * 6 - 1; at += 1 / 60) {
+    let L = 1, st = 0;
+    flips.forEach(([low, w], i) => {
+      if (at >= shown[i][1]) st = low;
+      const e = w + wait + (low ? o.down : o.up) / 1000, a = Math.min(1, Math.max(0, (at - e) / .06 + .5));
+      L += ((low ? .5 : 1) - L) * a;
+    });
+    light = L; gain += (Math.pow(light, -.5) - gain) / 60 / .4;
+    const beat = 1 + o.flicker * Math.sin(2 * Math.PI * o.rate * .999 * at) + .5 * o.flicker * Math.sin(4 * Math.PI * o.rate * .999 * at + 1);
+    const p = new Uint8Array(W * H * 3), c = st ? [.01, .16, .95] : [.6, .19, .01];
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const scr = x > 10 && x < 56 && y > 8 && y < 33, pat = x > 23 && x < 42 && y > 15 && y < 26;
+      for (let q = 0; q < 3; q++) p[3 * (y * W + x) + q] = Math.min(255, Math.max(0, Math.pow((pat ? c[q] : scr ? .27 : .012 * c[q]) * light * gain * beat, 1 / 2.2) * 255 + 3 * (rnd() - .5)));
+    }
+    f.t.push((at - 97) * 1000); f.px.push(p);
+  }
+  return m.analyseJump(f, flips);
+}'''
 LEVELS = r'''async o => {
   const m = await import('/film.js');
   let seed = o.seed; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -119,6 +146,18 @@ class FilmTest(unittest.TestCase):
         self.assertAlmostEqual(r['up']['start'], up, delta=within)
         self.assertAlmostEqual(r['down']['rise'], rise, delta=20)
         self.assertAlmostEqual(r['down']['unit'], 250, delta=12)
+
+    def test_one_jump_at_60_and_at_24_hz(self):
+        for o in (dict(rate=60, down=35, up=35, flicker=0), dict(rate=60, down=65, up=-20, flicker=.02),
+                  dict(rate=24, down=-60, up=-60, flicker=.15), dict(rate=24, down=20, up=-40, flicker=.25)):
+            r = self.page.evaluate(JUMP, dict(o, seed=5))
+            self.assertIsNotNone(r, o)
+            self.assertAlmostEqual(r['down']['mid'], o['down'], delta=20, msg=(o, r))
+            self.assertAlmostEqual(r['up']['mid'], o['up'], delta=20, msg=(o, r))
+            self.assertAlmostEqual(r['delay'], -90 + (o['down'] + o['up']) / 2 - 25, delta=15, msg=(o, r))
+
+    def test_steps_are_not_one_jump(self):
+        self.assertIsNone(self.page.evaluate(RUN.replace('m.analyseFilm(', 'm.analyseJump('), dict(secs=60, skip=0, slow=1, down=35, up=35, rise=100, expose=1, still=False, other=False)))
 
     def test_every_frame(self):
         r = self.film()

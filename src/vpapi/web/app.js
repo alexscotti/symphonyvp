@@ -3,7 +3,7 @@
 // Every setting is drawn from /api/schema; every change applies at once (Undo is
 // the safety net); live data comes from /api/live and stops while the tab is hidden.
 
-import { analyseFilm, analyseLevels, readFilm } from './film.js';
+import { analyseFilm, analyseJump, analyseLevels, JUMP_RAMP, readFilm } from './film.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
@@ -65,7 +65,7 @@ const fmtNits = n => n >= 100 ? Math.round(n).toLocaleString() : n >= 10 ? n.toF
 // ---- pages ---------------------------------------------------------------------
 function showPage() {
   const page = (location.hash || '#dashboard').slice(1);
-  state.page = ['dashboard', 'tune', 'profiles', 'setup', 'display', 'recorder', 'system', 'edid'].includes(page) ? page : 'dashboard';
+  state.page = ['dashboard', 'tune', 'profiles', 'setup', 'display', 'light', 'recorder', 'system', 'edid'].includes(page) ? page : 'dashboard';
   for (const s of document.querySelectorAll('.page')) s.hidden = s.id !== `page-${state.page}`;
   for (const a of document.querySelectorAll('nav a')) a.classList.toggle('active', a.dataset.page === (state.page === 'edid' ? 'setup' : state.page));
   if (state.page === 'edid') edEnter();
@@ -79,7 +79,8 @@ function render() {
   if (state.page === 'profiles') renderProfiles();
   if (state.page === 'setup') renderSetup();
   if (state.page === 'system') renderSystem();
-  if (state.page === 'display') { loadPattern(); loadOsd(); loadTiming(); }
+  if (state.page === 'display') { loadPattern(); loadOsd(); }
+  if (state.page === 'light') { loadTiming(); loadScreen(); }
   if (state.page === 'recorder') { loadRecord(); if (state.replay) drawReplay(state.replay); }
 }
 
@@ -186,7 +187,7 @@ async function showPattern(body) {
   try { renderPattern(await api('PUT', '/api/pattern', body)); } catch (err) { toast(err.message); }
 }
 
-// Light timing (Display page): the light_timing pattern, and Light Delay set while it runs.
+// Light timing (Projector page): the light_timing pattern, and Light Delay set while it runs.
 async function loadTiming() {
   try { renderTiming(await api('GET', '/api/light')); } catch { /* the box is not answering */ }
 }
@@ -254,15 +255,41 @@ async function measureVideo(file) {
     const { flips, delay_ms } = await api('GET', '/api/light');
     if (!flips?.length) throw new Error('The box has no test to compare with: press Run the phone test, then record it.');
     const film = await readFilm($('#lv-video'), file, (part, text) => { $('#lv-bar').value = part * 100; $('#lv-msg').textContent = text; }, tapToRead('#lv'));
+    const jump = analyseJump(film, flips), rate = flips[0][3] || 60;
+    if (jump) { renderJump(jump, rate); return; }
+    // not one jump: a light that goes in steps, or one that travels
     const r = analyseFilm(film, flips), own = state.settings.processor.light_delay;
     // the setting is for 60 Hz: what the frame rate makes of it is taken off again
     renderMeasured({ ...r, set: Math.round((r.delay - ((delay_ms ?? own) - own)) / 5) * 5 });
-  } catch (err) { $('#lv-error').textContent = err.message; show('#lv-error', true); }
-  show('#lv-work', false);
-  $('#lv-file').disabled = false;
+  } catch (err) { $('#lv-error').textContent = err.message; show('#lv-error', true); } finally {
+    show('#lv-work', false);
+    $('#lv-file').disabled = false;
+  }
+}
+
+/** The light in one jump: this rate's delay is kept, and with another's gives all rates'. */
+function renderJump(r, rate) {
+  const runs = { ...timingRuns(), [rate]: r.delay }, both = Object.keys(runs).length > 1, p = state.settings.processor;
+  localStorage.setItem('lightRuns', JSON.stringify(runs));
+  const { frames, delay } = timingOf(runs, p.light_delay_frames), from = v => `${Math.abs(v)} ms ${v < 0 ? 'before' : 'after'} the colour`;
+  kv($('#lv-info'), [['Video', `${Math.round(r.fps)} frames a second read, at ${rate} Hz`], ['Closing', `${from(r.down.mid)} (${r.down.n} seen)`], ['Opening', `${from(r.up.mid)} (${r.up.n} seen)`],
+    ['Light Delay at 60 Hz', `${delay} ms`], ['Projector Picture Delay', both ? `${frames} frames` : `${frames || 'not known'}: measure at a second frame rate, 24 and 60 Hz are best`]]);
+  $('#lv-chart').closest('.viz-root').hidden = true;
+  $('#lv-result').hidden = false;
+  const use = $('#lv-use'), j = state.jvc, slack = Math.round(((j?.config?.open_slack_ms || 0) + r.slack) / 5) * 5;
+  use.textContent = both ? `Use ${delay} ms and ${frames} frames` : `Use ${delay} ms`;
+  use.disabled = false;
+  use.onclick = async () => {
+    if (!await lightSettings({ light_delay: delay, light_delay_frames: frames, light_ramp: JUMP_RAMP }, 'Set')) return;
+    use.disabled = true;
+    // Closing from full light later than opening: told to the box's own controller.
+    if (j && (j.network !== 'off' || j.kind) && r.slack > 60) await jvcPut({ open_slack_ms: Math.min(2000, slack) }, 'Set');
+  };
+  renderRuns();
 }
 
 function renderMeasured(r) {
+  $('#lv-chart').closest('.viz-root').hidden = false;
   const ms = v => `${Math.round(v)} ms`;
   const line = x => x && `the light starts ${ms(Math.abs(x.start))} ${x.start > 0 ? 'after' : 'before'} the colour` +
     (x.smooth ? `, one smooth move of ${ms(x.rise)}` : `, in steps of ${ms(x.rise)}${x.unit ? `, ${ms(x.unit)} apart` : ''}`) +
@@ -328,13 +355,14 @@ function renderLevels(r) {
   $('#ll-table').replaceChildren(el('tr', {}, ...['Position', 'Measured', 'In use', 'Difference'].map(h => el('th', {}, h))),
     ...r.rows.map(x => el('tr', {}, el('td', {}, String(x.position)), el('td', {}, pct(x.share)), el('td', {}, pct(x.now)),
       el('td', {}, x.now == null ? '' : `${x.share >= x.now ? '+' : '\u2212'}${Math.abs(100 * (x.share / x.now - 1)).toFixed(1)} %`))));
-  $('#ll-note').textContent = `Known to within about ${(100 * r.sure).toFixed(1)} %; the largest difference is ${(100 * r.off).toFixed(1)} %. ${r.warn.join(' ')}`;
+  $('#ll-note').textContent = `Known to within about ${(100 * r.sure).toFixed(1)} %; the largest difference is ${(100 * r.off).toFixed(1)} %. ${r.warn.join(' ')}`
+    + (r.limit == null ? '' : ` A second iris was seen past ${r.limit}: it is used for a black picture only.`);
   const use = $('#ll-use');
   use.disabled = false;
   use.onclick = async () => {
     use.disabled = true;
     try {
-      let lt = await api('PUT', '/api/light/table', { shares: r.rows.map(x => x.share) });
+      let lt = await api('PUT', '/api/light/table', { shares: r.rows.map(x => x.share), ...(r.limit == null ? {} : { fast_limit: r.limit }) });
       for (let i = 0; i < 20 && !lt.table?.taken; i++) { await new Promise(ok => setTimeout(ok, 1000)); lt = await api('GET', '/api/light'); }
       toast(lt.table?.taken ? 'The controller has taken the new levels' : 'The controller has not taken the levels: is it running and up to date?');
       use.disabled = !!lt.table?.taken;
@@ -811,37 +839,112 @@ async function loadScreen() {
   try { state.screen = await api('GET', '/api/screen'); } catch { state.screen = null; }
   try { state.light = await api('GET', '/api/light'); } catch { state.light = null; }
   try { state.jvc = await api('GET', '/api/light/projector'); } catch { state.jvc = null; }
-  if (state.page === 'setup') { renderScreen(); renderJvc(); }
+  if (state.page === 'setup' || state.page === 'light') renderScreen();
+  if (state.page === 'light') renderLight();
 }
 
-// The box's own control of a JVC projector's light. What is typed stays until it is saved.
-function renderJvc() {
-  const j = state.jvc;
-  $('#lj').hidden = !j;
-  if (!j) return;
-  if (!state.jvcEdited) {
-    $('#lj-net').value = ['off', 'auto'].includes(j.network) ? j.network : 'host';
-    $('#lj-host').value = ['off', 'auto'].includes(j.network) ? '' : j.network;
-    $('#lj-pw').value = '';
-  }
-  $('#lj-pw').placeholder = j.has_password ? 'set (type a new one, or a space for none)' : 'none';
-  $('#lj-host-row').hidden = $('#lj-net').value !== 'host';
-  $('#lj-pw-row').hidden = $('#lj-net').value === 'off';
+// The Projector page: the steps, in order, and what is still to do.
+function lightClass() { return state.jvc?.class || state.light?.device || null; }
+
+function renderLight() {
+  const j = state.jvc, lt = state.light, p = state.settings.processor, other = lt && !lt.controller && lt.device;
   const now = { none: 'Not in use', silent: 'No projector answers', standby: 'The projector is not on', ready: 'Ready: connects when the light is wanted',
-    driving: 'Drives the light', holding: 'Holds the light for the level test' }[j.state] || j.state;
-  kv($('#lj-info'), [['Now', now + (j.note ? ` (${j.note})` : '')], ...(j.model ? [['Projector', `${j.model} at ${j.port || 'an address not known now'}`]] : []),
-    ...(j.state !== 'none' && !j.calibrated ? [['Light table', 'None yet: measure the light at each step (Display, Light timing)']] : [])]);
+    driving: 'Drives the light', holding: 'Holds the light for the level test' };
+  const net = j && j.network !== 'off', used = net || j?.kind === 'serial';
+  $('#lj').hidden = !j;
+  $('#lj-off').hidden = !net;
+  $('#lj-pw').placeholder = j?.has_password ? 'set (type a new one, or a space for none)' : 'none';
+  if (j) {
+    kv($('#lj-info'), [['Now', used ? (now[j.state] || j.state) + (j.note ? ` (${j.note})` : '') : other ? 'Another controller sets the light' : 'Not connected'],
+      ...(used && j.model ? [['Projector', `${j.preset?.name || j.model}${j.port ? ` at ${j.port}` : ''}`]] : []),
+      ...(net && j.mac ? [['Followed', 'by its hardware address: found again when its address changes']] : [])]);
+  }
+  const cls = lightClass(), on = p.light_mode === 'on', runs = timingRuns(), rates = Object.keys(runs);
+  const table = j?.calibrated || (other && lt.applied != null);
+  $('#pl-laser').hidden = cls === 'iris';
+  $('#pl-use-iris').hidden = cls === 'laser';
+  $('#pl-use-laser').hidden = cls === 'iris';
+  $('#pl-preset').hidden = !(used && j.preset);
+  if (used && j.preset) {
+    $('#pl-preset-text').textContent = `Measured on a ${j.preset.name}: the light at each step, its limits and its timing. A good start, and you can stop here; ` +
+      'steps 3 and 4 measure your own, which differs a little.';
+  }
+  const suits = on && (cls === 'laser' || (p.light_speed === 'slowest' && p.light_dark <= 60)) && (p.lookahead_unit === 'frames' ? p.lookahead >= 12 : false);
+  const tick = (ok, yes, no) => (ok ? `\u2713 ${yes}` : no);
+  kv($('#pl-steps'), [
+    ['1. Connect', tick(used && !['silent', 'none'].includes(j.state), 'Projector chosen', '') || tick(other, `Another controller sets the ${lt?.device || 'light'}`, 'To do')],
+    ['2. Settings', tick(suits, 'Set', on ? 'On, with settings of your own' : 'To do')],
+    ['3. Light at each step', tick(table, 'Known', 'To do')],
+    ['4. Timing', tick(p.light_delay_frames > 0, `Light Delay ${p.light_delay} ms at 60 Hz, picture ${p.light_delay_frames} frames late`,
+      rates.length === 1 ? `Measured at ${rates[0]} Hz; one more rate to do` : 'To do')],
+  ]);
+  renderRuns();
 }
 
-async function saveJvc() {
-  const how = $('#lj-net').value, pw = $('#lj-pw').value, body = { network: how === 'host' ? $('#lj-host').value.trim() : how };
+async function jvcFind(address) {
+  const msg = $('#lj-msg'), pw = $('#lj-pw').value, body = {};
+  if (address) body.address = address;
   if (pw) body.password = pw.trim();
+  $('#lj-find').disabled = $('#lj-try').disabled = true;
+  msg.hidden = false; msg.textContent = 'Looking for projectors. This takes up to 20 seconds.';
   try {
-    state.jvc = await api('PUT', '/api/light/projector', body);
-    state.jvcEdited = false;
-    toast('Saved');
-  } catch (err) { toast(err.message); }
-  renderJvc();
+    const { found, error } = await api('POST', '/api/light/projector/find', body);
+    msg.textContent = error || (found.length ? (found.length > 1 ? 'Choose the one this box is connected to.' : 'Is this yours?')
+      : 'No JVC projector was found on this network. Is it plugged in, on the same network as the box, and is its network control on?');
+    $('#lj-found').replaceChildren(...(found.length ? [el('tr', {}, ...['Projector', 'Address', 'State', ''].map(h => el('th', {}, h)))] : []),
+      ...found.map(x => el('tr', {}, el('td', {}, x.name || x.model || 'JVC'), el('td', {}, x.address),
+        el('td', {}, x.error || (x.power ? `On${x.class ? `, ${x.class}` : ''}` : 'In standby')),
+        el('td', {}, el('button', { class: 'btn primary', onclick: () => jvcUse(x, address, pw) }, 'Use this one')))));
+  } catch (err) { msg.textContent = err.message; }
+  $('#lj-find').disabled = $('#lj-try').disabled = false;
+}
+
+// Found on the LAN: followed by its MAC address. An address given by hand stays.
+async function jvcUse(x, address, pw) {
+  const body = address ? { network: address, mac: '' } : { network: 'auto', mac: x.mac || '' };
+  if (pw) body.password = pw.trim();
+  if (await jvcPut(body, 'This projector is used')) {
+    $('#lj-found').replaceChildren(); $('#lj-msg').hidden = true; $('#lj-pw').value = '';
+  }
+}
+
+async function jvcPut(body, said) {
+  try { state.jvc = await api('PUT', '/api/light/projector', body); toast(said); } catch (err) { toast(err.message); return false; }
+  loadScreen();
+  return true;
+}
+
+async function lightSettings(body, said) {
+  try { state.settings = await api('PATCH', '/api/processor', body); toast(said); } catch (err) { toast(err.message); return false; }
+  render(); loadScreen();
+  return true;
+}
+
+const LIGHT_START = { light_mode: 'on', light_deep: 'on', light_ramp: 50, lookahead_unit: 'frames', lookahead: 24 };
+
+async function useLaser() {
+  const lo = Number($('#pl-lo').value), hi = Number($('#pl-hi').value);
+  if ($('#pl-lo').value === '' || $('#pl-hi').value === '' || !(lo < hi)) return toast('Give the lowest and the highest value of its laser setting first.');
+  if (await jvcPut({ class: 'laser', range: [lo, hi] }, 'Set')) lightSettings({ ...LIGHT_START, light_speed: 'slow', light_dark: 100 }, 'Set for a laser');
+}
+
+// The timing measured at each frame rate, kept in this browser until both are there.
+function timingRuns() { try { return JSON.parse(localStorage.getItem('lightRuns') || '{}'); } catch { return {}; } }
+
+/** Light Delay (for 60 Hz) and the picture's delay in frames, from what was
+ *  measured at one rate or more. One rate says nothing of the frames. */
+function timingOf(runs, framesNow) {
+  const ms = r => 1000 / r, at = Object.entries(runs).map(([r, d]) => [Number(r), d]).sort((a, b) => a[0] - b[0]);
+  let frames = framesNow;
+  const [a, b] = [at[0], at[at.length - 1]];
+  if (at.length > 1 && ms(a[0]) - ms(b[0]) > 5) frames = Math.min(8, Math.max(0, Math.round((b[1] - a[1]) / (ms(a[0]) - ms(b[0])))));
+  const delay = at.reduce((s, [r, d]) => s + d + frames * (ms(r) - ms(60)), 0) / at.length;
+  return { frames, delay: Math.max(-500, Math.min(1000, 5 * Math.round(delay / 5))) };
+}
+
+function renderRuns() {
+  const runs = timingRuns(), rates = Object.keys(runs);
+  kv($('#lv-runs'), rates.map(r => [`At ${r} Hz`, `${Math.round(runs[r])} ms`]));
 }
 
 function renderScreen() {
@@ -854,7 +957,7 @@ function renderScreen() {
   const sc = lt?.controller;
   const scText = sc && `${sc.model || 'a JVC'} ${sc.kind === 'network' ? `at ${sc.port}` : 'on the box\'s serial adaptor'}: ` + ({
     standby: 'the projector is not on', ready: 'ready', driving: 'driven by the box', holding: 'held for the level test',
-  }[sc.state] || sc.state) + (sc.calibrated ? '' : '; no light table yet (Display, Light timing: measure the light at each step)')
+  }[sc.state] || sc.state) + (sc.calibrated ? '' : '; no light table yet (step 3)')
     + (sc.note ? ` (${sc.note})` : '');
   kv($('#light-info'), [
     ...(sc ? [['Controller', scText]] : []),
@@ -1148,6 +1251,7 @@ async function main() {
     try { state.edid = await api('DELETE', '/api/edid/custom'); renderEdid(); } catch (err) { toast(err.message); }
   });
   setInterval(() => { if (!document.hidden && state.page === 'setup') { loadEdid(); loadScreen(); loadRemote(); } }, 3000);
+  setInterval(() => { if (!document.hidden && state.page === 'light') loadScreen(); }, 3000);
   setInterval(() => { if (!document.hidden && state.page === 'system' && !state.updating) loadUpdate(); }, 3000);
   $('#rec-start').addEventListener('click', async () => {
     try { await api('POST', '/api/record', { seconds: Number($('#rec-seconds').value) }); loadRecord(); } catch (err) { toast(err.message); }
@@ -1175,8 +1279,15 @@ async function main() {
     if (!await confirmDialog(`Delete the area "${state.osdArea}"? A controller showing text in it gets an error.`, 'Delete')) return;
     try { state.osdArea = null; renderOsd(await api('DELETE', `/api/osd/areas/${encodeURIComponent($('#osd-area').value)}`)); } catch (err) { toast(err.message); }
   });
-  for (const id of ['#lj-net', '#lj-host', '#lj-pw']) $(id).addEventListener('input', () => { state.jvcEdited = true; renderJvc(); });
-  $('#lj-save').addEventListener('click', saveJvc);
+  $('#lj-find').addEventListener('click', () => jvcFind(null));
+  $('#lj-try').addEventListener('click', () => { const a = $('#lj-host').value.trim(); if (a) jvcFind(a); });
+  $('#lj-off').addEventListener('click', () => jvcPut({ network: 'off' }, 'The network is no longer used'));
+  $('#pl-use-iris').addEventListener('click', () => lightSettings({ ...LIGHT_START, light_speed: 'slowest', light_dark: 60 }, 'Set for an iris'));
+  $('#pl-use-laser').addEventListener('click', useLaser);
+  $('#pl-use-preset').addEventListener('click', async () => {
+    const q = state.jvc.preset;
+    if (await jvcPut(q.config, 'Set')) lightSettings(q.settings, 'The measured values are used');
+  });
   $('#lt-start').addEventListener('click', async () => {
     await showPattern({ kind: 'light_timing', every_s: Number($('#lt-every').value), low: Number($('#lt-low').value) });
     loadTiming();
@@ -1198,7 +1309,7 @@ async function main() {
   $('#lt-delay').addEventListener('change', e => { setTiming(e.target.value); e.target.value = timingDelay(); });
   $('#lt-less').addEventListener('click', () => setTiming(timingDelay() - 5));
   $('#lt-more').addEventListener('click', () => setTiming(timingDelay() + 5));
-  setInterval(() => { if (!document.hidden && state.page === 'display') loadTiming(); }, 1000);
+  setInterval(() => { if (!document.hidden && state.page === 'light') loadTiming(); }, 1000);
   $('#pat-stop').addEventListener('click', async () => { renderPattern(await api('DELETE', '/api/pattern').catch(() => null)); });
   $('#sys-reboot').addEventListener('click', async () => {
     if (!await confirmDialog('Restart the box? The picture stops for about a minute.', 'Restart')) return;

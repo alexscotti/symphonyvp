@@ -577,7 +577,7 @@ class NetWireTest(unittest.TestCase):
         arp = ('IP address HW type Flags HW address Mask Device\n'
                '192.0.2.40 0x1 0x2 E0:DA:DC:01:02:03 * eth0\n192.0.2.7 0x1 0x2 00:80:88:01:02:03 * eth0\n'
                '192.0.2.9 0x1 0x2 00:11:22:01:02:03 * eth0\n198.51.100.4 0x1 0x2 e0:da:dc:01:02:03 * eth1\n')
-        self.assertEqual(jvcnet.jvcs_in(arp, '192.0.2.'), ['192.0.2.7', '192.0.2.40'])
+        self.assertEqual(jvcnet.jvcs_in(arp, '192.0.2.'), [('192.0.2.7', '00:80:88:01:02:03'), ('192.0.2.40', 'e0:da:dc:01:02:03')])
 
 
 class NetControllerTest(unittest.TestCase):
@@ -625,7 +625,7 @@ class NetControllerTest(unittest.TestCase):
         self.assertEqual(r.sl.state, 'driving', 'it stopped reporting')
 
     def test_found_on_the_lan(self):
-        r = self.rig(network='auto', found=['192.0.2.9'])
+        r = self.rig(network='auto', found=[('192.0.2.9', 'e0:da:dc:00:00:09')])
         r.play(10, 0.5)
         self.assertEqual((r.tried, r.sl.state), (['192.0.2.9'], 'driving'))
         r = self.rig(network='auto')
@@ -642,7 +642,7 @@ class NetControllerTest(unittest.TestCase):
                 r.tried.append(host)
                 raise ConnectionRefusedError(111, 'refused')
             return wire(host, login)
-        r.sl.net_wire, r.sl.discover = here, lambda: list(at)
+        r.sl.net_wire, r.sl.discover = here, lambda: [(at[0], 'e0:da:dc:00:00:09')]
         r.play(10, 0.5)
         self.assertEqual((r.sl.port, r.sl.state), ('192.0.2.9', 'driving'))
         r.mode = 'off'
@@ -659,6 +659,46 @@ class NetControllerTest(unittest.TestCase):
             r.play(1, 0.5)
         self.assertLess(r.now[0] - t, 70)
         self.assertEqual(r.sl.state, 'driving')
+
+    def look(self, r, **body):
+        out = []
+        t = threading.Thread(target=lambda: out.append(r.sl.look_for(body, 5)))
+        t.start()
+        while t.is_alive():
+            r.sl.step()
+            time.sleep(0.01)
+        return out[0]['found']
+
+    def test_the_one_chosen_of_two(self):
+        r = self.rig(network='off', found=[('192.0.2.7', '00:80:88:00:00:07'), ('192.0.2.9', 'e0:da:dc:00:00:09')])
+        found = self.look(r)
+        self.assertEqual([(x['address'], x['model'], x['class'], x['power'], x['error']) for x in found],
+                         [(ip, 'ILAFPJ -- XHP3', 'iris', True, None) for ip in ('192.0.2.7', '192.0.2.9')])
+        self.assertTrue(all(w.closed for w in r.wires), 'none held')
+        r.sl.configure({'network': 'auto', 'mac': found[1]['mac']})
+        self.assertEqual(r.sl.view()['preset']['config']['fast_limit'], -11)
+        r.play(10, 0.5)
+        self.assertEqual((r.sl.port, r.sl.state), ('192.0.2.9', 'driving'), 'not the first that answers')
+        r.mode = 'off'
+        r.steps(40)
+        r.sl.discover = lambda: [('192.0.2.7', '00:80:88:00:00:07')]
+        r.sl.found = None
+        r.now[0] += 100
+        r.mode = 'on'
+        r.play(10, 0.5)
+        self.assertEqual((r.sl.active(), r.sl.note), (False, 'the projector chosen is not on the network'), 'and never the other')
+
+    def test_look_at_one_address_that_does_not_answer(self):
+        r = self.rig(network='off', refuse=ConnectionRefusedError(111, 'refused'))
+        self.assertIn('busy', self.look(r, address='192.0.2.5')[0]['error'])
+        with self.assertRaises(ValueError):
+            r.sl.look_for({'address': 'a b'}, 1)
+
+    def test_presets_are_ones_it_takes(self):
+        for model, q in jvclight.PRESETS.items():
+            self.assertEqual(jvclight.check_config(q['config'])['table'], q['config']['table'], model)
+            for k, v in q['settings'].items():
+                self.assertEqual(vpapi.check_value(vpapi.PROC_BY_KEY[k], v), v)
 
     def test_password_refused(self):
         r = self.rig(refuse=jvc_login.LoginError('not accepted'), password='secret12')

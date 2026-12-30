@@ -576,8 +576,8 @@ PROCESSOR_SCHEMA = [
      'when': {'light_mode': 'on'},
      'help': "How long after the projector takes a new light level its light starts to change: the "
              "picture's compensation starts then. Below 0: the picture starts first, for a projector "
-             "whose light moves before its picture gets to the screen. Set it with Light timing on the web page's "
-             'Display page, which shows the two together.'},
+             "whose light moves before its picture gets to the screen. Measure it on the web page's "
+             'Projector page (Timing).'},
     {'key': 'light_delay_frames', 'group': 'LIGHT', 'label': 'Projector Picture Delay', 'type': 'choice', 'unit': 'frames',
      'choices': [[n, str(n) if n else 'None'] for n in range(9)], 'default': 0, 'when': {'light_mode': 'on'},
      'help': "How many frames the projector takes to show a picture. A frame lasts longer at 24 Hz than "
@@ -826,6 +826,7 @@ class Light:
         self.clock = clock
         self.lock = threading.Lock()
         self.delay = lambda: 150         # Light Delay now, ms
+        self.rate = lambda: None         # the input's frame rate
         self.flips = []                  # this test's colour changes: [low, when, Light Delay], for a video of it
         self.flips_of = None             # the test's start
         self.device = None               # what the controller drives, when it says: 'iris' or 'laser'
@@ -862,7 +863,7 @@ class Light:
         fresh = at is not None and now - at <= 5
         return {'mode': mode, 'wanted': w, 'wanted_age_s': round(now - wt, 2) if wt else None,
                 'applied': a if fresh else None, 'applied_age_s': round(now - at, 2) if at else None,
-                'deep': bool(deep and not t and lv.hold is None), 'lead_ms': light_lead(self.delay()), 'due_ms': self.due(now) if not t and lv.hold is None else None, 'delay_ms': self.delay(), 'device': self.device, 'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
+                'deep': bool(deep and not t and lv.hold is None), 'lead_ms': light_lead(self.delay()), 'due_ms': self.due(now) if not t and lv.hold is None else None, 'delay_ms': self.delay(), 'device': self.device, 'rate': self.rate(), 'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
                 'controller': self.jvc.view() if self.jvc and self.jvc.active() else None,
                 'timing': {'every_s': t['every_s'], 'low': t['low'], 'left_s': t['left_s'],
                            'report_ms': self.report_ms} if t else None}
@@ -922,7 +923,7 @@ class Light:
                     write_atomic(self.flip_path, f'{int(low)} {taken + delay_ms / 1000:.3f}\n')
                     if self.flips_of != t['start']:
                         self.flips, self.flips_of = [], t['start']
-                    self.flips = self.flips[-299:] + [[int(low), round(taken + delay_ms / 1000, 3), delay_ms]]
+                    self.flips = self.flips[-299:] + [[int(low), round(taken + delay_ms / 1000, 3), delay_ms] + ([self.rate()] if self.rate() else [])]
 
 
 class LightLevels:
@@ -1000,6 +1001,12 @@ class LightLevels:
                 raise ValueError('shares: 1 first, then each less than the one before')
             self.table = {'id': uuid.uuid4().hex[:12], 'positions': list(self.positions),
                           'shares': [round(float(x), 4) for x in shares], 'taken': False}
+            limit = body.get('fast_limit')
+            if limit is not None:
+                if isinstance(limit, bool) or limit not in self.positions:
+                    self.table = None
+                    raise ValueError('fast_limit: one of the positions')
+                self.table['fast_limit'] = limit
 
     def begin(self, gamma=2.2, delay_ms=150, ramp_ms=100):
         with self.lock:
@@ -4722,6 +4729,11 @@ class Handler(BaseHTTPRequestHandler):
             self.server.geometry.set({'shift': 0, 'zoom': 1, 'crop': {e: 0 for e in CROP_EDGES}})
             self.server.edid.delete_custom()
             return self.send_json(self.settings_view())
+        if path == '/api/light/projector/find' and self.server.light.jvc:
+            try:
+                return self.send_json(self.server.light.jvc.look_for(self.body()))
+            except (ValueError, TypeError, RuntimeError, json.JSONDecodeError) as e:
+                return self.fail(400, str(e))
         if path == '/api/record':
             try:
                 return self.send_json(self.server.recorder.start(self.body()))
@@ -5165,6 +5177,7 @@ def main():
     srv.light = Light(a.run_dir)
     srv.light.delay = lambda: srv.store.light_delay()
     srv.light.on_device = srv.store.follow_light
+    srv.light.rate = lambda: srv.store.rate and round(srv.store.rate)
     srv.light.jvc = jvclight.JvcLight(
         srv.light, lambda: (srv.store.data['processor'].get('light_mode', 'off'),
                             srv.store.light_delay()),

@@ -108,17 +108,17 @@ def own_prefix():
 
 
 def jvcs_in(arp, prefix):
-    """The addresses with one of JVC's MAC addresses in the text of /proc/net/arp."""
+    """[(address, MAC address)] of JVC's devices in the text of /proc/net/arp."""
     out = []
     for line in arp.splitlines()[1:]:
         c = line.split()
         if len(c) >= 4 and c[0].startswith(prefix) and c[3].lower()[:8] in OUIS:
-            out.append(c[0])
-    return sorted(out, key=lambda ip: int(ip.rsplit('.', 1)[1]))
+            out.append((c[0], c[3].lower()))
+    return sorted(out, key=lambda x: int(x[0].rsplit('.', 1)[1]))
 
 
 def discover(wait=1.5):
-    """The addresses of JVC devices on the box's network."""
+    """[(address, MAC address)] of JVC devices on the box's network."""
     prefix = own_prefix()
     if prefix is None:
         return []
@@ -134,3 +134,16 @@ def discover(wait=1.5):
             return jvcs_in(f.read(), prefix)
     except OSError:
         return []
+
+
+def mac_of(ip):
+    """The MAC address of an address just talked to, or None (another network)."""
+    try:
+        with open(ARP) as f:
+            for line in f.read().splitlines()[1:]:
+                c = line.split()
+                if len(c) >= 4 and c[0] == ip and c[3] != '00:00:00:00:00:00':
+                    return c[3].lower()
+    except OSError:
+        pass
+    return None

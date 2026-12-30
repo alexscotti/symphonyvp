@@ -317,6 +317,99 @@ function parts(seen, marks) {
   return { slow: best.slow, found: best.n, of: y.length, t: marks.map(m => (m[1] * 1000 + off) * best.slow) };
 }
 
+/** The light timing test when the light goes in one jump, from an ordinary
+ *  video too (60 frames a second, everything locked), and through a flicker
+ *  that repeats every few frames (a projector at 24 Hz): each change is fitted
+ *  whole, as that flicker, a jump, and the camera's own answer to it.
+ *  -> { down, up: ms from the colour to the middle of the light's move, delay,
+ *  slack }, or null when that is not what the light does. */
+export function analyseJump(film, flips) {
+  const { light, patch } = signals(film), on = align(changes(film.t, patch), flips);
+  if (!on) return null;
+  const { slow, off, delay } = on;
+  const t = film.t.map(v => v / slow), y = light.map(v => Math.log(Math.max(v, 1e-6)));
+  const moves = flips.map(f => ({ at: f[1] * 1000 + off, low: f[0] })).filter(m => m.at - 2500 > t[0] && m.at + 2500 < t[t.length - 1]);
+  if (moves.filter(m => m.low).length < 2 || moves.filter(m => !m.low).length < 2) return null;
+  const span = (a, b) => { const o = []; for (let i = lower(t, a); i < t.length && t[i] < b; i++) o.push(i); return o; };
+  const base = (N, idx, at) => idx.map(i => { const q = Array((1 + QD) * N).fill(0), u = (t[i] - at) / HALF; for (let p = 0; p <= QD; p++) q[p * N + i % N] = u ** p; return q; });
+  // After how many frames the flicker repeats, where the light stands still.
+  let N = 1, least = Infinity;
+  for (let k = 1; k <= 12; k++) {
+    let sum = 0, n = 0;
+    for (const m of moves) {
+      const idx = span(m.at + 3800 - HALF, m.at + 3800 + HALF);
+      if (idx.length < 3 * (1 + QD) * k) continue;
+      const { rms } = solve(base(k, idx, m.at + 3800), idx.map(i => y[i]), Array((1 + QD) * k).fill(1e-9));
+      sum += rms * rms; n++;
+    }
+    if (n && Math.sqrt(sum / n) < 0.85 * least) { least = Math.sqrt(sum / n); N = k; }
+  }
+  const out = {}, WAYS = [10, 40, 80, 120, 160, 200], AT = Array.from({ length: 89 }, (_, i) => 5 * i - 220);
+  let left = 0, all = 0, noise = 0;
+  for (const [name, low] of [['down', 1], ['up', 0]]) {
+    const cost = AT.map(() => WAYS.map(() => 0)), alone = [];
+    let least1 = 0, whole1 = 0;
+    for (const m of moves.filter(v => v.low === low)) {
+      const idx = span(m.at - HALF, m.at + HALF), rows = base(N, idx, m.at), basis = orthogonal(rows);
+      const y0 = basis.free(idx.map(i => y[i])), whole = y0.reduce((a, v) => a + v * v, 0), one = AT.map(() => WAYS.map(() => 0));
+      AT.forEach((e, a) => WAYS.forEach((w, b) => {
+        const h = idx.map(i => Math.min(1, Math.max(0, (t[i] - m.at - e) / w + 0.5))), past = idx.map(i => Math.max(0, t[i] - m.at - e));
+        const cols = [h, h.map((v, i) => v * Math.exp(-past[i] / 120)), h.map((v, i) => v * Math.exp(-past[i] / 450))].map(basis.free);
+        const { rms } = solve(idx.map((_, i) => cols.map(c => c[i])), y0, [1e-9, 1e-9, 1e-9]);
+        one[a][b] = rms * rms * idx.length;
+      }));
+      const best = Math.min(...one.flat());
+      one.forEach((q, a) => q.forEach((v, b) => { cost[a][b] += v / best; }));
+      alone.push(AT[one.findIndex(q => q.includes(best))]);
+      least1 += best; whole1 += whole; noise += least * least * idx.length;
+    }
+    const best = Math.min(...cost.flat()), a = cost.findIndex(q => q.includes(best));
+    out[name] = { mid: AT[a], rise: WAYS[cost[a].indexOf(best)], n: alone.length, spread: Math.max(...alone) - Math.min(...alone) };
+    left += least1; all += whole1;
+  }
+  // Of what moves there, beside the noise with the light still.
+  const explained = (all - left) / Math.max(1e-12, all - noise);
+  const edge = [out.down, out.up].some(x => x.mid <= AT[0] || x.mid >= AT[AT.length - 1]);
+  if (!(explained > 0.9 && all > 1.5 * noise) || edge) return null;
+  const mid = (out.down.mid + out.up.mid) / 2;
+  return { ...out, repeats: N, explained, fps: 1000 / median(t.slice(1).map((v, i) => v - t[i])), slow, delayThen: delay,
+    delay: Math.min(1000, Math.max(-500, Math.round(delay + mid - JUMP_RAMP / 2))), slack: Math.max(0, out.down.mid - out.up.mid) };
+}
+const HALF = 1500, QD = 2;               // the stretch fitted around a change (ms), and how its flicker may drift
+export const JUMP_RAMP = 50;            // the picture's own change, Light Ramp, for such a light
+
+/** The box's changes laid on the colours seen, whatever else is in the video
+ *  before, after and between them: { slow, off (ms: video / slow = box + off), delay }. */
+function align(seen, flips) {
+  let best = { n: 0 };
+  for (const slow of [1, 2, 4, 8]) for (const s0 of seen) for (const f0 of flips) {
+    if (s0.low !== f0[0]) continue;
+    const first = s0.t / slow - f0[1] * 1000, gaps = [];
+    for (const f of flips) {
+      const d = seen.filter(s => s.low === f[0]).map(s => s.t / slow - f[1] * 1000 - first).filter(v => Math.abs(v) < 90);
+      if (d.length) gaps.push(d.reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a)));
+    }
+    const off = first + gaps.reduce((a, b) => a + b, 0) / gaps.length, rough = gaps.reduce((a, b) => a + Math.abs(b), 0);
+    if (gaps.length > best.n || (gaps.length === best.n && rough < best.rough)) best = { n: gaps.length, rough, slow, off };
+  }
+  if (best.n < 4) return null;
+  const delays = new Set(flips.map(f => f[2]));
+  if (delays.size > 1) throw new Error('Light Delay was changed during the test. Run it again and leave it.');
+  return { ...best, delay: flips[0][2] };
+}
+
+/** What is left of a series once the rows' columns are taken out. */
+function orthogonal(rows) {
+  const q = [];
+  for (let c = 0; c < rows[0].length; c++) {
+    let v = rows.map(r => r[c]);
+    for (const u of q) { const d = v.reduce((s, x, i) => s + x * u[i], 0); v = v.map((x, i) => x - d * u[i]); }
+    const n = Math.sqrt(v.reduce((s, x) => s + x * x, 0));
+    if (n > 1e-6) q.push(v.map(x => x / n));
+  }
+  return { free: y => q.reduce((v, u) => { const d = v.reduce((s, x, i) => s + x * u[i], 0); return v.map((x, i) => x - d * u[i]); }, y) };
+}
+
 /** Least squares: the x that makes rows * x nearest to y, and its variances. */
 function solve(rows, y, ridge) {
   const n = rows[0].length, A = Array.from({ length: n }, (_, i) => [...Array(n)].map((__, j) => (i === j ? ridge[i] : 0)).concat(0, ...Array(n).fill(0)));
@@ -454,7 +547,7 @@ function levelsOf(times, code, blocks, positions, now, gamma) {
   let off = 0, var_ = 0, moved = 0;
   const rows = [{ position: positions[0], share: 1, now: now[0] ?? null, sure: 0 }], LAGS = [];
   for (let l = -100; l <= 340; l += 20) LAGS.push(l);
-  const steps = [];
+  const steps = [], late = [];
   for (let i = 1; i < n; i++) {
     const d = get(`s${i - 1}`);
     if (!d) throw new Error(`Position ${positions[i]} is not in the video: record from the start to the end.`);
@@ -468,7 +561,7 @@ function levelsOf(times, code, blocks, positions, now, gamma) {
     const out = side(1), home = side(-1);
     for (const a of out) for (const b of home) {
       const r = solve(d.drift.map((q, j) => [a[j] + b[j], ...q]), left, none);
-      if (!fit || r.rms < fit.rms) fit = r;
+      if (!fit || r.rms < fit.rms) fit = { ...r, lags: [LAGS[out.indexOf(a)], LAGS[home.indexOf(b)]] };
     }
     return fit;
   };
@@ -480,6 +573,7 @@ function levelsOf(times, code, blocks, positions, now, gamma) {
   if (m > 0 && m < costs.length - 1) rise += 25 * (costs[m - 1] - costs[m + 1]) / (costs[m - 1] - 2 * costs[m] + costs[m + 1]);
   for (let i = 1; i < n; i++) {
     const fit = change(steps[i - 1], rise);
+    late.push(Math.min(...fit.lags));
     off += fit.x[0]; var_ += (2.5 * fit.err[0]) ** 2; moved += Math.abs(fit.x[0]);
     rows.push({ position: positions[i], share: +Math.exp(off).toFixed(4), now: now[i] ?? null, sure: 2 * Math.sqrt(var_ + (moved * spread / 2) ** 2) });
   }
@@ -488,5 +582,9 @@ function levelsOf(times, code, blocks, positions, now, gamma) {
   const bad = rows.findIndex((r, i) => i && r.share >= rows[i - 1].share);
   if (bad > 0) throw new Error(`Position ${positions[bad]} came out no darker than ${positions[bad - 1]}: the video is too rough to use.`);
   if (far > 0.05) warn.push('The present levels were well off: use these, then run the test once more for a finer result.');
-  return { rows, sure: worst, off: far, response: K, back: best.back, tau: best.tau, rise, warn };
+  // A second iris moves after the first: from the first step whose light comes
+  // well later than the others', both ways, one before it is as far as goes in time.
+  const usual = median(late), slow = late.findIndex((v, i) => v > usual + 90 && Math.abs(Math.log(rows[i + 1].share / rows[i].share)) > 0.05);
+  const limit = slow > n / 3 ? positions[slow] : null;
+  return { rows, sure: worst, off: far, late, limit, response: K, back: best.back, tau: best.tau, rise, warn };
 }

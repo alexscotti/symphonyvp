@@ -16,6 +16,7 @@
     <a href="#profiles" data-page="profiles">Profiles</a>
     <a href="#setup" data-page="setup">Setup</a>
     <a href="#display" data-page="display">Display</a>
+    <a href="#light" data-page="light">Projector</a>
     <a href="#recorder" data-page="recorder">Recorder</a>
     <a href="#system" data-page="system">System</a>
   </nav>
@@ -208,63 +209,81 @@
       </div>
     </div>
     <div class="card">
-      <h2>Light timing</h2>
-      <p class="help">For Light Modulation, on a projector whose laser or iris a controller sets. The test dims and brightens the
-        projector's light every few seconds and changes the colour of a patch in the middle of the screen. Watch the grey around
-        the patch and adjust the latency until the light starts to change at the moment the colour does. If the colour changes
-        first, raise it; if the light changes first, lower it (below 0 the picture starts before the light is told to move). The value is Light Delay in Setup, saved as you change it.</p>
+      <h2>On-screen messages</h2>
+      <p class="help">Text a controller puts over the picture for a while (API <code>POST /api/osd/show</code>
+        with an area, the text and the seconds), such as the volume or the film's format. Each area says where
+        the text goes, how it looks and how long it stays. Changes apply at once; Show tries one out.</p>
+      <div id="osd-none" class="notice" hidden>No areas yet. A controller can define the ones it uses
+        (<code>PUT /api/osd/areas/&lt;name&gt;</code>), or New area defines one here.</div>
       <div class="form">
-        <div class="field"><span>Latency (ms)</span>
-          <div class="slider">
-            <button class="btn" id="lt-less" aria-label="5 ms less">&minus;5</button>
-            <input id="lt-range" type="range" min="-500" max="1000" step="5" aria-label="Latency">
-            <button class="btn" id="lt-more" aria-label="5 ms more">+5</button>
-            <input id="lt-delay" type="number" min="-500" max="1000" step="5" aria-label="Latency in ms">
-          </div></div>
-        <label class="field"><span>Change every (seconds)</span><input id="lt-every" type="number" min="2" max="10" step="1" value="3"></label>
-        <label class="field"><span>Dimmed light (% of full)</span><input id="lt-low" type="number" min="10" max="90" step="5" value="50"></label>
+        <label class="field"><span>Area</span><select id="osd-area"></select></label>
+        <div id="osd-fields" class="form"></div>
+        <label class="field"><span>Try it</span><input id="osd-text" type="text" maxlength="400" value="-32.5dB   2.39:1   4K HDR10"></label>
       </div>
-      <div id="lt-state" class="notice" role="status" hidden></div>
+      <div id="osd-state" class="notice" hidden></div>
       <div class="row-end">
-        <button class="btn" id="lt-stop" disabled>Stop</button>
-        <button class="btn primary" id="lt-start">Start</button>
+        <button class="btn" id="osd-new">New area</button>
+        <button class="btn" id="osd-delete">Delete area</button>
+        <button class="btn" id="osd-clear">Clear all</button>
+        <button class="btn primary" id="osd-show">Show</button>
       </div>
-      <h3>Measure it with a phone</h3>
-      <ol class="help steps">
-        <li>Darken the room and put the phone on something steady, with the whole screen in view.</li>
-        <li>Press <strong>Run the phone test</strong>. The light and the colour change every 6 seconds.</li>
-        <li>In the camera, choose <strong>slow motion at 240 frames a second</strong>. Hold a finger on the grey part of the
-          screen until focus and exposure lock (AE/AF lock), and lower the exposure until the grey is not white.</li>
-        <li>Record 30 seconds or more, without touching the phone. Do not trim or edit the video.</li>
-        <li>Come back here and choose the video. It is analysed on this device, not sent anywhere: keep this page open and the
-          phone awake. It takes a few minutes.</li>
-      </ol>
-      <div class="row-end">
-        <button class="btn" id="lv-run">Run the phone test</button>
-        <label class="btn primary">Choose the video<input id="lv-file" type="file" accept="video/*" hidden></label>
+    </div>
+  </section>
+
+  <section id="page-light" class="page" hidden>
+    <div class="card">
+      <h2>Projector light</h2>
+      <p class="help">For a projector with an iris or a laser that can be controlled. In dark scenes the box lowers the light, for deeper
+        blacks, and makes the picture brighter by as much, so only the black changes. An iris moves at cuts only, where it is hidden.
+        Go through the steps in order; you need a phone and about 15 minutes.</p>
+      <dl id="pl-steps" class="kv"></dl>
+    </div>
+    <div class="card" id="lj">
+      <h2>1. Connect</h2>
+      <p class="help">A JVC projector, over the network: turn network control on in the projector's menu, and note its network password if it has one.
+        If home automation (Symphony, for one) already sets this projector's light, do nothing here: a JVC takes one connection at a time.
+        With a USB to serial adaptor and a cross (null modem) cable there is nothing to set either. Any other projector needs a
+        controller of its own (see the API).</p>
+      <div class="form">
+        <label class="field"><span>Network password</span><input id="lj-pw" type="password" autocomplete="new-password"></label>
       </div>
-      <div id="lv-work" hidden>
-        <video id="lv-video" class="lv-video" muted playsinline></video>
-        <button class="btn primary" id="lv-tap" hidden>Tap to read the video</button>
-        <progress id="lv-bar" max="100" value="0"></progress> <span id="lv-msg" role="status"></span>
+      <div class="row-end"><button class="btn" id="lj-off">Do not use the network</button> <button class="btn primary" id="lj-find">Find projectors</button></div>
+      <div id="lj-msg" class="notice" role="status" hidden></div>
+      <table id="lj-found" class="table"></table>
+      <details>
+        <summary>Not found? Give its address</summary>
+        <p class="help">For a projector on another network than the box. Reserve the address in your router: the box does not look for it elsewhere.</p>
+        <div class="form"><label class="field"><span>Address</span><input id="lj-host" type="text" autocomplete="off" spellcheck="false" placeholder="192.0.2.10"></label></div>
+        <div class="row-end"><button class="btn" id="lj-try">Try this address</button></div>
+      </details>
+      <dl id="lj-info" class="kv"></dl>
+    </div>
+    <div class="card">
+      <h2>2. Settings to start with</h2>
+      <p class="help">Turns Light Modulation on with settings that suit the projector, and sets Look-ahead to 24 frames, so that a move can be made ready
+        for its cut. The picture is then 1 second late at 24 Hz: the box delays the sound with it when Audio is on; with Audio off the AVR must.</p>
+      <div id="pl-laser" hidden>
+        <p class="help">A laser is experimental: not tuned on one yet, and the projector may store every level it is sent in its own memory.
+          Give the lowest and highest value of its laser setting, as the projector's menu shows them.</p>
+        <div class="form">
+          <label class="field"><span>Lowest value</span><input id="pl-lo" type="number" step="1"></label>
+          <label class="field"><span>Highest value</span><input id="pl-hi" type="number" step="1"></label>
+        </div>
       </div>
-      <div id="lv-error" class="notice" role="alert" hidden></div>
-      <div id="lv-result" hidden>
-        <dl id="lv-info" class="kv"></dl>
-        <div class="viz-root"><figure>
-          <figcaption>The projector's light around the colour change (0 ms), from full (100 %) to dimmed (0 %)</figcaption>
-          <svg id="lv-chart" class="chart" role="img" aria-label="Light level around the colour change"></svg>
-          <div class="legend"><span><i class="sw" style="background: var(--series-1)"></i>Closing</span>
-            <span><i class="sw" style="background: var(--series-2)"></i>Opening</span></div>
-        </figure></div>
-        <div class="row-end"><button class="btn primary" id="lv-use"></button></div>
+      <div class="row-end"><button class="btn" id="pl-use-laser">For a laser</button> <button class="btn primary" id="pl-use-iris">For an iris</button></div>
+      <div id="pl-preset" hidden>
+        <h3>Values measured on this model</h3>
+        <p class="help" id="pl-preset-text"></p>
+        <div class="row-end"><button class="btn" id="pl-use-preset">Use them</button></div>
       </div>
-      <h3>Measure the light at each step with a phone</h3>
+    </div>
+    <div class="card">
+      <h2>3. The light at each step</h2>
       <p class="help">How much light the projector gives at each position of its iris (or level of its laser), against full light.
         The picture is made for these figures, so a wrong one leaves it too bright or too dark after the light has moved.
         In this test the picture gets brighter as the light goes down, so the grey should hardly change: what still changes is measured.</p>
       <ol class="help steps">
-        <li>Set the phone up as above. Here an <strong>ordinary video</strong> is right, not slow motion.</li>
+        <li>Darken the room and put the phone on something steady, with the whole screen in view. An <strong>ordinary video</strong> is right, not slow motion.</li>
         <li>Press <strong>Run the level test</strong>. It waits 25 seconds before it begins.</li>
         <li>Go to the camera at once: lock focus and exposure on the grey, lower the exposure until the grey is clearly grey,
           and start recording before the 25 seconds are over.</li>
@@ -290,27 +309,69 @@
       </div>
     </div>
     <div class="card">
-      <h2>On-screen messages</h2>
-      <p class="help">Text a controller puts over the picture for a while (API <code>POST /api/osd/show</code>
-        with an area, the text and the seconds), such as the volume or the film's format. Each area says where
-        the text goes, how it looks and how long it stays. Changes apply at once; Show tries one out.</p>
-      <div id="osd-none" class="notice" hidden>No areas yet. A controller can define the ones it uses
-        (<code>PUT /api/osd/areas/&lt;name&gt;</code>), or New area defines one here.</div>
-      <div class="form">
-        <label class="field"><span>Area</span><select id="osd-area"></select></label>
-        <div id="osd-fields" class="form"></div>
-        <label class="field"><span>Try it</span><input id="osd-text" type="text" maxlength="400" value="-32.5dB   2.39:1   4K HDR10"></label>
-      </div>
-      <div id="osd-state" class="notice" hidden></div>
+      <h2>4. Timing</h2>
+      <p class="help">The picture must change with the light, or a move shows as a flash. Measured from a phone's video of the screen.</p>
+      <ol class="help steps">
+        <li>The phone on something steady, the whole screen in view, the room dark. An ordinary video at <strong>60 frames a second</strong>
+          is enough. Lock focus, exposure and white balance, with a fast shutter (1/240) if your camera app can, and the grey clearly grey, not white.</li>
+        <li>Press <strong>Run the phone test</strong>. The light and the colour change every 6 seconds.</li>
+        <li>Record 60 seconds, without touching the phone. Do not trim or edit the video.</li>
+        <li>Come back here and choose the video. It is analysed on this device, not sent anywhere: keep this page open and the phone awake.</li>
+        <li>Do it <strong>twice</strong>: once with nothing playing (60 Hz), and once over a paused film (24 Hz). A projector shows its picture some
+          frames late, and a frame lasts longer at 24 Hz; from the two the box knows the delay at every rate.</li>
+      </ol>
+      <dl id="lv-runs" class="kv"></dl>
+      <div id="lt-state" class="notice" role="status" hidden></div>
       <div class="row-end">
-        <button class="btn" id="osd-new">New area</button>
-        <button class="btn" id="osd-delete">Delete area</button>
-        <button class="btn" id="osd-clear">Clear all</button>
-        <button class="btn primary" id="osd-show">Show</button>
+        <button class="btn" id="lt-stop" disabled>Stop</button>
+        <button class="btn" id="lv-run">Run the phone test</button>
+        <label class="btn primary">Choose the video<input id="lv-file" type="file" accept="video/*" hidden></label>
       </div>
+      <div id="lv-work" hidden>
+        <video id="lv-video" class="lv-video" muted playsinline></video>
+        <button class="btn primary" id="lv-tap" hidden>Tap to read the video</button>
+        <progress id="lv-bar" max="100" value="0"></progress> <span id="lv-msg" role="status"></span>
+      </div>
+      <div id="lv-error" class="notice" role="alert" hidden></div>
+      <div id="lv-result" hidden>
+        <dl id="lv-info" class="kv"></dl>
+        <div class="viz-root"><figure>
+          <figcaption>The projector's light around the colour change (0 ms), from full (100 %) to dimmed (0 %)</figcaption>
+          <svg id="lv-chart" class="chart" role="img" aria-label="Light level around the colour change"></svg>
+          <div class="legend"><span><i class="sw" style="background: var(--series-1)"></i>Closing</span>
+            <span><i class="sw" style="background: var(--series-2)"></i>Opening</span></div>
+        </figure></div>
+        <div class="row-end"><button class="btn primary" id="lv-use"></button></div>
+      </div>
+      <details>
+        <summary>Set it by eye instead</summary>
+      <p class="help">For Light Modulation, on a projector whose laser or iris a controller sets. The test dims and brightens the
+        projector's light every few seconds and changes the colour of a patch in the middle of the screen. Watch the grey around
+        the patch and adjust the latency until the light starts to change at the moment the colour does. If the colour changes
+        first, raise it; if the light changes first, lower it (below 0 the picture starts before the light is told to move). The value is Light Delay in Setup, saved as you change it.</p>
+      <div class="form">
+        <div class="field"><span>Latency (ms)</span>
+          <div class="slider">
+            <button class="btn" id="lt-less" aria-label="5 ms less">&minus;5</button>
+            <input id="lt-range" type="range" min="-500" max="1000" step="5" aria-label="Latency">
+            <button class="btn" id="lt-more" aria-label="5 ms more">+5</button>
+            <input id="lt-delay" type="number" min="-500" max="1000" step="5" aria-label="Latency in ms">
+          </div></div>
+        <label class="field"><span>Change every (seconds)</span><input id="lt-every" type="number" min="2" max="10" step="1" value="3"></label>
+        <label class="field"><span>Dimmed light (% of full)</span><input id="lt-low" type="number" min="10" max="90" step="5" value="50"></label>
+      </div>
+      <div class="row-end">
+        <button class="btn primary" id="lt-start">Start</button>
+      </div>
+      </details>
+    </div>
+    <div class="card">
+      <h2>5. Fine tuning</h2>
+      <p class="help">Everything set above, and the rest. Leave Light Modulation Off if nothing controls your projector.</p>
+      <div id="light-form" class="form"></div>
+      <dl id="light-info" class="kv"></dl>
     </div>
   </section>
-
   <section id="page-setup" class="page" hidden>
     <p class="muted">Settings for your room and equipment. They apply to every profile; the picture settings of each profile are on Tune.</p>
     <div class="card">
@@ -357,22 +418,7 @@
     </div>
     <div class="card">
       <h2>Projector light</h2>
-      <p class="help">Optional, for a projector whose laser level or iris a controller can set. With Light Modulation on, the box lowers the projector's light in dark scenes for deeper blacks and brightens the picture to match. Leave it Off if nothing controls your projector: it changes nothing then.</p>
-      <div id="light-form" class="form"></div>
-      <dl id="light-info" class="kv"></dl>
-      <details id="lj">
-        <summary>A JVC projector the box controls itself</summary>
-        <p class="help">Over the network, or with a USB to serial adaptor and a cross (null modem) cable, which needs nothing set here.
-          Leave the network Off if home automation (Symphony, for one) already sets your projector's light: a JVC takes one connection at a time.
-          The box connects only while it drives the light. The projector needs its network control on, and the password set in its own menu, if there is one.</p>
-        <div class="form">
-          <label class="field"><span>Over the network</span><select id="lj-net"><option value="off">Off</option><option value="auto">Find the projector</option><option value="host">At this address</option></select></label>
-          <label class="field" id="lj-host-row"><span>Address</span><input id="lj-host" type="text" autocomplete="off" spellcheck="false" placeholder="192.0.2.10"></label>
-          <label class="field" id="lj-pw-row"><span>Network password</span><input id="lj-pw" type="password" autocomplete="new-password"></label>
-        </div>
-        <p><button id="lj-save" type="button">Save</button></p>
-        <dl id="lj-info" class="kv"></dl>
-      </details>
+      <p class="help">The box can lower the projector's iris or laser in dark scenes, for deeper blacks. <a href="#light">Set it up on the Projector page</a>.</p>
     </div>
     <div class="card">
       <h2>Remote</h2>

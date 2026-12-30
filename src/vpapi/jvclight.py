@@ -34,6 +34,7 @@ import os
 import re
 import select
 import termios
+import threading
 import time
 
 import jvc_login
@@ -223,6 +224,10 @@ def check_config(cfg):
         if not isinstance(cfg['network'], str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,252}', cfg['network']):
             raise ValueError('network: "off", "auto" (found on the LAN) or the projector\'s address')
         out['network'] = cfg['network']
+    if cfg.get('mac') is not None:
+        if not isinstance(cfg['mac'], str) or not re.fullmatch(r'([0-9a-f]{2}(:[0-9a-f]{2}){5})?', cfg['mac']):
+            raise ValueError('mac: the projector found on the LAN that is meant, as aa:bb:cc:dd:ee:ff ("": any)')
+        out['mac'] = cfg['mac']
     if cfg.get('password') is not None:
         if not isinstance(cfg['password'], str) or not re.fullmatch(r'[ -~]{0,64}', cfg['password']):
             raise ValueError('password: the projector\'s network password ("" for none)')
@@ -231,6 +236,21 @@ def check_config(cfg):
         out['saved'] = {k: [str(v[0]), int(v[1])] for k, v in cfg['saved'].items()
                         if re.fullmatch('[0-9A-F]{2}', k) and re.fullmatch('[0-9A-F]', str(v[0]))}
     return out
+
+
+# What a model was measured to be, to start from (its lens, its lamp and its
+# zoom make each projector's own levels a little different): the light at each
+# step, the limits, and the timing at 60 Hz.
+PRESETS = {
+    'XHP3': {
+        'name': 'JVC DLA-X7000 / X9000, RS500 / RS600',
+        'config': {'class': 'iris', 'range': [-15, 0], 'open_slack_ms': 95, 'fast_limit': -11, 'deep_open_ms': 450,
+                   'table': [[0, 1.0], [-1, 0.955], [-2, 0.9175], [-3, 0.87], [-4, 0.832], [-5, 0.7755], [-6, 0.708],
+                             [-7, 0.637], [-8, 0.62], [-9, 0.592], [-10, 0.5405], [-11, 0.507], [-12, 0.438],
+                             [-13, 0.41], [-14, 0.279], [-15, 0.271]]},
+        'settings': {'light_delay': -90, 'light_delay_frames': 4, 'light_ramp': 50},
+    },
+}
 
 
 class JvcLight:
@@ -261,6 +281,9 @@ class JvcLight:
         self.found = None                       # the address found on the LAN
         self.net_at = self.search_at = -1e9     # not tried again before this
         self.net_changed = False
+        self.asks = []                          # look_for() for the web page: [what, done, answer]
+        self.wake = threading.Event()           # something to do now, not at the next step
+        self.seen = {}                          # address: (model, class) of those found
         self.since = None                       # since when the light is wanted
         try:
             with open(path) as f:
@@ -311,11 +334,15 @@ class JvcLight:
         changed = {k for k in cfg if cfg[k] != self.cfg.get(k)}
         self.cfg = cfg
         self.keep()
-        if changed & {'network', 'password'}:
+        if changed & {'network', 'password', 'mac'}:
             self.net_changed = True
-        if changed - {'network', 'password', 'table_before'}:
+            at = next((ip for ip, x in self.seen.items() if ip == cfg.get('network') or (cfg.get('mac') and x[2] == cfg['mac'])), None)
+            self.model, self.known = self.seen[at][:2] if at else (None, None)
+        self.wake.set()
+        if changed - {'network', 'password', 'mac', 'table_before'}:
             self.renew = True
 
+    known = None                    # the class of the projector chosen, before it is driven
     renew = False                   # the configuration changed while the light was held
 
     def active(self):
@@ -324,9 +351,10 @@ class JvcLight:
 
     def view(self):
         t, i = self.table(), self.ctl.info() if self.enabled else {}
-        return {'kind': self.kind, 'port': self.port, 'state': self.state, 'model': self.model, 'class': self.cls,
+        return {'kind': self.kind, 'port': self.port, 'state': self.state, 'model': self.model, 'class': self.cls or self.known or self.cfg.get('class'),
                 'calibrated': t is not None, 'value': i.get('value'), 'target': i.get('target'),
                 'applied': i.get('applied'), 'lowest': t.lowest if t else None, 'note': self.note or i.get('note', ''),
+                'preset': PRESETS.get((self.model or '')[-4:]), 'mac': self.cfg.get('mac') or None,
                 'network': self.cfg.get('network', 'off'), 'has_password': bool(self.cfg.get('password')),
                 'config': {k: v for k, v in self.cfg.items() if k not in ('saved', 'password')}}
 
@@ -400,8 +428,10 @@ class JvcLight:
             if now < self.search_at:
                 return
             self.search_at = now + self.SEARCH_S
-            hosts = self.discover()
-        self.state, self.note = 'silent', 'no JVC projector found on the network'
+            mac = self.cfg.get('mac')               # the one chosen, wherever it is now
+            hosts = [ip for ip, m in self.discover() if not mac or m == mac]
+        self.state, self.note = 'silent', ('the projector chosen is not on the network' if net == 'auto' and self.cfg.get('mac')
+                                           else 'no JVC projector found on the network')
         for h in hosts:
             try:
                 if self.answered(self.net_wire(h, self.login), 'network', h):
@@ -413,6 +443,61 @@ class JvcLight:
             except OSError as e:
                 self.note = f'{h}: {e}'
         self.found = None
+
+    # -- for the web page ---------------------------------------------------------
+    def look_for(self, body, timeout=60.0):
+        """The JVC projectors there are, asked who they are: those on the LAN, or
+        the one at `address`. {"found": [{"address", "mac", "model", "power",
+        "class", "error"}]}. Done by the controller's own thread, between two
+        steps, as it may hold a projector's one connection."""
+        if not isinstance(body, dict):
+            raise ValueError('a JSON object is needed')
+        check_config({'network': body.get('address'), 'password': body.get('password')})
+        a = [dict(body), threading.Event(), None]
+        self.asks.append(a)
+        self.wake.set()
+        if not a[1].wait(timeout):
+            raise RuntimeError('no answer in time: try again')
+        return a[2]
+
+    def answer_asks(self):
+        while self.asks:
+            body, done, _ = a = self.asks.pop(0)
+            try:
+                a[2] = {'found': self.who(body.get('address'), body.get('password'))}
+            except Exception as e:
+                a[2] = {'found': [], 'error': str(e)}
+            done.set()
+
+    def who(self, address, password):
+        out = []
+        for ip, mac in [(address, None)] if address else self.discover():
+            x = {'address': ip, 'mac': mac, 'model': None, 'name': None, 'power': None, 'class': None, 'error': None}
+            out.append(x)
+            if self.jvc and self.kind == 'network' and self.port == ip:
+                x.update(model=self.model, power=True, **{'class': self.cls})
+            else:
+                wire = None
+                try:
+                    wire = self.net_wire(ip, jvc_login.Login(self.cfg.get('password') if password is None else password))
+                    jvc = Jvc(wire)
+                    pw = jvc.power()
+                    if pw is None:
+                        x['error'] = 'no answer'
+                    else:
+                        x.update(model=jvc.model(), power=pw == b'1')
+                        x['class'] = jvc.find_class() if x['power'] else None
+                except ConnectionRefusedError:
+                    x['error'] = 'busy: something else is connected to it, or its network control is off'
+                except (OSError, jvc_login.LoginError) as e:
+                    x['error'] = str(e)
+                finally:
+                    if wire:
+                        wire.close()
+            x['mac'] = x['mac'] or jvcnet.mac_of(ip)
+            self.seen[ip] = (x['model'], x['class'], x['mac'])
+            x['name'] = (PRESETS.get((x['model'] or '')[-4:]) or {}).get('name')
+        return out
 
     def know_class(self):
         if self.cls is None:
@@ -427,7 +512,7 @@ class JvcLight:
         if self.know_class() is None:
             raise RuntimeError('the projector knows neither laser dimming nor a dynamic aperture')
         if not calibrating and self.table() is None:
-            raise RuntimeError('no light table yet: run the Light levels test (Display), or PUT /api/light/projector')
+            raise RuntimeError('no light table yet: measure the light at each step (Projector page), or PUT /api/light/projector')
         cfg = self.conf()
         if cfg['range'] is None:
             raise RuntimeError('no range of device values: PUT /api/light/projector {"range": [lowest, highest]}')
@@ -555,6 +640,9 @@ class JvcLight:
         return True
 
     def _step(self):
+        due = self.ctl.due_in() if self.enabled else None
+        if self.asks and (due is None or due > 5):
+            self.answer_asks()
         now = self.clock()
         if self.net_changed:
             self.net_changed = False
@@ -591,7 +679,8 @@ class JvcLight:
             self.give_back('light levels measured')
         new = v.get('table')
         if new and new.get('taken') is False:
-            self.configure({'table': [[p, s] for p, s in zip(new['positions'], new['shares'])]})
+            self.configure(dict({'table': [[p, s] for p, s in zip(new['positions'], new['shares'])]},
+                                **{k: new[k] for k in ('fast_limit',) if new.get(k) is not None}))
             self.light.levels.report({'table': new['id']})
             self.log(f'light: the measured table kept: {self.cfg["table"]}', flush=True)
         if not self.wanted(v):
@@ -632,7 +721,8 @@ class JvcLight:
     def run(self):
         while True:
             try:
-                time.sleep(self.step())
+                self.wake.wait(self.step())
+                self.wake.clear()
             except Exception as e:           # keep going whatever happens
                 self.log(f'light: {e!r}', flush=True)
                 time.sleep(1)

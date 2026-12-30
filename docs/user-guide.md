@@ -370,7 +370,7 @@ positive figure, a quicker one a negative one.
 
 ## Light Modulation (projectors)
 
-**Setup > Projector light**, experimental, off by default. While HDR is tone mapped,
+The web page's **Projector** page, experimental, off by default. While HDR is tone mapped,
 the box works out how much light each scene needs and asks for the
 projector's light (laser level or lens iris) to come down for dark scenes
 and back up for bright ones. Every frame is tone mapped for the light the
@@ -378,25 +378,31 @@ projector actually gives at that moment, so blacks get deeper and the
 picture keeps its brightness. SDR input is left alone: the projector keeps
 its own light.
 
-A JVC projector the box drives itself, over the network: Setup > Projector
-light > A JVC projector the box controls itself. Choose Find the projector, or
-give its address, and its network password when it has one. Leave it Off when
-home automation already sets the projector's light: a JVC takes one connection
-at a time. The box connects only while it drives the light.
+**Set it up on the web page's Projector page**, step by step:
 
-Or over RS-232C: put a USB to serial
-adaptor (FTDI, Prolific, CP210x or CH341) in one of the box's USB ports, or in
-a hub on one, and join it to the projector's RS-232C socket with a cross (null
-modem) cable. Nothing is set up: within a few seconds of the projector being
-on, Setup > Projector light shows it as the Controller. Either way the box turns the
-projector's own dynamic iris or laser dimming off while it drives, and puts
-the projector's setting back when it stops. It needs to know the light at each
-step first: Display > Light timing > Measure the light at each step. (A
-projector in standby answers only with its ECO Mode off; the box waits for
-it.) If the box loses power while it holds the light down, the projector stays
-so until the box runs again, or until you set its aperture or laser yourself.
-Tested on a JVC RS500 over the network; over RS-232C and on a laser model only
-on a simulated one so far.
+1. **Connect.** Turn network control on in a JVC's menu, press Find projectors
+   and choose yours (with its network password, if it has one). The box follows
+   that projector by its hardware address when its address changes. One on
+   another network than the box is given by its address, which then must not
+   change. Or put a USB to serial adaptor (FTDI, Prolific, CP210x or CH341) in
+   one of the box's USB ports, or in a hub on one, and join it to the
+   projector's RS-232C socket with a cross (null modem) cable: nothing is set
+   up for that. Leave this step when home automation already sets the
+   projector's light: a JVC takes one connection at a time.
+2. **Settings to start with**, for an iris or for a laser. For a model that
+   was measured (the JVC RS500 family) there are its values too, and you can
+   stop there.
+3. **The light at each step**, from a phone's video of a four-minute test.
+4. **Timing**, from two videos of a minute each, at 60 and at 24 Hz.
+
+The box connects to a JVC only while it drives the light. It turns the
+projector's own dynamic iris or laser dimming off then, and puts the
+projector's setting back when it stops. (A projector in standby answers a
+serial cable only with its ECO Mode off; the box waits for it.) If the box
+loses power while it holds the light down, the projector stays so until the
+box runs again, or until you set its aperture or laser yourself. Tested on a
+JVC RS500 over the network; over RS-232C and on a laser model only on a
+simulated one so far.
 
 Any other projector needs a controller (home automation, a script), which reads the level the box wants (`GET /api/light`), sets the laser or
 iris, and reports the share of full light it reached (`PUT /api/light`; see
@@ -411,7 +417,7 @@ controller drives it.
 | Light Speed | How readily the light comes down (see below). The slower, the longer a scene must have been dark, and the longer between two moves. Slowest was tuned on an iris, with Dim Only Below at 60 %: a dark film then has some ten moves, all hidden by cuts. For an iris start with these two. |
 | Dim Only Below | The light stays full unless a scene needs less than this much of it, and goes back to full in one move after it. Lower: only the darkest scenes dim it. Any scene (the default): no limit. |
 | Deep Black | While the picture is black (a fade to black) the light goes as low as the projector can, an iris also with a second one that would be too slow for anything seen; it is back before the picture is. The one exception to the rules below, for an iris and a laser alike. Needs a Look-ahead of half a second or more. On by default. |
-| Light Delay | How long after the projector takes a new level its light starts to change (-500 to 1000 ms, default 150; below 0 the picture starts first, for a light that moves before the picture gets through the projector): the picture's compensation starts then. Set it with **Display > Light timing**, below. |
+| Light Delay | How long after the projector takes a new level its light starts to change (-500 to 1000 ms, default 150; below 0 the picture starts first, for a light that moves before the picture gets through the projector): the picture's compensation starts then. Measured on the Projector page (Timing). |
 | Projector Picture Delay | How many frames the projector takes to show a picture (None, the default, to 8). A frame lasts 42 ms at 24 Hz and 17 ms at 60 Hz, but an iris takes the same time at both: with Light Delay set at 60 Hz, the box works out the delay for every other frame rate from this. A JVC RS500 measured 4. |
 | Light Ramp | How long the compensation takes to move to the new level (0 to 800 ms, default 400), to follow an iris that travels rather than jumps. 0: at once. With a controller that says each step the light takes, how long each step lasts. |
 | Lowest Light | The least light the projector can give, in % of full: its iris closed as far as it goes, or its lowest laser level. The box never asks for less, and it keeps for the highlights the precision it would spend on levels the projector cannot reach. Unknown (the default): down to 20 nits of white. |
@@ -431,28 +437,25 @@ The defaults were set by eye on a JVC RS540 (a lamp projector with a
 mechanical iris). The Light section shows the level wanted and the level
 reached.
 
-**Set Light Delay by eye**, with **Display > Light timing** on the web page.
-Start shows a coloured patch on grey, and every few seconds dims or brightens
-the projector's light and changes the patch's colour. Adjust the latency while
-it runs, until the light starts to change at the moment the colour does: raise
-it when the colour changes first, lower it when the light does. The value is
-Light Delay, saved as you change it. The test works with Light Modulation Off,
-ends with Stop, the remote's Back key or by itself after 15 minutes, and needs
-the controller that drives the projector to be running.
+**Timing** (Projector page, step 4): Run the phone test, record the screen for
+a minute (60 frames a second is enough; focus, exposure and white balance
+locked, a fast shutter, the grey not white, the phone on something steady), and
+choose the video. Once with nothing playing (60 Hz) and once over a paused film
+(24 Hz): from the two the page knows Light Delay and Projector Picture Delay,
+right within about 15 ms. The videos are read in the browser and are not sent
+anywhere; it takes a few minutes. Or set Light Delay by eye, below it: Start
+shows a coloured patch on grey, and every few seconds dims or brightens the
+light and changes the patch's colour. Raise the latency when the colour changes
+first, lower it when the light does. The test works with Light Modulation Off,
+ends with Stop, the remote's Back key or by itself after 15 minutes.
 
-**Or measure it with a phone**, on the same card: Run the phone test, record
-the screen for 30 seconds in slow motion (240 frames a second, focus and
-exposure locked, the grey not white, the phone on something steady), and choose
-the video. The page finds when the light starts and how long each of its steps
-lasts, and offers the Light Delay and Light Ramp that fit. The video is read in
-the browser and is not sent anywhere. Expect it to be right within about 15 ms.
-
-**The light at each step**, below it: an ordinary video of a four-minute test
+**The light at each step** (step 3): an ordinary video of a four-minute test
 gives how much light the projector has at each position of its iris (or level
 of its laser). A phone makes up for a darker picture, whatever its settings, so
 the box makes the picture brighter by as much as the light goes down and the
 screen stays nearly the same. What the phone still sees change is how far the
-present levels are off. Use these levels hands them to the controller, which
+present levels are off. It also finds where a second, slower iris begins, which is
+then used for black pictures only. Use these levels hands them to the controller, which
 keeps them in its table; when they were well off, run the test once more.
 
 Then tune Light Ramp until a change of level does not show: on a dark scene,

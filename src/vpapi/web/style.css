@@ -130,3 +130,8 @@ h3 { font-size: 14px; margin: 18px 0 6px; }
 .steps { margin: 0 0 10px; padding-left: 20px; display: grid; gap: 4px; }
 .lv-video { display: block; width: 100%; max-width: 320px; margin: 8px 0; border-radius: 6px; }
 #lv-info { margin: 10px 0; }
+
+/* the Projector page: room between a form, its buttons and what follows */
+#page-light .row-end { margin-top: 12px; }
+#page-light details, #page-light .notice, #page-light dl.kv { margin-top: 12px; }
+#page-light table td, #page-light table th { text-align: left; }

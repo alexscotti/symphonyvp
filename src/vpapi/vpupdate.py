@@ -55,6 +55,7 @@ MEMBERS = {'MANIFEST', 'SHA256SUMS', 'kernel.img', 'SYSTEM', 'vp.tar', 'symphony
 REQUIRED = {'MANIFEST', 'SHA256SUMS', 'kernel.img', 'SYSTEM', 'vp.tar'}
 LAYERS = ('.vp', '.symphony')
 CHUNK = 1 << 20
+SYNC_EVERY = 8 << 20     # written data is put on the stick this often (a slow stick never has much waiting)
 TRIAL_S = 330            # check's own limit (the unit's TimeoutStartSec=300) and a little
 MARGIN = 32 << 20        # space left over after an update's files
 HEALTH_SAMPLES = 7       # healthy(): this many good samples in a row (30 s at its 5 s step)
@@ -95,15 +96,26 @@ def read_back(path):
     return h.hexdigest()
 
 
-class _Hashed:
-    """A file written through, with the sha256 of what went in."""
+class _Paced:
+    """A file written through, with the sha256 of what went in, and put on the
+    disk every SYNC_EVERY bytes: a whole SYSTEM left to one fsync is minutes of
+    waiting writes on a slow stick."""
 
     def __init__(self, fh):
-        self.fh, self.sha = fh, hashlib.sha256()
+        self.fh, self.sha, self.waiting = fh, hashlib.sha256(), 0
 
     def write(self, data):
         self.sha.update(data)
-        return self.fh.write(data)
+        n = self.fh.write(data)
+        self.waiting += len(data)
+        if self.waiting >= SYNC_EVERY:
+            self.sync()
+        return n
+
+    def sync(self):
+        self.fh.flush()
+        os.fsync(self.fh.fileno())
+        self.waiting = 0
 
 
 def tar_verified(dest, root, names):
@@ -111,14 +123,13 @@ def tar_verified(dest, root, names):
     written beside it, read back from the disk and only then put in place."""
     tmp = dest + '.tmp'
     with open(tmp, 'wb') as fh:
-        out = _Hashed(fh)
+        out = _Paced(fh)
         with tarfile.open(fileobj=out, mode='w|') as t:
             for name in names:
                 p = os.path.join(root, name)
                 if os.path.isdir(p):
                     t.add(p, arcname=name)
-        fh.flush()
-        os.fsync(fh.fileno())
+        out.sync()
     if read_back(tmp) != out.sha.hexdigest():
         os.remove(tmp)
         raise UpdateError(f'{os.path.basename(dest)} did not read back as written: the boot stick may be failing')
@@ -138,9 +149,11 @@ class Box:
     """The paths and actions of a box; tests give temporary ones."""
 
     def __init__(self, flash='/flash', storage='/storage', cmdline='/proc/cmdline',
-                 remount=True, reboot=None, api='http://127.0.0.1/api/info'):
+                 remount=True, reboot=None, api='http://127.0.0.1/api/info',
+                 hung_panic='/proc/sys/kernel/hung_task_panic'):
         self.flash, self.storage, self.cmdline, self.api = flash, storage, cmdline, api
         self.remount = remount
+        self.hung_panic = hung_panic
         self.reboot = reboot or (lambda: subprocess.run(['systemctl', 'reboot'], check=False))
         self.stage = os.path.join(storage, '.update')
         self.result_path = os.path.join(storage, 'symphonyvp', 'update.json')
@@ -251,6 +264,30 @@ class Box:
     def flash_rw(self, rw):
         if self.remount:
             subprocess.run(['mount', '-o', 'remount,' + ('rw' if rw else 'ro'), self.flash], check=True)
+
+    def hold_hung_panic(self):
+        """Stop the kernel panicking on a task blocked for 60 s
+        (symphonyvp-watchdog sets that): a slow stick blocks the kernel's
+        writeback that long during an update, and the restart cuts the update
+        off. The hardware watchdog stays on. True if it was on (the caller then
+        gives it back with release_hung_panic)."""
+        try:
+            with open(self.hung_panic) as fh:
+                if fh.read().strip() != '1':
+                    return False
+            with open(self.hung_panic, 'w') as fh:
+                fh.write('0\n')
+            return True
+        except OSError as e:
+            print(f'vpupdate: the hung task panic could not be held: {e}', flush=True)
+            return False
+
+    def release_hung_panic(self):
+        try:
+            with open(self.hung_panic, 'w') as fh:
+                fh.write('1\n')
+        except OSError as e:
+            print(f'vpupdate: the hung task panic could not be put back: {e}', flush=True)
 
     def write_text(self, path, text):
         with open(path + '.tmp', 'w') as fh:
@@ -370,6 +407,7 @@ class Updater:
     def __init__(self, box=None):
         self.box = box or Box()
         self.lock = threading.Lock()
+        self.held = False        # the hung task panic is off, to be put back with the lock
         self.state = {'phase': 'idle', 'message': '', 'version': None, 'received': 0, 'total': 0}
 
     def set(self, **kw):
@@ -378,10 +416,23 @@ class Updater:
     def busy(self):
         return self.state['phase'] not in ('idle', 'failed', 'done')
 
+    def take(self):
+        """The lock, and with it no hung task panic; False if an update has it."""
+        if not self.lock.acquire(blocking=False):
+            return False
+        self.held = self.box.hold_hung_panic()
+        return True
+
+    def give(self):
+        if self.held:
+            self.held = False
+            self.box.release_hung_panic()
+        self.lock.release()
+
     def begin(self, length):
         """Take the lock for an upload of `length` bytes, or say why not; nothing
         is read. The lock is held until install() ends (or receive() fails)."""
-        if not self.lock.acquire(blocking=False):
+        if not self.take():
             raise UpdateError('an update is already in progress')
         try:
             if self.box.on_trial():
@@ -395,12 +446,12 @@ class Updater:
                                   f'{(length + MARGIN) >> 20} MB needed)')
         except BaseException as e:
             self.set(phase='failed', message=str(e))
-            self.lock.release()
+            self.give()
             raise
 
     def abandon(self, why):
         self.set(phase='failed', message=why)
-        self.lock.release()
+        self.give()
 
     def receive(self, stream, length, begun=False):
         """Store an upload (length bytes from stream) in /storage/.update, under
@@ -412,17 +463,19 @@ class Updater:
             self.set(phase='receiving', message='Receiving the update', received=0, total=length, version=None)
             got = 0
             with open(path, 'wb') as fh:
+                out = _Paced(fh)
                 while got < length:
                     b = stream.read(min(CHUNK, length - got))
                     if not b:
                         raise UpdateError('the upload stopped before the end')
-                    fh.write(b)
+                    out.write(b)
                     got += len(b)
                     self.state['received'] = got
+                out.sync()
             return path
         except BaseException as e:
             self.set(phase='failed', message=str(e))
-            self.lock.release()
+            self.give()
             raise
 
     def install(self, path, reboot=True):
@@ -509,7 +562,7 @@ class Updater:
             shutil.rmtree(b.stage, ignore_errors=True)
             raise
         finally:
-            self.lock.release()
+            self.give()
 
     def restore_layers(self, slot):
         """After a failed change of /storage's layers: the running slot's again
@@ -525,18 +578,16 @@ class Updater:
     def copy_verified(self, t, member, dest):
         src = t.extractfile(member)
         tmp = dest + '.vpnew'
-        h = hashlib.sha256()
-        with open(tmp, 'wb') as out:
+        with open(tmp, 'wb') as fh:
+            out = _Paced(fh)
             while True:
                 chunk = src.read(CHUNK)
                 if not chunk:
                     break
                 out.write(chunk)
-                h.update(chunk)
-            out.flush()
-            os.fsync(out.fileno())
+            out.sync()
         # read back what the stick now holds
-        if read_back(tmp) != h.hexdigest():
+        if read_back(tmp) != out.sha.hexdigest():
             os.remove(tmp)
             raise UpdateError(f'{os.path.basename(dest)} did not read back as written: the boot stick may be failing')
         os.replace(tmp, dest)
@@ -567,7 +618,7 @@ class Updater:
     def go_back(self, reboot=True):
         """Start the other slot's version (kept, not on trial) and restart."""
         b = self.box
-        if not self.lock.acquire(blocking=False):
+        if not self.take():
             raise UpdateError('an update is in progress')
         try:
             run = b.running_slot()
@@ -618,7 +669,7 @@ class Updater:
             if reboot:
                 threading.Timer(2.0, b.reboot).start()
         finally:
-            self.lock.release()
+            self.give()
 
 
 # ---- boot ----------------------------------------------------------------------------

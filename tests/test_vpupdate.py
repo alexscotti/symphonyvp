@@ -83,7 +83,10 @@ class PretendBox:
         self.write(os.path.join(self.storage, '.vp', 'VERSION'), version.encode())
         self.write(os.path.join(self.storage, '.symphony', 'current', 'EXT_VERSION'), version.encode())
         self.reboots = []
+        self.hung_panic = os.path.join(r, 'hung_task_panic')
+        self.write(self.hung_panic, b'1\n')
         self.box = U.Box(flash=self.flash, storage=self.storage, cmdline=self.cmdline, remount=False,
+                         hung_panic=self.hung_panic,
                          reboot=lambda: self.reboots.append(1))
 
     def boot(self, slot, reason='normal'):
@@ -391,6 +394,78 @@ class InstallTest(unittest.TestCase):
         self.assertIn('LAYERS_B.tar.tmp', seen, "the running slot's snapshot too")
         with tarfile.open(os.path.join(self.b.flash, 'LAYERS_A.tar')) as t:
             self.assertIn('.vp/VERSION', t.getnames())
+
+    def hung(self):
+        return self.b.read(self.b.hung_panic).strip()
+
+    def test_no_hung_task_panic_from_the_upload_to_the_end(self):
+        # a slow stick blocks writeback for over a minute: that must not restart the box
+        seen, real = [], self.u.copy_verified
+        def cv(*a):
+            seen.append(self.hung())
+            return real(*a)
+        self.u.copy_verified = cv
+        data = make_update('v2')
+        p = self.u.receive(io.BytesIO(data), len(data))
+        self.assertEqual(self.hung(), b'0', 'off between the upload and the install')
+        self.u.install(p, reboot=False)
+        self.assertEqual(seen, [b'0', b'0'])
+        self.assertEqual(self.hung(), b'1', 'on again')
+
+    def test_hung_task_panic_back_after_a_failure(self):
+        data = make_update('v2')
+        with self.assertRaises(U.UpdateError):         # the upload stops
+            self.u.receive(io.BytesIO(data[:1000]), len(data))
+        self.assertEqual(self.hung(), b'1')
+        with self.assertRaises(U.UpdateError):         # the install fails
+            self.install(make_update('v2', dtb=b'OTHER'))
+        self.assertEqual(self.hung(), b'1')
+        with self.assertRaises(U.UpdateError):         # no space
+            self.u.begin(1 << 60)
+        self.assertEqual(self.hung(), b'1')
+        with self.assertRaises(U.UpdateError):         # nothing to go back to
+            self.u.go_back(reboot=False)
+        self.assertEqual(self.hung(), b'1')
+        self.u.begin(10)
+        self.u.abandon('no thread')
+        self.assertEqual(self.hung(), b'1')
+
+    def test_a_refused_second_update_leaves_the_first_ones_hold(self):
+        self.u.begin(10)
+        with self.assertRaises(U.UpdateError):
+            self.u.begin(10)
+        self.assertEqual(self.hung(), b'0')
+
+    def test_hung_task_panic_off_stays_off(self):
+        self.b.write(self.b.hung_panic, b'0\n')        # symphonyvp-watchdog stopped
+        self.install(make_update('v2'))
+        self.assertEqual(self.hung(), b'0')
+
+    def test_no_hung_task_detector(self):
+        os.remove(self.b.hung_panic)
+        self.install(make_update('v2'))
+        self.assertEqual(self.u.state['phase'], 'rebooting')
+        self.assertFalse(os.path.exists(self.b.hung_panic))
+
+    def test_written_to_the_stick_as_it_goes(self):
+        real, every, n = os.fsync, U.SYNC_EVERY, []
+        os.fsync = lambda fd: (n.append(os.fstat(fd).st_size), real(fd))
+        U.SYNC_EVERY = 2 << 20
+        try:
+            with open(os.path.join(self.b.tmp.name, 'big'), 'wb') as fh:
+                out = U._Paced(fh)
+                for _ in range(5):
+                    out.write(b'x' * (1 << 20))
+                out.sync()
+            self.assertEqual(n, [2 << 20, 4 << 20, 5 << 20])
+            n.clear()
+            self.install(make_update('v2', extra={'SYSTEM': b's' * (5 << 20)}))
+            # both the upload and SYSTEM reach the disk in steps
+            self.assertGreaterEqual(n.count(2 << 20), 2)
+            self.assertGreaterEqual(n.count(4 << 20), 2)
+        finally:
+            os.fsync, U.SYNC_EVERY = real, every
+        self.assertEqual(os.path.getsize(os.path.join(self.b.flash, 'SYSTEM_A')), 5 << 20)
 
     def test_go_back_and_forth(self):
         self.install(make_update('v2'))

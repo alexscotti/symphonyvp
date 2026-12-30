@@ -115,7 +115,9 @@ A watchdog reset records nothing, so the same unit has the kernel panic first
 on what it can see (a panic writes the log and stack traces to the crash
 store, pstore/ramoops, and restarts after 5 s): a soft lockup (20 s), an RCU
 stall (21 s), a task blocked in the kernel (`hung_task_timeout_secs` 60, so
-60-120 s). A stuck service on a live kernel and PID 1 is not caught.
+60-120 s). A stuck service on a live kernel and PID 1 is not caught. The
+blocked-task panic is off while a web page update is received and installed
+(`vpupdate.py`): a slow stick can block the kernel's writeback that long.
 
 `symphonyvp-logs` (`vplogs`, early in boot) keeps what a restart loses:
 - the journal on the stick (`/storage/.cache/log/journal`, 64 MB, written

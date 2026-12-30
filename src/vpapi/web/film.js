@@ -46,7 +46,7 @@ export async function readFilm(video, file, progress = () => {}, tap = null) {
           film.t.push(t); film.px.push(px);
           // The film's own frame gap is the smallest seen: this browser may skip some.
           if (n) least = Math.min(least, Math.max(2, t - film.t[n - 1]));
-          if (n === 12) video.playbackRate = Math.min(2, Math.max(0.0625, 0.045 * least));   // about 45 frames a second shown
+          if (n === 12) video.playbackRate = Math.min(2, Math.max(0.0625, 0.025 * least));   // about 25 frames a second shown
           else if (n > 12 && n % 40 === 0) {
             // Too many skipped: slower (a phone saving its battery shows half as many).
             const gap = median(film.t.slice(-40).map((x, i, a) => (i ? x - a[i - 1] : least)));
@@ -372,7 +372,7 @@ export function analyseLevels(film, test) {
       err.delay = delay;
       throw err;
     }
-    return { ...levelsOf(blocks, positions, now, gamma), details };
+    return { ...levelsOf(film.t.map(t => t / at.slow), code, blocks, positions, now, gamma), details };
   } catch (err) { err.details = details; throw err; }
 }
 
@@ -401,49 +401,92 @@ export function apart(times, code, blocks, now, gamma) {
 
 const lower = (xs, v) => { let a = 0, b = xs.length; while (a < b) { const m = (a + b) >> 1; if (xs[m] < v) a = m + 1; else b = m; } return a; };
 
-/** How much log(camera) goes up and down with a block's two states, beside a
- *  bent drift. The first two parts are left out: the camera is not in the
- *  rhythm yet. */
-function swing(parts, light) {
-  const use = parts.slice(2).map((p, i) => ({ ...p, s: i % 2 ? 0.5 : -0.5 })).filter(p => p.v !== null);
-  if (use.length < 5) return null;
-  const t0 = use[0].t, span = use[use.length - 1].t - t0, k = use.map(p => 2 * (p.t - t0) / span - 1);
-  const { x, err } = solve(use.map((p, i) => [p.s, 1, k[i], k[i] ** 2]), use.map(p => Math.log(p.v)), [0, 0, 0, 0]);
-  return { a: x[0], err: err[0], known: light(parts[1]) - light(parts[0]) };
-}
+/** What the camera shows `s` ms after a change of 1: all of it at first, and
+ *  `back` of it taken away again over `tau` ms. The change itself is on its way
+ *  for `rise` ms around then (a picture's: none), an exposure lasts ~20. */
+const shown = (s, back, tau, rise = 0) => {
+  let y = 0;
+  const parts = rise ? [-0.4, -0.2, 0, 0.2, 0.4] : [0];
+  for (const f of parts) { const u = s - f * rise + 10; if (u > 0) y += (1 - back * (1 - Math.exp(-u / tau))) * Math.min(1, u / 20); }
+  return y / parts.length;
+};
 
-/** How much of a change of the light the camera shows (K), from the nudges. */
-function response(blocks, now, gamma) {
-  const light = p => gamma * Math.log(p.c) + Math.log(now[p.pos] ?? 1);
-  const nudges = [...blocks].filter(([b]) => b[0] === 'n').map(([, r]) => swing(r, light)).filter(Boolean);
-  if (nudges.length < 2) throw new Error('Too little of the test is in the video: record from the start to the end.');
-  const ks = nudges.map(s => s.a / s.known), K = median(ks);
-  return { K, kErr: Math.sqrt(ks.reduce((s, k) => s + (k - K) ** 2, 0) / (ks.length - 1) / ks.length) / K, light };
-}
-
-/** The camera's swing with a nudge of a known size gives K; the swing between
- *  two positions / K, less what the picture's rounding makes, is how far the
- *  present table is off between them. */
-function levelsOf(blocks, positions, now, gamma) {
-  const n = positions.length;
-  const { K, kErr, light } = response(blocks, now, gamma);
-  if (!(K > 0.01) || kErr > 0.25) {
+/** The levels: each block is fitted whole, frame by frame, as a slow drift, the
+ *  picture's changes (known), and the light's (not known), each with its own
+ *  time of arrival out and back: a JVC's iris is ~0.2 s later at some
+ *  positions. The nudges say what the camera shows of a change (K) and how it
+ *  takes it back (one tone curve for all: filmed 2026-12-29, 70 % in 0.3 s). */
+function levelsOf(times, code, blocks, positions, now, gamma) {
+  const n = positions.length, y = code.map(v => Math.log(v)), get = b => {
+    const r = blocks.get(b);
+    if (!r || r[0].at < times[0] || r[r.length - 1].at + 800 > times[times.length - 1]) return null;
+    const from = lower(times, r[0].at + 400), to = lower(times, r[r.length - 1].at + 800), t = times.slice(from, to), mid = (t[0] + t[t.length - 1]) / 2;
+    return { t, y: y.slice(from, to), drift: t.map(v => { const u = (v - mid) / 5000; return [1, u, u * u, u ** 3]; }),
+      moves: r.slice(1).map((p, i) => ({ at: p.at, picture: gamma * Math.log(p.c / r[i].c), light: Math.sign(p.pos - r[i].pos) })) };
+  };
+  const sum = (d, list, f) => d.t.map(v => list.reduce((s, m) => s + f(m) * shown(v - m.at, best.back, best.tau, 0), 0));
+  const none = [0, 0, 0, 0, 0], names = [...blocks.keys()].filter(b => b[0] === 'n'), nudges = names.map(get);
+  const at = names.filter((_, i) => nudges[i]).map(b => +b.slice(1)), seen = nudges.filter(Boolean);
+  if (seen.length < 2) throw new Error('Too little of the test is in the video: record from the start to the end.');
+  let best = null, top = null;
+  const attempt = (back, tau) => {
+    best = { back, tau };
+    let cost = 0;
+    const ks = seen.map(d => {
+      const f = sum(d, d.moves, m => m.picture), { x, err, rms } = solve(d.drift.map((r, i) => [f[i], ...r]), d.y, none);
+      cost += rms * rms * d.t.length;
+      return { k: x[0], err: err[0] };
+    });
+    if (!top || cost < top.cost) top = { cost, back, tau, ks };
+  };
+  attempt(0, 100);                              // nothing taken back: tau says nothing
+  for (let back = 0.1; back < 1.05; back += 0.1) for (const tau of [100, 150, 200, 300, 400, 550, 750, 1000, 1500]) attempt(back, tau);
+  for (const fine of [1, 0.5]) {                // and closer around the best
+    const { back, tau } = top;
+    for (const b of [-0.05, 0, 0.05]) for (const t of [-0.2, 0, 0.2]) attempt(Math.min(1, Math.max(0, back + b * fine)), tau * (1 + t * fine));
+  }
+  best = top;
+  const K = median(top.ks.map(k => k.k)), spread = Math.sqrt(top.ks.reduce((s, k) => s + (k.k / K - 1) ** 2, 0) / Math.max(1, top.ks.length - 1) / top.ks.length);
+  if (!(K > 0.03) || spread > 0.25) {
     throw new Error('The test\'s small known changes of brightness do not show clearly in the video. Make the grey clearly grey (not white), keep the phone still and the room dark.');
   }
-  let sum = 0, var_ = 0, scale = 0;
-  const rows = [{ position: positions[0], share: 1, now: now[0] ?? null, sure: 0 }];
+  const kAt = i => { let j = 0; while (j < at.length - 2 && i > at[j + 1]) j++; const f = Math.min(1, Math.max(0, (i - at[j]) / (at[j + 1] - at[j]))); return top.ks[j].k + f * (top.ks[j + 1].k - top.ks[j].k); };
+  let off = 0, var_ = 0, moved = 0;
+  const rows = [{ position: positions[0], share: 1, now: now[0] ?? null, sure: 0 }], LAGS = [];
+  for (let l = -100; l <= 340; l += 20) LAGS.push(l);
+  const steps = [];
   for (let i = 1; i < n; i++) {
-    const s = blocks.has(`s${i - 1}`) && swing(blocks.get(`s${i - 1}`), light);
-    if (!s) throw new Error(`Position ${positions[i]} is not in the video: record from the start to the end.`);
-    const off = s.a / K - s.known;
-    sum += off; var_ += (s.err / K) ** 2; scale += s.a / K;
-    rows.push({ position: positions[i], share: +(Math.exp(sum) * (now[i] ?? 1)).toFixed(4), now: now[i] ?? null,
-      sure: 2 * Math.sqrt(var_ + (scale * kErr) ** 2) });
+    const d = get(`s${i - 1}`);
+    if (!d) throw new Error(`Position ${positions[i]} is not in the video: record from the start to the end.`);
+    const k = kAt(i - 0.5), known = sum(d, d.moves, m => k * m.picture);
+    steps.push({ d, k, left: d.y.map((v, j) => v - known[j]) });
   }
-  const worst = Math.max(...rows.map(r => r.sure)), off = Math.max(...rows.map(r => (r.now ? Math.abs(r.share / r.now - 1) : 1))), warn = [];
-  if (worst > 0.12) throw new Error(`The levels are only known to within ${Math.round(worst * 100)} %, too rough to use. Keep the phone still, the room dark, and nothing moving in view.`);
+  /** The light's change of a block, with its times of arrival, when it takes `rise` ms. */
+  const change = ({ d, k, left }, rise) => {
+    const side = sign => LAGS.map(l => d.t.map(v => d.moves.reduce((s, m) => (m.light * sign > 0 ? s + sign * k * shown(v - m.at - l, best.back, best.tau, rise) : s), 0)));
+    let fit = null;
+    const out = side(1), home = side(-1);
+    for (const a of out) for (const b of home) {
+      const r = solve(d.drift.map((q, j) => [a[j] + b[j], ...q]), left, none);
+      if (!fit || r.rms < fit.rms) fit = r;
+    }
+    return fit;
+  };
+  // How long the light takes is the projector's: one for all steps, the least of
+  // a parabola through the best and its neighbours.
+  const RISES = [0, 50, 100, 150, 200, 250, 300], costs = RISES.map(r => steps.reduce((s, x) => s + change(x, r).rms ** 2, 0));
+  const m = costs.indexOf(Math.min(...costs));
+  let rise = RISES[m];
+  if (m > 0 && m < costs.length - 1) rise += 25 * (costs[m - 1] - costs[m + 1]) / (costs[m - 1] - 2 * costs[m] + costs[m + 1]);
+  for (let i = 1; i < n; i++) {
+    const fit = change(steps[i - 1], rise);
+    off += fit.x[0]; var_ += (2.5 * fit.err[0]) ** 2; moved += Math.abs(fit.x[0]);
+    rows.push({ position: positions[i], share: +Math.exp(off).toFixed(4), now: now[i] ?? null, sure: 2 * Math.sqrt(var_ + (moved * spread / 2) ** 2) });
+  }
+  const worst = Math.max(...rows.map(r => r.sure)), far = Math.max(...rows.map(r => (r.now ? Math.abs(r.share / r.now - 1) : 1))), warn = [];
+  if (worst > 0.15) throw new Error(`The levels are only known to within ${Math.round(worst * 100)} %, too rough to use. Keep the phone still, the room dark, and nothing moving in view.`);
   const bad = rows.findIndex((r, i) => i && r.share >= rows[i - 1].share);
   if (bad > 0) throw new Error(`Position ${positions[bad]} came out no darker than ${positions[bad - 1]}: the video is too rough to use.`);
-  if (off > 0.05) warn.push('The present levels were well off: use these, then run the test once more for a finer result.');
-  return { rows, sure: worst, off, response: K, warn };
+  if (far > 0.05) warn.push('The present levels were well off: use these, then run the test once more for a finer result.');
+  return { rows, sure: worst, off: far, response: K, back: best.back, tau: best.tau, rise, warn };
 }

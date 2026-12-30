@@ -395,7 +395,8 @@ step first: Display > Light timing > Measure the light at each step. (A
 projector in standby answers only with its ECO Mode off; the box waits for
 it.) If the box loses power while it holds the light down, the projector stays
 so until the box runs again, or until you set its aperture or laser yourself.
-This controller has been tested on a simulated projector only so far.
+Tested on a JVC RS500 over the network; over RS-232C and on a laser model only
+on a simulated one so far.
 
 Any other projector needs a controller (home automation, a script), which reads the level the box wants (`GET /api/light`), sets the laser or
 iris, and reports the share of full light it reached (`PUT /api/light`; see

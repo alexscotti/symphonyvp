@@ -160,16 +160,16 @@ class Jvc:
         self.value_cmd, self.mode_cmd = CLASSES[cls][:2]
 
     def picture_mode(self):
-        d = self.wire.command(b'?', b'PMPM')
-        if d is None:
-            raise RuntimeError('the projector did not tell its picture mode')
-        return d[2:].decode('ascii', 'replace')
+        d = (self.wire.command(b'?', b'PMPM') or b'').decode('ascii', 'replace')
+        if not re.fullmatch('[0-9A-F]{2}', d):
+            raise RuntimeError(f'the projector did not tell its picture mode ({d!r})')
+        return d
 
     def read_mode(self):
-        d = self.wire.command(b'?', self.mode_cmd)
-        if d is None:
-            raise RuntimeError(f'{self.mode_cmd.decode()} not answered')
-        return d[2:].decode('ascii', 'replace')
+        d = (self.wire.command(b'?', self.mode_cmd) or b'').decode('ascii', 'replace')
+        if not re.fullmatch('[0-9A-F]', d):          # what cannot be put back is not taken
+            raise RuntimeError(f'{self.mode_cmd.decode()} not answered ({d!r})')
+        return d
 
     def write_mode(self, mode):
         """`mode`: as read_mode gave it, or "off"."""
@@ -228,7 +228,8 @@ def check_config(cfg):
             raise ValueError('password: the projector\'s network password ("" for none)')
         out['password'] = cfg['password']
     if isinstance(cfg.get('saved'), dict):
-        out['saved'] = {str(k): [str(v[0]), int(v[1])] for k, v in cfg['saved'].items()}
+        out['saved'] = {k: [str(v[0]), int(v[1])] for k, v in cfg['saved'].items()
+                        if re.fullmatch('[0-9A-F]{2}', k) and re.fullmatch('[0-9A-F]', str(v[0]))}
     return out
 
 
@@ -307,11 +308,13 @@ class JvcLight:
         check_config(cfg)
         if 'table' in new and self.cfg.get('table') and new['table'] != self.cfg['table'] and 'table_before' not in new:
             cfg['table_before'] = self.cfg['table']
-        if any(cfg.get(k) != self.cfg.get(k) for k in ('network', 'password')):
-            self.net_changed = True
+        changed = {k for k in cfg if cfg[k] != self.cfg.get(k)}
         self.cfg = cfg
         self.keep()
-        self.renew = True
+        if changed & {'network', 'password'}:
+            self.net_changed = True
+        if changed - {'network', 'password', 'table_before'}:
+            self.renew = True
 
     renew = False                   # the configuration changed while the light was held
 

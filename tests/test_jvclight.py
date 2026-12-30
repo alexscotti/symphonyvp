@@ -34,7 +34,8 @@ class Projector:
         self.meanwhile = None                                  # called while a move is not acknowledged yet
 
     def answer(self, kind, body):
-        """(data or None for no answer) to a command, as Wire.command gives it."""
+        """(data or None for no answer) to a command, as Wire.command gives it: what
+        follows the header, as an RS500 answers (its PMPM: 40 89 01 "PM" "0C" 0A)."""
         self.log.append((kind + body).decode('ascii', 'replace'))
         if self.silent:
             return None
@@ -48,11 +49,11 @@ class Projector:
             return None
         if kind == b'?':
             if cmd == b'PMPM':
-                return b'PM' + self.pm.encode()
+                return self.pm.encode()
             if cmd == b'PMDI':
-                return b'PM' + m[0].encode()
+                return m[0].encode()
             if cmd == b'PMLA':
-                return None if m[0] != '0' else b'PM' + jvclight.numeric(m[1])   # greyed out in Auto
+                return None if m[0] != '0' else jvclight.numeric(m[1])   # greyed out in Auto
         elif cmd == b'PMDI':
             m[0] = arg.decode()
             return b''
@@ -470,6 +471,15 @@ class ControllerTest(unittest.TestCase):
         r.steps(30)
         self.assertEqual(r.pj.modes['0C'], ['1', -3])
 
+    def test_a_setting_it_cannot_read_is_left_alone(self):
+        for cmd, bad in ((b'PMPM', b''), (b'PMDI', b''), (b'PMDI', b'??')):
+            r = Rig(self)
+            answer = r.pj.answer
+            r.pj.answer = lambda kind, body: bad if kind == b'?' and body[:4] == cmd else answer(kind, body)
+            r.want(0.5)
+            r.steps(3)
+            self.assertEqual((r.pj.modes['0C'], r.sl.enabled), (['1', -3], False))
+
     def test_hold_fails(self):
         r = Rig(self)
         r.pj.refuse.add(b'PMDI')
@@ -653,6 +663,15 @@ class NetControllerTest(unittest.TestCase):
         r.play(8, 0.5)
         self.assertEqual((r.sl.active(), r.pj.modes['0C']), (False, ['1', -3]))
         self.assertIn('no light table', r.sl.note)
+
+    def test_turned_off_while_it_drives(self):
+        r = self.rig()
+        r.play(10, 0.5)
+        n = len(r.said)
+        r.sl.configure({'network': 'off'})
+        r.play(5, 0.5)
+        self.assertEqual((r.pj.modes['0C'], r.sl.active(), r.sl.state), (['1', -3], False, 'none'))
+        self.assertEqual(len([x for x in r.said[n:] if 'given back' in x or 'taken' in x]), 1, 'once')
 
     def test_refused_configuration(self):
         for bad in ({'network': 5}, {'network': 'a b'}, {'network': ''}, {'password': 'x' * 65}, {'password': 7}):

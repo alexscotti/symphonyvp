@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Light modulation on a projector: the level the box asks for, sent to the
 projector's laser or iris within its limits. The one set of rules for it: the
-box's own controller (jvcserial.py) uses this file, and so can any other (it
+box's own controller (jvclight.py) uses this file, and so can any other (it
 needs nothing but Python; Symphony has a copy of it).
 
 The box asks for a light level as a share of full light (0..1) and makes the

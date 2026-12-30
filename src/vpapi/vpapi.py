@@ -39,7 +39,7 @@ from http import HTTPStatus
 import edid as edidlib
 import edidedit
 import fonts
-import jvcserial
+import jvclight
 import remote
 import scalefilter
 import tvpower
@@ -828,7 +828,8 @@ class Light:
         self.device = None               # what the controller drives, when it says: 'iris' or 'laser'
         self.on_device = lambda device: None
         self.report_ms = None            # the last change: how long after the projector took it its report came
-        self.serial = None               # jvcserial.SerialLight: the box's own controller, when a JVC answers it
+        self.jvc = None                  # jvclight.JvcLight: the box's own controller, when a JVC answers it
+        self.other_at = None             # when another controller last reported
 
     @staticmethod
     def _read(path):
@@ -859,7 +860,7 @@ class Light:
         return {'mode': mode, 'wanted': w, 'wanted_age_s': round(now - wt, 2) if wt else None,
                 'applied': a if fresh else None, 'applied_age_s': round(now - at, 2) if at else None,
                 'deep': bool(deep and not t and lv.hold is None), 'lead_ms': light_lead(self.delay()), 'due_ms': self.due(now) if not t and lv.hold is None else None, 'delay_ms': self.delay(), 'device': self.device, 'flips': self.flips, 'hold': lv.hold, 'table': lv.table,
-                'controller': self.serial.view() if self.serial and self.serial.active() else None,
+                'controller': self.jvc.view() if self.jvc and self.jvc.active() else None,
                 'timing': {'every_s': t['every_s'], 'low': t['low'], 'left_s': t['left_s'],
                            'report_ms': self.report_ms} if t else None}
 
@@ -4581,8 +4582,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.wfile.write(body)
         if path == '/api/light':
             return self.send_json(self.light_view())
-        if path == '/api/light/serial' and self.server.light.serial:
-            return self.send_json(self.server.light.serial.view())
+        if path == '/api/light/projector' and self.server.light.jvc:
+            return self.send_json(self.server.light.jvc.view())
         if path == '/api/light/levels':
             return self.send_json(self.server.light.levels.view())
         if path == '/api/remote':
@@ -4865,17 +4866,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(self.light_view())
             except (ValueError, TypeError, json.JSONDecodeError) as e:
                 return self.fail(400, str(e))
-        if self.path.split('?', 1)[0] == '/api/light/serial' and self.server.light.serial:
+        if self.path.split('?', 1)[0] == '/api/light/projector' and self.server.light.jvc:
             try:
-                self.server.light.serial.configure(self.body())
-                return self.send_json(self.server.light.serial.view())
+                self.server.light.jvc.configure(self.body())
+                return self.send_json(self.server.light.jvc.view())
             except (ValueError, TypeError, json.JSONDecodeError) as e:
                 return self.fail(400, str(e))
         if self.path.split('?', 1)[0] == '/api/light':
             try:
-                if self.server.light.serial and self.server.light.serial.active():    # the box drives the projector itself
+                if self.server.light.jvc and self.server.light.jvc.active():    # the box drives the projector itself
                     return self.send_json(self.light_view())
                 self.server.light.set_applied(self.body(), self.store.light_delay())
+                self.server.light.other_at = self.server.light.clock()
                 return self.send_json(self.light_view())
             except (ValueError, TypeError, json.JSONDecodeError) as e:
                 return self.fail(400, str(e))
@@ -5160,11 +5162,11 @@ def main():
     srv.light = Light(a.run_dir)
     srv.light.delay = lambda: srv.store.light_delay()
     srv.light.on_device = srv.store.follow_light
-    srv.light.serial = jvcserial.SerialLight(
+    srv.light.jvc = jvclight.JvcLight(
         srv.light, lambda: (srv.store.data['processor'].get('light_mode', 'off'),
                             srv.store.light_delay()),
-        os.path.join(os.path.dirname(a.settings), 'light_serial.json'))
-    threading.Thread(target=srv.light.serial.run, daemon=True, name='light-serial').start()
+        os.path.join(os.path.dirname(a.settings), 'light_projector.json'))
+    threading.Thread(target=srv.light.jvc.run, daemon=True, name='light-jvc').start()
     srv.screen = Screen(srv.store, srv.geometry, a.run_dir)
     srv.screen.refresh()
     srv.aspect = Aspect()

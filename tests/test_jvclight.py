@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Tests for src/vpapi/jvcserial.py: the box's own light controller on a
-simulated JVC (a pseudo terminal for the wire's framing; a fake wire for the
-controller).
+"""Tests for src/vpapi/jvclight.py: the box's own light controller on a
+simulated JVC (a pseudo terminal and a local socket for the wires' framing; a
+fake wire for the controller).
 
-  python3 tests/test_jvcserial.py
+  python3 tests/test_jvclight.py
 """
+import hashlib
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'src', 'vpapi'))
-import jvcserial  # noqa: E402
+import jvc_login  # noqa: E402
+import jvclight  # noqa: E402
+import jvcnet  # noqa: E402
 import vpapi  # noqa: E402
 
 
@@ -47,12 +52,12 @@ class Projector:
             if cmd == b'PMDI':
                 return b'PM' + m[0].encode()
             if cmd == b'PMLA':
-                return None if m[0] != '0' else b'PM' + jvcserial.numeric(m[1])   # greyed out in Auto
+                return None if m[0] != '0' else b'PM' + jvclight.numeric(m[1])   # greyed out in Auto
         elif cmd == b'PMDI':
             m[0] = arg.decode()
             return b''
         elif cmd == b'PMLA':
-            v = jvcserial.numeric_value(arg)
+            v = jvclight.numeric_value(arg)
             if not -15 <= v <= 0:
                 return None
             m[1] = v
@@ -72,7 +77,7 @@ class FakeWire:
         if on_sent:
             on_sent()
         if kind == b'!' and body[:4] == b'PMLA' and self.slow:
-            v = jvcserial.numeric_value(body[4:])
+            v = jvclight.numeric_value(body[4:])
             self.pj.moves.append((round(self.now[0], 3), v))
             until = self.now[0] + self.slow * abs(v - self.pj.modes[self.pj.pm][1])
             while self.now[0] < until:
@@ -103,7 +108,7 @@ class Rig:
         self.light.delay = lambda: self.delay
         self.mode = 'on'
         self.ports = list(ports)
-        self.path = os.path.join(self.tmp.name, 'light_serial.json')
+        self.path = os.path.join(self.tmp.name, 'light_projector.json')
         if table:
             with open(self.path, 'w') as f:
                 json.dump(dict({'table': table}, **config), f)
@@ -111,11 +116,11 @@ class Rig:
         self.sl = self.make()
 
     def make(self):
-        sl = jvcserial.SerialLight(self.light, lambda: (self.mode, self.delay), self.path, ports=lambda: list(self.ports),
+        sl = jvclight.JvcLight(self.light, lambda: (self.mode, self.delay), self.path, ports=lambda: list(self.ports),
                                    wire=lambda p: FakeWire(self.pj, p, self.now, self.slow), clock=lambda: self.now[0],
                                    log=lambda *a, **k: self.said.append(a[0]))
         sl.TAKE_AFTER_S = self.take_after
-        self.light.serial = sl
+        self.light.jvc = sl
         return sl
 
     def want(self, share, deep=0, at=0.0):
@@ -158,7 +163,7 @@ class WireTest(unittest.TestCase):
 
     def setUp(self):
         self.master, slave = os.openpty()
-        self.wire = jvcserial.Wire(os.ttyname(slave))
+        self.wire = jvclight.Wire(os.ttyname(slave))
         os.close(slave)
         self.addCleanup(self.wire.close)
         self.addCleanup(os.close, self.master)
@@ -180,13 +185,13 @@ class WireTest(unittest.TestCase):
     def test_operation(self):
         sent = []
         got, t = self.serve(b'\x06\x89\x01PM\n')
-        self.assertEqual(self.wire.command(b'!', b'PMLA' + jvcserial.numeric(-7), on_sent=lambda: sent.append(1)), b'')
+        self.assertEqual(self.wire.command(b'!', b'PMLA' + jvclight.numeric(-7), on_sent=lambda: sent.append(1)), b'')
         t.join(1)
         self.assertEqual((got, sent), ([b'!\x89\x01PMLAFFF9\n'], [1]))
 
     def test_reference(self):
         got, t = self.serve(b'\x06\x89\x01PM\n@\x89\x01PMFFF4\n')
-        self.assertEqual(jvcserial.numeric_value(self.wire.command(b'?', b'PMLA')), -12)
+        self.assertEqual(jvclight.numeric_value(self.wire.command(b'?', b'PMLA')), -12)
         t.join(1)
         self.assertEqual(got, [b'?\x89\x01PMLA\n'])
 
@@ -216,7 +221,7 @@ class WireTest(unittest.TestCase):
 
 class TableTest(unittest.TestCase):
     def test_rounds_up(self):
-        t = jvcserial.Table(TABLE)
+        t = jvclight.Table(TABLE)
         self.assertEqual((t.value_for(1.0), t.value_for(0.25), t.value_for(0.1)), (0, -15, -15))
         self.assertEqual(t.value_for(0.51), -9)               # -10 gives 0.5: not enough
         self.assertGreaterEqual(t.share(t.value_for(0.51)), 0.51)
@@ -224,10 +229,10 @@ class TableTest(unittest.TestCase):
     def test_refused(self):
         for bad in ([[0, 1]], [[0, 1], [-1, 1]], [[0, 1.2], [-1, 0.5]], [[0, 1], [-5, 0.5], [-3, 0.2]], 'x'):
             with self.assertRaises(ValueError):
-                jvcserial.Table(bad)
+                jvclight.Table(bad)
         for bad in ({'class': 'lamp'}, {'range': [0]}, {'range': [-5, 0], 'table': TABLE}, {'max_step': -1}, []):
             with self.assertRaises(ValueError):
-                jvcserial.check_config(bad)
+                jvclight.check_config(bad)
 
 
 class ControllerTest(unittest.TestCase):
@@ -471,6 +476,188 @@ class ControllerTest(unittest.TestCase):
         r.light.levels.hold = 0
         r.steps()
         self.assertTrue(r.light.levels.error)
+
+
+class NetProjector:
+    """The control port of a Projector on a local socket: one connection at a time."""
+
+    def __init__(self, pj, want=b'PJREQ'):
+        self.pj, self.want, self.logins, self.open, self.conn = pj, want, [], 0, None
+        self.sock = socket.create_server(('127.0.0.1', 0))
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            self.open, self.conn = 1, c
+            try:
+                self.talk(c)
+            except OSError:
+                pass
+            c.close()
+            self.open = 0
+
+    def talk(self, c):
+        c.sendall(b'PJ_OK')
+        while True:
+            got = c.recv(200)
+            if not got:
+                return
+            self.logins.append(got)
+            c.sendall(b'PJACK' if got == self.want else b'PJNAK')
+            if got == self.want:
+                break
+        buf = b''
+        while True:
+            got = c.recv(200)
+            if not got:
+                return
+            buf += got
+            while b'\n' in buf:
+                f, buf = buf.split(b'\n', 1)
+                kind, body = f[:1], f[3:]
+                d = self.pj.answer(kind, body)
+                if d is not None:
+                    c.sendall(b'\x06\x89\x01' + body[:2] + b'\n')
+                    if kind == b'?':
+                        c.sendall(b'@\x89\x01' + body[:2] + d + b'\n')
+
+
+HASHED = b'PJREQ_' + hashlib.sha256(b'12345678JVCKWPJ').hexdigest().encode()
+
+
+class NetWireTest(unittest.TestCase):
+    def wire(self, want=b'PJREQ', password=None):
+        n = NetProjector(Projector(), want)
+        self.addCleanup(n.sock.close)
+        w = jvcnet.NetWire('127.0.0.1', jvc_login.Login(password), n.port)
+        self.addCleanup(w.close)
+        return n, w
+
+    def test_commands(self):
+        n, w = self.wire()
+        sent = []
+        self.assertEqual(w.command(b'?', b'PW'), b'1')
+        self.assertEqual(w.command(b'!', b'PMDI0', on_sent=lambda: sent.append(1)), b'')
+        self.assertEqual(w.command(b'!', b'PMLA' + jvclight.numeric(-7)), b'')
+        self.assertEqual((n.pj.modes['0C'], sent), (['0', -7], [1]))
+        self.assertIsNone(w.command(b'?', b'PMCV', 0.1), 'not known to it: no answer')
+        self.assertEqual(w.command(b'?', b'PW'), b'1', 'and the next is answered')
+
+    def test_password_plain_then_hashed(self):
+        n, w = self.wire(HASHED, '12345678')
+        self.assertEqual(n.logins, [b'PJREQ_12345678', HASHED])
+        with self.assertRaises(jvc_login.LoginError):
+            self.wire(HASHED, 'wrong')
+        with self.assertRaises(jvc_login.LoginError):
+            self.wire(HASHED)
+
+    def test_connected_again_after_the_projector_closed(self):
+        n, w = self.wire()
+        n.conn.shutdown(socket.SHUT_RDWR)
+        time.sleep(0.1)
+        self.assertEqual(w.command(b'?', b'PW'), b'1')
+        self.assertEqual(len(n.logins), 2)
+
+    def test_found_by_mac(self):
+        arp = ('IP address HW type Flags HW address Mask Device\n'
+               '192.0.2.40 0x1 0x2 E0:DA:DC:01:02:03 * eth0\n192.0.2.7 0x1 0x2 00:80:88:01:02:03 * eth0\n'
+               '192.0.2.9 0x1 0x2 00:11:22:01:02:03 * eth0\n198.51.100.4 0x1 0x2 e0:da:dc:01:02:03 * eth1\n')
+        self.assertEqual(jvcnet.jvcs_in(arp, '192.0.2.'), ['192.0.2.7', '192.0.2.40'])
+
+
+class NetControllerTest(unittest.TestCase):
+    def rig(self, network='192.0.2.5', found=(), refuse=None, **config):
+        r = Rig(self, ports=(), network=network, **config)
+        r.tried, r.wires = [], []
+
+        def wire(host, login):
+            r.tried.append(host)
+            if refuse:
+                raise refuse
+            r.wires.append(FakeWire(r.pj, host, r.now, 0))
+            return r.wires[-1]
+        r.sl.net_wire, r.sl.discover = wire, lambda: list(found)
+        return r
+
+    def test_off_by_default(self):
+        r = self.rig(network='off')
+        r.play(20, 0.5)
+        self.assertEqual((r.tried, r.sl.state, r.pj.log), ([], 'none', []))
+
+    def test_connected_only_while_the_light_is_wanted(self):
+        r = self.rig()
+        r.mode = 'off'
+        r.steps(20)
+        self.assertEqual((r.tried, r.sl.state), ([], 'ready'))
+        r.mode = 'on'
+        r.play(4, 0.5)
+        self.assertEqual(r.tried, [], 'another controller is given a chance first')
+        r.play(6, 0.5)
+        self.assertEqual((r.tried, r.pj.modes['0C'], r.sl.state), (['192.0.2.5'], ['0', -10], 'driving'))
+        c = r.light.view('on')['controller']
+        self.assertEqual((c['kind'], c['port']), ('network', '192.0.2.5'))
+        r.mode = 'off'
+        r.steps(40)
+        self.assertEqual((r.pj.modes['0C'], r.sl.active(), r.wires[-1].closed), (['1', -3], False, True), 'given back, and let go of')
+
+    def test_not_beside_another_controller(self):
+        r = self.rig()
+        for _ in range(20):
+            r.light.other_at = r.now[0]
+            r.play(1, 0.5)
+        self.assertEqual((r.tried, r.sl.note), ([], 'another controller drives the light'))
+        r.play(20, 0.5)
+        self.assertEqual(r.sl.state, 'driving', 'it stopped reporting')
+
+    def test_found_on_the_lan(self):
+        r = self.rig(network='auto', found=['192.0.2.9'])
+        r.play(10, 0.5)
+        self.assertEqual((r.tried, r.sl.state), (['192.0.2.9'], 'driving'))
+        r = self.rig(network='auto')
+        r.play(10, 0.5)
+        self.assertIn('no JVC', r.sl.note)
+
+    def test_password_refused(self):
+        r = self.rig(refuse=jvc_login.LoginError('not accepted'), password='secret12')
+        r.play(50, 0.5)
+        self.assertEqual(len(r.tried), 1, 'not tried over and over')
+        v = r.sl.view()
+        self.assertIn('not accepted', v['note'])
+        self.assertNotIn('secret12', json.dumps(v))
+        self.assertTrue(v['has_password'])
+        r.sl.configure({'password': 'another1'})
+        r.play(10, 0.5)
+        self.assertEqual(len(r.tried), 2, 'a new one at once')
+
+    def test_owed_is_paid_without_the_light_wanted(self):
+        r = self.rig()
+        r.play(10, 0.5)
+        fresh, wire = r.make(), r.sl.net_wire                  # the box restarted with the light down
+        fresh.net_wire, r.sl = wire, fresh
+        r.mode = 'off'
+        r.steps(20)
+        self.assertEqual((r.pj.modes['0C'], r.sl.active(), r.kept()['saved']), (['1', -3], False, {}))
+
+    def test_projector_off_and_no_table(self):
+        r = self.rig()
+        r.pj.power = b'0'
+        r.play(12, 0.5)
+        self.assertEqual((r.sl.state, r.sl.active()), ('standby', False), 'its connection is not held while it is off')
+        r = self.rig()
+        r.sl.cfg.pop('table')
+        r.play(8, 0.5)
+        self.assertEqual((r.sl.active(), r.pj.modes['0C']), (False, ['1', -3]))
+        self.assertIn('no light table', r.sl.note)
+
+    def test_refused_configuration(self):
+        for bad in ({'network': 5}, {'network': 'a b'}, {'network': ''}, {'password': 'x' * 65}, {'password': 7}):
+            with self.assertRaises(ValueError):
+                jvclight.check_config(bad)
 
 
 if __name__ == '__main__':

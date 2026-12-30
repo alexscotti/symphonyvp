@@ -360,6 +360,19 @@
       <p class="help">Optional, for a projector whose laser level or iris a controller can set. With Light Modulation on, the box lowers the projector's light in dark scenes for deeper blacks and brightens the picture to match. Leave it Off if nothing controls your projector: it changes nothing then.</p>
       <div id="light-form" class="form"></div>
       <dl id="light-info" class="kv"></dl>
+      <details id="lj">
+        <summary>A JVC projector the box controls itself</summary>
+        <p class="help">Over the network, or with a USB to serial adaptor and a cross (null modem) cable, which needs nothing set here.
+          Leave the network Off if home automation (Symphony, for one) already sets your projector's light: a JVC takes one connection at a time.
+          The box connects only while it drives the light. The projector needs its network control on, and the password set in its own menu, if there is one.</p>
+        <div class="form">
+          <label class="field"><span>Over the network</span><select id="lj-net"><option value="off">Off</option><option value="auto">Find the projector</option><option value="host">At this address</option></select></label>
+          <label class="field" id="lj-host-row"><span>Address</span><input id="lj-host" type="text" autocomplete="off" spellcheck="false" placeholder="192.0.2.10"></label>
+          <label class="field" id="lj-pw-row"><span>Network password</span><input id="lj-pw" type="password" autocomplete="new-password"></label>
+        </div>
+        <p><button id="lj-save" type="button">Save</button></p>
+        <dl id="lj-info" class="kv"></dl>
+      </details>
     </div>
     <div class="card">
       <h2>Remote</h2>

@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Light modulation on a JVC projector, driven by the box itself over RS-232C.
+"""Light modulation on a JVC projector, driven by the box itself: over RS-232C
+or over the network.
 
-A USB to serial adaptor in one of the box's USB ports (or a hub on one), a
-cross (null modem) cable from it to the projector's RS-232C socket: 19200 bps,
+RS-232C: a USB to serial adaptor in one of the box's USB ports (or a hub on
+one), a cross (null modem) cable from it to the projector's socket: 19200 bps,
 8 bits, no parity, 1 stop bit, no flow control. The box finds the adaptor
-(/dev/ttyUSB*), asks who is there, and when a JVC answers it is the light's
-controller (GET /api/light `controller`): it sets the iris (lamp models: Lens
-Aperture, PMLA, with the dynamic aperture PMDI off) or the laser (PMCV, with
-the dimming PMDC off) to the share of full light the tone mapper wants, and
-times the picture from the moment each command has left the wire. A controller
-over the network is then not needed, and its reports are left aside.
+(/dev/ttyUSB*) and asks who is there. Network (jvcnet.py): only when turned on
+(`network`), as another controller in the house may use the projector's one
+connection; the box connects while it needs the light and lets go after.
+
+While a JVC answers the box is the light's controller (GET /api/light
+`controller`): it sets the iris (lamp models: Lens Aperture, PMLA, with the
+dynamic aperture PMDI off) or the laser (PMCV, with the dimming PMDC off) to
+the share of full light the tone mapper wants. Another controller is then not
+needed, and its reports are left aside.
 
 Wire (JVC External Command Communication Specification):
   operation  21 89 01 <command> <data> 0A   answered  06 89 01 <2 of command> 0A
@@ -19,19 +23,21 @@ Wire (JVC External Command Communication Specification):
 
 How the light is moved is projector_light.py's, the same for every controller;
 what this projector does (its table, measured by the box's Light levels test,
-its limits) is configuration: PUT /api/light/serial. Here are the wire, the
-JVC's commands, and what is kept. Wire is the only part that knows of a serial
-port: another way to the projector needs only its command(). The projector's own setting (its
+its limits) is configuration: PUT /api/light/projector. Here are the serial
+wire, the JVC's commands, and what is kept. The projector's own setting (its
 mode and value, kept for each picture mode) is put back when the box stops
 asking, and is remembered on the box's storage until then.
 """
 import glob
 import json
 import os
+import re
 import select
 import termios
 import time
 
+import jvc_login
+import jvcnet
 import projector_light
 from projector_light import LightController, Table
 
@@ -187,7 +193,7 @@ LIMITS = (('min_interval_s', 0, 10), ('max_step', 0, 1000), ('unit_ms', 0, 5000)
 
 
 def check_config(cfg):
-    """A configuration as kept (PUT /api/light/serial), or ValueError."""
+    """A configuration as kept (PUT /api/light/projector), or ValueError."""
     if not isinstance(cfg, dict):
         raise ValueError('a JSON object is needed')
     out = {}
@@ -213,12 +219,20 @@ def check_config(cfg):
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
                 raise ValueError(f'{key}: {lo} to {hi}')
             out[key] = int(v) if key in ('max_step', 'fast_limit', 'deep_step') else v
+    if cfg.get('network') is not None:
+        if not isinstance(cfg['network'], str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,252}', cfg['network']):
+            raise ValueError('network: "off", "auto" (found on the LAN) or the projector\'s address')
+        out['network'] = cfg['network']
+    if cfg.get('password') is not None:
+        if not isinstance(cfg['password'], str) or not re.fullmatch(r'[ -~]{0,64}', cfg['password']):
+            raise ValueError('password: the projector\'s network password ("" for none)')
+        out['password'] = cfg['password']
     if isinstance(cfg.get('saved'), dict):
         out['saved'] = {str(k): [str(v[0]), int(v[1])] for k, v in cfg['saved'].items()}
     return out
 
 
-class SerialLight:
+class JvcLight:
     """The box's own light controller: step() is called over and over (run()).
 
     light: vpapi's Light (what is wanted; where the reports go). settings():
@@ -231,11 +245,22 @@ class SerialLight:
     # network controller that held it sees `controller` and gives it back
     # first (else what it had set would be taken for the projector's own).
     TAKE_AFTER_S = 10.0
+    # Over the network: not while another controller reports (Light.other_at),
+    # and not in the first seconds light is wanted, for it to have a chance to.
+    OTHER_S, FIRST_S = 15.0, 5.0
+    NET_RETRY_S, SEARCH_S, LOGIN_RETRY_S = 5.0, 60.0, 60.0
 
     def __init__(self, light, settings, path, ports=lambda: sorted(glob.glob('/dev/ttyUSB*')), wire=Wire,
-                 clock=time.monotonic, log=print):
+                 net_wire=jvcnet.NetWire, discover=jvcnet.discover, clock=time.monotonic, log=print):
         self.light, self.settings, self.path = light, settings, path
         self.ports, self.open_wire, self.clock, self.log = ports, wire, clock, log
+        self.net_wire, self.discover = net_wire, discover
+        self.kind = None                        # serial or network, once found
+        self.login = None                       # jvc_login's, which remembers what form the password has
+        self.found = None                       # the address found on the LAN
+        self.net_at = self.search_at = -1e9     # not tried again before this
+        self.net_changed = False
+        self.since = None                       # since when the light is wanted
         try:
             with open(path) as f:
                 self.cfg = check_config(json.load(f))
@@ -270,6 +295,7 @@ class SerialLight:
         tmp = f'{self.path}.tmp'
         os.makedirs(os.path.dirname(self.path) or '.', exist_ok=True)
         with open(tmp, 'w') as f:
+            os.fchmod(f.fileno(), 0o600)          # the projector's password is in it
             json.dump(self.cfg, f)
         os.replace(tmp, self.path)
 
@@ -281,6 +307,8 @@ class SerialLight:
         check_config(cfg)
         if 'table' in new and self.cfg.get('table') and new['table'] != self.cfg['table'] and 'table_before' not in new:
             cfg['table_before'] = self.cfg['table']
+        if any(cfg.get(k) != self.cfg.get(k) for k in ('network', 'password')):
+            self.net_changed = True
         self.cfg = cfg
         self.keep()
         self.renew = True
@@ -293,10 +321,11 @@ class SerialLight:
 
     def view(self):
         t, i = self.table(), self.ctl.info() if self.enabled else {}
-        return {'kind': 'serial', 'port': self.port, 'state': self.state, 'model': self.model, 'class': self.cls,
+        return {'kind': self.kind, 'port': self.port, 'state': self.state, 'model': self.model, 'class': self.cls,
                 'calibrated': t is not None, 'value': i.get('value'), 'target': i.get('target'),
                 'applied': i.get('applied'), 'lowest': t.lowest if t else None, 'note': self.note or i.get('note', ''),
-                'config': {k: v for k, v in self.cfg.items() if k != 'saved'}}
+                'network': self.cfg.get('network', 'off'), 'has_password': bool(self.cfg.get('password')),
+                'config': {k: v for k, v in self.cfg.items() if k not in ('saved', 'password')}}
 
     # -- the wire --------------------------------------------------------------
     def drop(self, why):
@@ -304,33 +333,83 @@ class SerialLight:
         if self.jvc:
             self.jvc.wire.close()
         if self.jvc or why != self.note:
-            self.log(f'light: serial: {why}', flush=True)
+            self.log(f'light: {why}', flush=True)
         self.jvc = self.ctl = self.hold_vals = None
         self.state, self.note = 'none' if not self.ports() else 'silent', why
 
-    def find(self):
+    def release(self):
+        """The network's one connection let go of: the light is not wanted."""
+        self.jvc.wire.close()
+        self.jvc = self.ctl = self.hold_vals = None
+        self.state = 'ready'
+
+    def answered(self, wire, kind, port):
+        """Is there a JVC on this wire? Then it is the one driven."""
+        jvc = Jvc(wire, self.waiting)
+        if jvc.power() is None:
+            wire.close()
+            return False
+        new = (kind, port) != (self.kind, self.port)
+        self.jvc, self.kind, self.port, self.cls = jvc, kind, port, None
+        self.model = jvc.model()
+        self.state, self.note, self.checked = 'standby', '', -1e9
+        self.retry = self.clock() + (self.TAKE_AFTER_S if kind == 'serial' else 0)
+        if new:
+            self.log(f'light: a JVC ({self.model}) answers on {port}', flush=True)
+        return True
+
+    def find(self, v):
+        """A projector on a serial adaptor, else on the network when that is
+        on and there is something to do."""
         ports = self.ports()
-        self.note = ''
+        note = ''
         for p in ports:
             try:
-                w = self.open_wire(p)
-            except (OSError, termios.error) as e:
-                self.note = f'{p}: {e}'
-                continue
-            jvc = Jvc(w, self.waiting)
-            try:
-                if jvc.power() is not None:
-                    self.jvc, self.port, self.model, self.cls = jvc, p, jvc.model(), None
-                    self.state, self.note, self.checked = 'standby', '', -1e9
-                    self.retry = self.clock() + self.TAKE_AFTER_S
-                    self.log(f'light: serial: a JVC ({self.model}) answers on {p}', flush=True)
+                if self.answered(self.open_wire(p), 'serial', p):
                     return
+            except (OSError, termios.error) as e:
+                note = f'{p}: {e}'
+        if self.cfg.get('network', 'off') != 'off':
+            return self.find_net(v)
+        self.state, self.kind, self.port = 'silent' if ports else 'none', None, None
+        self.note = note or ('no projector answers (off with ECO Mode on, or the cable: it must be a cross one)' if ports else '')
+
+    def find_net(self, v):
+        now, net = self.clock(), self.cfg['network']
+        self.kind = 'network'
+        if self.state in ('none', 'silent'):
+            self.state = 'ready'
+        wanted = v['hold'] is not None or self.wanted(v)
+        self.since = None if not wanted else self.since if self.since is not None else now
+        if not wanted and not self.cfg.get('saved'):
+            return
+        other = getattr(self.light, 'other_at', None)
+        if other is not None and self.light.clock() - other < self.OTHER_S:
+            self.note = 'another controller drives the light'
+            return
+        if now < self.net_at or (wanted and v['hold'] is None and now - self.since < self.FIRST_S):
+            return
+        self.net_at = now + (self.NET_RETRY_S if wanted else self.SEARCH_S)
+        if self.login is None:
+            self.login = jvc_login.Login(self.cfg.get('password'))
+        hosts = [net] if net != 'auto' else [self.found] if self.found else []
+        if not hosts:
+            if now < self.search_at:
+                return
+            self.search_at = now + self.SEARCH_S
+            hosts = self.discover()
+        self.state, self.note = 'silent', 'no JVC projector found on the network'
+        for h in hosts:
+            try:
+                if self.answered(self.net_wire(h, self.login), 'network', h):
+                    self.found = h
+                    return
+                self.note = f'{h}: no answer'
+            except jvc_login.LoginError as e:
+                self.note, self.net_at = f'{h}: {e}', now + self.LOGIN_RETRY_S
             except OSError as e:
-                self.note = f'{p}: {e}'
-            w.close()
-        self.state = 'silent' if ports else 'none'
-        if ports and not self.note:
-            self.note = 'no projector answers (off with ECO Mode on, or the cable: it must be a cross one)'
+                self.note = f'{h}: {e}'
+        self.found = None
 
     def know_class(self):
         if self.cls is None:
@@ -345,10 +424,10 @@ class SerialLight:
         if self.know_class() is None:
             raise RuntimeError('the projector knows neither laser dimming nor a dynamic aperture')
         if not calibrating and self.table() is None:
-            raise RuntimeError('no light table yet: run the Light levels test (Display), or PUT /api/light/serial')
+            raise RuntimeError('no light table yet: run the Light levels test (Display), or PUT /api/light/projector')
         cfg = self.conf()
         if cfg['range'] is None:
-            raise RuntimeError('no range of device values: PUT /api/light/serial {"range": [lowest, highest]}')
+            raise RuntimeError('no range of device values: PUT /api/light/projector {"range": [lowest, highest]}')
         pm = self.jvc.picture_mode()
         ctl = LightController.from_config(self.cls, cfg, table=not calibrating, clock=self.clock)
         ctl.enable(self.jvc, calibrating=calibrating)
@@ -359,7 +438,7 @@ class SerialLight:
         self.keep()
         self.ctl, self.pm, self.off_since, self.renew = ctl, pm, None, False
         self.asked = self.reported = (None, -1e9)
-        self.log(f'light: serial: taken in picture mode {pm} ({self.cls}, its own: mode {ctl.saved[0]}, value '
+        self.log(f'light: taken in picture mode {pm} ({self.cls}, its own: mode {ctl.saved[0]}, value '
                  f'{ctl.saved[1]})', flush=True)
 
     def give_back(self, why):
@@ -376,7 +455,7 @@ class SerialLight:
             if 'not acknowledged' not in ctl.note:
                 self.cfg.get('saved', {}).pop(pm, None)
                 self.keep()
-        self.log(f'light: serial: given back: {self.note}', flush=True)
+        self.log(f'light: given back: {self.note}', flush=True)
 
     def pay_owed(self):
         """A setting taken before a restart and never given back: put back
@@ -389,7 +468,7 @@ class SerialLight:
         if self.jvc.write_mode('off') and self.jvc.write_value(owed[1]) and self.jvc.write_mode(owed[0]):
             self.cfg['saved'].pop(pm)
             self.keep()
-            self.log(f'light: serial: picture mode {pm} has its own setting again (mode {owed[0]}, value {owed[1]})',
+            self.log(f'light: picture mode {pm} has its own setting again (mode {owed[0]}, value {owed[1]})',
                      flush=True)
 
     # -- what is wanted, and what is told ----------------------------------------
@@ -442,12 +521,15 @@ class SerialLight:
         """Do what is due; the seconds to sleep before the next step."""
         try:
             return self._step()
-        except (OSError, termios.error) as e:
+        except (OSError, termios.error, jvc_login.LoginError) as e:
             self.drop(f'{self.port}: {e}')
         except (RuntimeError, ValueError) as e:
             self.note, self.retry = str(e), self.clock() + self.FIND_S
             if self.light.levels.hold is not None:
                 self.light.levels.report({'error': self.note})
+            if self.kind == 'network' and self.jvc and not self.enabled:
+                self.release()                       # nothing to drive: others may have it
+                self.net_at = self.retry
         return 1.0
 
     def look(self):
@@ -464,21 +546,33 @@ class SerialLight:
             self.state, self.note = 'ready', ''
         self.settle = not self.enabled and bool(self.cfg.get('saved'))
         if self.enabled and self.jvc.picture_mode() != self.pm:
-            self.log('light: serial: the picture mode changed: taken again in the new one', flush=True)
+            self.log('light: the picture mode changed: taken again in the new one', flush=True)
             self.ctl = None                          # the old mode's setting stays owed
             self.take(calibrating=self.hold_vals is not None)
         return True
 
     def _step(self):
         now = self.clock()
-        if self.jvc is None:
-            self.find()
+        if self.net_changed:
+            self.net_changed = False
+            if self.jvc and self.kind == 'network':
+                self.give_back('the network settings changed')
+                self.release()
+            self.login = self.found = None
+            self.net_at = self.search_at = -1e9
             if self.jvc is None:
-                return self.FIND_S
+                self.state, self.note = 'none', ''
+        if self.jvc is None:
+            self.find(self.light.view(self.settings()[0]))
+            if self.jvc is None:
+                return self.FIND_S if self.cfg.get('network', 'off') == 'off' else 1.0
         due = self.ctl.due_in() if self.enabled else None
         if now - self.checked >= self.POWER_S and (due is None or due > self.QUIET_S):
             self.checked = now
             if not self.look():
+                if self.jvc and self.kind == 'network':     # it is off: its connection is for others meanwhile
+                    self.release()
+                    self.state, self.net_at = 'standby', now + self.TAKE_AFTER_S
                 return self.POWER_S
         if self.state == 'standby' or now < self.retry:
             return 0.5
@@ -496,7 +590,7 @@ class SerialLight:
         if new and new.get('taken') is False:
             self.configure({'table': [[p, s] for p, s in zip(new['positions'], new['shares'])]})
             self.light.levels.report({'table': new['id']})
-            self.log(f'light: serial: the measured table kept: {self.cfg["table"]}', flush=True)
+            self.log(f'light: the measured table kept: {self.cfg["table"]}', flush=True)
         if not self.wanted(v):
             if self.enabled:
                 self.off_since = now if self.off_since is None else self.off_since
@@ -506,6 +600,8 @@ class SerialLight:
                 self.settle = False
                 self.pay_owed()
             self.state = 'driving' if self.enabled else 'ready'
+            if self.kind == 'network' and not self.enabled:
+                self.release()
             return 0.25
         self.off_since = None
         if self.enabled and self.renew:
@@ -523,7 +619,7 @@ class SerialLight:
             before = self.ctl.note
             self.ctl.tick(self.jvc)
             if self.ctl.note != before:
-                self.log(f'light: serial: {self.ctl.note}', flush=True)
+                self.log(f'light: {self.ctl.note}', flush=True)
                 if self.hold_vals is not None:
                     raise RuntimeError(self.ctl.note)
             self.ask(v)
@@ -535,5 +631,5 @@ class SerialLight:
             try:
                 time.sleep(self.step())
             except Exception as e:           # keep going whatever happens
-                self.log(f'light: serial: {e!r}', flush=True)
+                self.log(f'light: {e!r}', flush=True)
                 time.sleep(1)

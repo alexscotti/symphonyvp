@@ -378,11 +378,17 @@ projector actually gives at that moment, so blacks get deeper and the
 picture keeps its brightness. SDR input is left alone: the projector keeps
 its own light.
 
-A JVC projector the box drives itself, over RS-232C: put a USB to serial
+A JVC projector the box drives itself, over the network: Setup > Projector
+light > A JVC projector the box controls itself. Choose Find the projector, or
+give its address, and its network password when it has one. Leave it Off when
+home automation already sets the projector's light: a JVC takes one connection
+at a time. The box connects only while it drives the light.
+
+Or over RS-232C: put a USB to serial
 adaptor (FTDI, Prolific, CP210x or CH341) in one of the box's USB ports, or in
 a hub on one, and join it to the projector's RS-232C socket with a cross (null
 modem) cable. Nothing is set up: within a few seconds of the projector being
-on, Setup > Projector light shows it as the Controller. The box turns the
+on, Setup > Projector light shows it as the Controller. Either way the box turns the
 projector's own dynamic iris or laser dimming off while it drives, and puts
 the projector's setting back when it stops. It needs to know the light at each
 step first: Display > Light timing > Measure the light at each step. (A

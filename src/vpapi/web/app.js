@@ -810,7 +810,38 @@ function audioText(a) {
 async function loadScreen() {
   try { state.screen = await api('GET', '/api/screen'); } catch { state.screen = null; }
   try { state.light = await api('GET', '/api/light'); } catch { state.light = null; }
-  if (state.page === 'setup') renderScreen();
+  try { state.jvc = await api('GET', '/api/light/projector'); } catch { state.jvc = null; }
+  if (state.page === 'setup') { renderScreen(); renderJvc(); }
+}
+
+// The box's own control of a JVC projector's light. What is typed stays until it is saved.
+function renderJvc() {
+  const j = state.jvc;
+  $('#lj').hidden = !j;
+  if (!j) return;
+  if (!state.jvcEdited) {
+    $('#lj-net').value = ['off', 'auto'].includes(j.network) ? j.network : 'host';
+    $('#lj-host').value = ['off', 'auto'].includes(j.network) ? '' : j.network;
+    $('#lj-pw').value = '';
+  }
+  $('#lj-pw').placeholder = j.has_password ? 'set (type a new one, or a space for none)' : 'none';
+  $('#lj-host-row').hidden = $('#lj-net').value !== 'host';
+  $('#lj-pw-row').hidden = $('#lj-net').value === 'off';
+  const now = { none: 'Not in use', silent: 'No projector answers', standby: 'The projector is not on', ready: 'Ready: connects when the light is wanted',
+    driving: 'Drives the light', holding: 'Holds the light for the level test' }[j.state] || j.state;
+  kv($('#lj-info'), [['Now', now + (j.note ? ` (${j.note})` : '')], ...(j.model ? [['Projector', `${j.model} at ${j.port || 'an address not known now'}`]] : []),
+    ...(j.state !== 'none' && !j.calibrated ? [['Light table', 'None yet: measure the light at each step (Display, Light timing)']] : [])]);
+}
+
+async function saveJvc() {
+  const how = $('#lj-net').value, pw = $('#lj-pw').value, body = { network: how === 'host' ? $('#lj-host').value.trim() : how };
+  if (pw) body.password = pw.trim();
+  try {
+    state.jvc = await api('PUT', '/api/light/projector', body);
+    state.jvcEdited = false;
+    toast('Saved');
+  } catch (err) { toast(err.message); }
+  renderJvc();
 }
 
 function renderScreen() {
@@ -821,7 +852,7 @@ function renderScreen() {
   const lt = state.light;
   const pctOf = v => (v == null ? null : `${Math.round(v * 100)}%`);
   const sc = lt?.controller;
-  const scText = sc && `${sc.model || 'a JVC'} on the box's serial adaptor: ` + ({
+  const scText = sc && `${sc.model || 'a JVC'} ${sc.kind === 'network' ? `at ${sc.port}` : 'on the box\'s serial adaptor'}: ` + ({
     standby: 'the projector is not on', ready: 'ready', driving: 'driven by the box', holding: 'held for the level test',
   }[sc.state] || sc.state) + (sc.calibrated ? '' : '; no light table yet (Display, Light timing: measure the light at each step)')
     + (sc.note ? ` (${sc.note})` : '');
@@ -1144,6 +1175,8 @@ async function main() {
     if (!await confirmDialog(`Delete the area "${state.osdArea}"? A controller showing text in it gets an error.`, 'Delete')) return;
     try { state.osdArea = null; renderOsd(await api('DELETE', `/api/osd/areas/${encodeURIComponent($('#osd-area').value)}`)); } catch (err) { toast(err.message); }
   });
+  for (const id of ['#lj-net', '#lj-host', '#lj-pw']) $(id).addEventListener('input', () => { state.jvcEdited = true; renderJvc(); });
+  $('#lj-save').addEventListener('click', saveJvc);
   $('#lt-start').addEventListener('click', async () => {
     await showPattern({ kind: 'light_timing', every_s: Number($('#lt-every').value), low: Number($('#lt-low').value) });
     loadTiming();

@@ -4603,6 +4603,8 @@ def source_hints(store):
 
 # ---- HTTP ------------------------------------------------------------------------
 
+HOME_PORT_FILE = '/storage/.symphony/current/share/home_port'
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'vpapi'
     protocol_version = 'HTTP/1.1'
@@ -5186,7 +5188,28 @@ class Handler(BaseHTTPRequestHandler):
              '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json',
              '.png': 'image/png', '.ico': 'image/x-icon'}
 
+    def extension_home(self):
+        """Where `/` goes instead of this UI: an extension layer (image/build
+        --symphony-tar) with a main page of its own puts that page's port in
+        HOME_PORT_FILE. None without one, and while nothing answers there: this
+        UI is then at `/` as ever. It is always at /index.html too."""
+        try:
+            port = int(read_text(getattr(self.server, 'home_port_file', None) or '') or '')
+            host = re.fullmatch(r'(\[[0-9A-Fa-f:.%]+\]|[\w.-]+)(:\d+)?', self.headers.get('Host') or '')[1]
+            socket.create_connection(('127.0.0.1', port), 0.5).close()
+        except (ValueError, TypeError, OverflowError, OSError):
+            return None
+        return f'http://{host}:{port}/'
+
     def static(self, path):
+        home = self.extension_home() if path in ('/', '') else None
+        if home:
+            self.send_response(302)
+            self.send_header('Location', home)
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         web = self.server.web_dir
         rel = 'index.html' if path in ('/', '') else path.lstrip('/')
         full = os.path.realpath(os.path.join(web, rel))
@@ -5280,6 +5303,8 @@ def main():
     ap.add_argument('--settings', default='/storage/symphonyvp/settings.json')
     ap.add_argument('--run-dir', default='/run/symphonyvp')
     ap.add_argument('--web', default=os.path.join(here, 'web'))
+    ap.add_argument('--home-port-file', default=HOME_PORT_FILE,
+                    help="an extension layer's main page: the file with its port")
     ap.add_argument('--version-file', default=os.path.join(here, '..', 'VERSION'))
     ap.add_argument('--builtin-edid', default=os.path.join(here, '..', 'edid_builtin.bin'))
     ap.add_argument('--no-edid', action='store_true', help='leave the input EDID alone (not on a box)')
@@ -5397,7 +5422,7 @@ def main():
     threading.Thread(target=srv.menus.run, daemon=True, name='menus').start()
     srv.recorder = Recorder(a.run_dir)
     srv.settings_path, srv.run_dir = a.settings, a.run_dir
-    srv.web_dir = a.web
+    srv.web_dir, srv.home_port_file = a.web, a.home_port_file
     srv.version = version
     print(f'vpapi: {version}, port {a.port}, settings {a.settings}, profile '
           f"{srv.store.active()['name']!r}", flush=True)

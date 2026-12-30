@@ -1261,6 +1261,32 @@ class ApiTest(unittest.TestCase):
         code, st = self.call('POST', '/api/import', data)
         self.assertEqual((code, st['store_id']), (200, sid))
 
+    def test_an_extension_has_its_own_main_page(self):
+        f = self.srv.home_port_file = os.path.join(self.tmp.name, 'home_port')
+
+        def root(path='/', host='box.local'):
+            c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+            c.request('GET', path, headers={'Host': host})
+            resp = c.getresponse()
+            resp.read()
+            c.close()
+            return resp.status, resp.getheader('Location')
+        self.assertEqual(root(), (200, None), 'no extension')
+        with socket.create_server(('127.0.0.1', 0)) as page:
+            port = page.getsockname()[1]
+            with open(f, 'w') as h:
+                h.write(f'{port}\n')
+            self.assertEqual(root(), (302, f'http://box.local:{port}/'))
+            self.assertEqual(root(host='box.local:80'), (302, f'http://box.local:{port}/'))
+            self.assertEqual(root(host='[fe80::1]:80'), (302, f'http://[fe80::1]:{port}/'))
+            self.assertEqual(root(host='a/b'), (200, None))
+            self.assertEqual(root('/index.html'), (200, None), 'this UI keeps an address')
+            self.assertEqual(root('/api/info'), (200, None))
+        self.assertEqual(root(), (200, None), 'the page is down: this UI')
+        with open(f, 'w') as h:
+            h.write('nonsense')
+        self.assertEqual(root(), (200, None))
+
     def test_static_files_and_traversal(self):
         code, body = self.call('GET', '/')
         self.assertEqual((code, body), (200, b'<html>vp</html>'))

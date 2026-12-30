@@ -793,7 +793,7 @@ SCENE = {'off': (0, 0), 'low': (2.0, 6.0), 'medium': (1.0, 3.0), 'high': (0.5, 1
 # Light Speed for vpd. An iris: (light_hold share, light_cut_gap_s,
 # light_cut_dark_s); Slowest tuned on a JVC RS500 and on a whole dark film
 # (Alien, simulated from its frames, Dim Only Below 60: 9 moves, all in time;
-# at 5 s 52, a quarter of the closings over within 6 s and 7 openings late, as
+# at 5 s 52, nearly half the closings over within 6 s and 7 openings late, as
 # the iris hears nothing for 2.5 s after a move). A laser:
 # (light_hold share, light_wait_s, light_fall stops a second): not tuned on one yet.
 LIGHT_SPEED = {'slowest': (0.3, 10, 16), 'very_slow': (0.3, 5, 8), 'slow': (0.3, 4, 5), 'medium': (0.25, 3, 1),

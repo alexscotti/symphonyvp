@@ -838,7 +838,9 @@ or OK on the menu's page. The bundle carries the logs of the last
 restarts the box made by itself, so it is still worth sending after the
 notice is hidden or the box has been switched off and on.
 
-## With a player that follows the box
+<a name="with-a-player-that-follows-the-box"></a>
+
+## With a paired player
 
 A player can find out by itself that its picture goes into SymphonyVP, and
 then send each film the way the box handles best and keep its subtitles and

@@ -467,6 +467,74 @@ class PanelTest(unittest.TestCase):
         self.assertEqual((st['source'], st['picture_ratio']), ('detected', 2.39))
         self.assertAlmostEqual(st['placement']['shift3d'], (1 - (16 / 9) / 2.39) / 2, places=4)
 
+    def film_then_menu(self, playing, film_3d=True):
+        """A 2.39 film, then a 1080p menu the player draws inside `visible`
+        (Kodi, paired). Returns (the ratio in the film, the Screen's state at
+        the end, the menu's bars at the end)."""
+        self.set(screen_mode='ratio', screen_ratio=1.78, screen_shift='bottom')
+        self.tm = os.path.join(self.tmp.name, 'tm')
+        os.makedirs(self.tm, exist_ok=True)
+        aspect = vpapi.Aspect(tonemap_params=self.tm)
+        cycle = 0
+
+        def second(t, b, packed):
+            nonlocal cycle
+            cycle += 1
+            for k, v in (('aspect_hold', '4'), ('aspect_now', '0 0 0'), ('in_state', 'found 1920x1080'),
+                         ('in_bars', f'{t} {b} 0 0 1920x1080'), ('in_cycles', str(cycle)),
+                         ('in_eye', '1080' if packed else '0')):
+                with open(os.path.join(self.tm, k), 'w') as f:
+                    f.write(v + '\n')
+            self.screen.follow_aspect(aspect.update(now=100 + cycle))
+            return vpapi.visible_rect(self.screen.state()['placement'], frame_packing=packed)
+        self.screen.follow_source(True)
+        for _ in range(10):
+            second(138, 138, film_3d)
+        film = self.screen.state()['picture_ratio']
+        self.screen.follow_source(playing)
+        # the menu is first drawn in the band the film had
+        vis = vpapi.visible_rect(self.screen.state()['placement'])
+        for _ in range(30):
+            top = round(vis['y'] * 1080)
+            bottom = 1080 - round((vis['y'] + vis['height']) * 1080)
+            vis = second(top, bottom, False)
+        return film, self.screen.state(), (top, bottom)
+
+    def test_a_menu_drawn_in_the_films_band_does_not_keep_its_ratio(self):
+        # a user's report, 2026-12-31: back from a 2.39 3D film Kodi's menu
+        # stayed at 2.39, too low on the screen (Image Shift Bottom)
+        for film_3d in (True, False):
+            film, st, bars = self.film_then_menu(False, film_3d=film_3d)
+            self.assertEqual(film, 2.39)
+            self.assertEqual((st['source'], st['picture_ratio'], bars), ('player_menus', 1.778, (0, 0)), film_3d)
+            self.assertEqual(self.screen.placements(), [], 'no frame is placed as a film\'s')
+        self.screen.follow_source(True)
+        self.assertNotEqual(self.screen.state()['source'], 'player_menus', 'the next film: its own ratio')
+        self.screen.follow_source(False)
+        self.screen.set_client({'picture_ratio': 2.0})
+        self.assertEqual(self.screen.state()['source'], 'controller', 'a controller\'s ratio comes first')
+
+    def test_from_3d_to_2d_the_ratio_is_searched_again(self):
+        # a player that says nothing of what it plays, its menu a whole frame:
+        # the 3D film's ratio goes with the 3D picture, at the same frame size
+        self.tm = os.path.join(self.tmp.name, 'tm')
+        os.makedirs(self.tm, exist_ok=True)
+        aspect = vpapi.Aspect(tonemap_params=self.tm)
+
+        def second(n, bars, eye):
+            for k, v in (('in_state', 'found 1920x1080'), ('in_bars', f'{bars} 1920x1080'), ('in_cycles', str(n)),
+                         ('in_eye', eye)):
+                with open(os.path.join(self.tm, k), 'w') as f:
+                    f.write(v + '\n')
+            return aspect.update(now=100 + n)
+        for n in range(8):
+            st = second(n, '138 138 0 0', '1080')
+        self.assertEqual((st['state'], st['ratio']), ('detected', 2.39))
+        self.assertEqual(second(8, '0 0 0 0', '0')['state'], 'searching')
+        for n in range(9, 15):
+            st = second(n, '0 0 0 0', '0')
+        self.assertEqual((st['state'], st['ratio']), ('detected', 1.78))
+
     def test_follow_wider_for_a_mixed_film(self):
         # a film mixing 1.78 and scope: the controller says 1.78 (Balanced), and
         # the frames found wider are placed as their own ratio: the ones as wide

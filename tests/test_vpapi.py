@@ -1129,6 +1129,17 @@ class ApiTest(unittest.TestCase):
         for bad in (None, {}, {'product': ''}, {'product': 'x' * 17}, {'product': 5}, {'product': 'a', 'name': 'n' * 41}):
             with self.assertRaises(ValueError):
                 f.follow(bad)
+        f.follow({'product': 'CE-0123456789ab', 'playing': True})
+        self.assertIs(f.playing_of('CE-0123456789ab'), True)
+        self.assertIsNone(f.playing_of('CE-ffffffffffff'), 'another player')
+        f.follow({'product': 'CE-0123456789ab', 'playing': False})
+        self.assertIs(f.playing_of('CE-0123456789ab'), False)
+        now[0] += 21
+        self.assertIsNone(f.playing_of('CE-0123456789ab'), 'it stopped saying so')
+        f.follow({'product': 'CE-0123456789ab'})
+        self.assertIsNone(f.playing_of('CE-0123456789ab'), 'a player that does not say')
+        with self.assertRaises(ValueError):
+            f.follow({'product': 'CE-0123456789ab', 'playing': 'no'})
         self.srv.live.followers = vpapi.Followers()
         self.assertEqual(self.call('POST', '/api/source/follow', {'product': 'CE-0123456789ab'})[0], 200)
         self.assertEqual(self.call('POST', '/api/source/follow', {'name': 'x'})[0], 400)

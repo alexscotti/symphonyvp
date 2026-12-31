@@ -971,7 +971,7 @@ function renderScreen() {
   ]);
   procForm($('#screen-form'), 'SCREEN');
   const s = state.screen;
-  const src = { controller: 'set by a controller', detected: 'found from the black bars', frame: 'none set or found: the whole frame' };
+  const src = { controller: 'set by a controller', detected: 'found from the black bars', player_menus: 'the player\'s own menus', frame: 'none set or found: the whole frame' };
   const g = s?.geometry;
   const pct = v => `${Math.round(v * 1000) / 10}%`;
   let shown = null;

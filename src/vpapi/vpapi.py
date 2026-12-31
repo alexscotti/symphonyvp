@@ -2224,7 +2224,8 @@ class Followers:
     """Players that say they follow this box (POST /api/source/follow): each
     names itself as it does in its SPD InfoFrame (`product`) and gives a name
     for people (`name`), and says so again every few seconds. The one whose
-    `product` is at the input now is the source, paired."""
+    `product` is at the input now is the source, paired. It may say whether it
+    is `playing` a video (false: its own menus are on screen)."""
     LEASE_S = 20.0
     MAX = 16
 
@@ -2234,16 +2235,20 @@ class Followers:
     def follow(self, body):
         if not isinstance(body, dict) or not isinstance(body.get('product'), str) or \
            not 1 <= len(body['product']) <= 16:
-            raise ValueError('{"product": <the name in the SPD InfoFrame, 1-16 characters>, "name": <text>}')
+            raise ValueError('{"product": <the name in the SPD InfoFrame, 1-16 characters>, "name": <text>, '
+                             '"playing": true/false}')
         name = body.get('name')
         if name is not None and (not isinstance(name, str) or len(name) > 40):
             raise ValueError('name: text, 40 characters at most')
+        playing = body.get('playing')
+        if playing is not None and not isinstance(playing, bool):
+            raise ValueError('playing: true or false')
         now = self.clock()
         with self.lock:
             self.said = {p: v for p, v in self.said.items() if v[1] > now}
             if body['product'] not in self.said and len(self.said) >= self.MAX:
                 raise ValueError(f'at most {self.MAX} players')
-            self.said[body['product']] = ((name or '').strip() or None, now + self.LEASE_S)
+            self.said[body['product']] = ((name or '').strip() or None, now + self.LEASE_S, playing)
         return {'lease_s': self.LEASE_S}
 
     def name_of(self, product):
@@ -2253,6 +2258,13 @@ class Followers:
             if not v or v[1] <= self.clock():
                 return False, None
             return True, v[0]
+
+    def playing_of(self, product):
+        """Is the product at the input playing a video? None: not known (it
+        does not follow this box, or does not say)."""
+        with self.lock:
+            v = self.said.get(product)
+            return v[2] if v and v[1] > self.clock() else None
 
 
 class Live:
@@ -3993,7 +4005,9 @@ class Aspect:
     decided frame by frame in the look-ahead, from the frame it starts on;
     `source` lookahead), as soon as it has one; the bars are still reported.
 
-    A new frame size (another input or mode) starts again from `searching`."""
+    A new frame size (another input or mode) starts again from `searching`,
+    and so does a change between 3D and 2D: a frame packed 1080p picture is
+    reported at its eye's size, the size of the 1080p menu after the film."""
     STABLE_S = 3.0
     STALE_S = 2.0
     HISTORY_S = 10.0
@@ -4013,6 +4027,7 @@ class Aspect:
         self.cycles, self.cycles_at = None, 0.0
         self.frame = None                       # (w, h) the bars are in
         self.source = None                      # 'input' or 'tonemap'
+        self.packed = False                     # ... and are a frame packed 3D input's
         self.history = []                       # [(time, the standard ratio voted)]
         self.detected = None                    # (ratio, since) taken
         self.candidate = None                   # (ratio, since) seen
@@ -4097,10 +4112,11 @@ class Aspect:
             self.history = []
 
     def _new_frame(self, w, h, source):
-        if (w, h) != self.frame or source != self.source:
+        packed = self._param('in_eye') not in ('', '0')         # vpin: an eye's lines
+        if (w, h) != self.frame or source != self.source or packed != self.packed:
             if self.frame is not None and self.detected:
                 print(f'vpapi: aspect: {w}x{h} ({source}): searching again', flush=True)
-            self.frame, self.source = (w, h), source
+            self.frame, self.source, self.packed = (w, h), source, packed
             self._reset()
 
     def _take(self, now, raw, bars):
@@ -4311,6 +4327,12 @@ class Screen:
     the black bars (Aspect, followed with follow_aspect), else the whole 16:9
     frame.
 
+    A paired player that says it plays nothing (follow_source) shows its own
+    menus: a 16:9 frame, whatever bars are found. It draws those menus inside
+    the part of the frame this box shows (Visible), so the last film's ratio,
+    kept, would have it draw the film's bars again, and they would keep the
+    ratio.
+
     A detected ratio is kept while the bars cannot be seen for the Screen's
     own crop (Aspect's `cropped`: a standard Dolby Vision input, whose bars
     are measured on the shown picture) and dropped when the search starts
@@ -4324,6 +4346,7 @@ class Screen:
         self.follow_wider = False              # a controller's ratio, frames found wider placed as theirs
         self.wider_shift = True                # ... with the Screen Shift (false: centred)
         self.detected_ratio = None
+        self.menus = False                     # the paired player plays nothing: its own menus
         self.placed = frozenset()              # ratios x100 handed to tonemap.ko (Placement)
         self.lock = threading.Lock()
         # One refresh at a time (the kernel thread, a settings change, GET
@@ -4335,11 +4358,13 @@ class Screen:
         proc = self.store.processor()
         with self.lock:
             client, detected, whole = self.client_ratio, self.detected_ratio, self.whole_frame
-            follow, wshift = self.follow_wider, self.wider_shift
+            follow, wshift, menus = self.follow_wider, self.wider_shift, self.menus
         if whole:
             ratio, source = FRAME_RATIO, 'whole_frame'
         elif client is not None:
             ratio, source = client, 'controller'
+        elif menus:
+            ratio, source = FRAME_RATIO, 'player_menus'
         elif detected is not None:
             ratio, source = detected, 'detected'
         else:
@@ -4375,7 +4400,7 @@ class Screen:
         geometry file). A frame of a ratio not listed keeps that one way."""
         st = st or self.state()
         proc = self.store.processor()
-        if st['mode'] == 'off' or st['source'] == 'whole_frame' or \
+        if st['mode'] == 'off' or st['source'] in ('whole_frame', 'player_menus') or \
            proc.get('aspect_switch', 'normal') == 'off':
             return []
         if st['source'] == 'controller':
@@ -4416,6 +4441,15 @@ class Screen:
             if ratio == self.detected_ratio:
                 return
             self.detected_ratio = ratio
+        self.refresh()
+
+    def follow_source(self, playing):
+        """Does the paired player at the input play a video (Followers'
+        playing_of)? None: not known, as a source that is not paired."""
+        with self.lock:
+            if self.menus == (playing is False):
+                return
+            self.menus = playing is False
         self.refresh()
 
     def set_client(self, body):
@@ -4845,7 +4879,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.menu_post(path)
         if path == '/api/source/follow':
             try:
-                return self.send_json(self.server.live.followers.follow(self.body()))
+                followers = self.server.live.followers
+                r = followers.follow(self.body())
+                # at once: a film that ended leaves its ratio before the menu is drawn to it
+                if hasattr(self.server, 'screen'):
+                    self.server.screen.follow_source(
+                        followers.playing_of((input_signal().get('source') or {}).get('product')))
+                return self.send_json(r)
             except (ValueError, TypeError, json.JSONDecodeError) as e:
                 return self.fail(400, str(e))
         if path == '/api/osd/show':
@@ -5381,6 +5421,8 @@ def main():
                                             sig)
                 aspect = srv.aspect.update()
                 srv.screen.follow_aspect(aspect)
+                if srv.live.followers:
+                    srv.screen.follow_source(srv.live.followers.playing_of((sig.get('source') or {}).get('product')))
                 if getattr(srv, 'menus', None):
                     srv.menus.follow_aspect(aspect)
                 if n % 5 == 0:

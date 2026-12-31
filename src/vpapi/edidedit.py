@@ -15,6 +15,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import edidjson  # noqa: E402  (vendored: edidjson/VENDORED.txt)
 
+import avrdelay  # noqa: E402
 import edid as edidlib  # noqa: E402
 
 
@@ -721,6 +722,50 @@ def _drop_latency_that_cancels(obj):
     h.pop('video_latency', None)
     h.pop('audio_latency', None)
     return True
+
+
+def video_latency_ms(raw):
+    """The display's own video latency in its HDMI block, ms (0: none said)."""
+    try:
+        h = _hdmi_vsdb(edidjson.decode(raw, annotate=False)) or {}
+    except Exception:
+        return 0
+    return (avrdelay.decode_ms(h.get('video_latency')) or 0) if h.get('latency_present') else 0
+
+
+def set_video_latency(raw, ms):
+    """`raw` with `ms` as the HDMI block's video latency, for interlaced modes
+    too. The display's audio latency is kept (none said: 0 ms). Room is made
+    as for 4K. Answers the bytes."""
+    obj = parse(to_json(raw))
+    if _hdmi_vsdb(obj) is None:
+        raise EditError('the EDID has no HDMI block (a DVI display)')
+
+    def apply(o):
+        h = _hdmi_vsdb(o)
+        for e in cta_exts(o):
+            e['padding'] = ''                   # the block grows: into the room the extension has
+        hdmi_through_tmds(h)
+        for k in ('hdmi_video_present', 'content_type_graphics', 'content_type_photo',
+                  'content_type_cinema', 'content_type_game'):
+            h.setdefault(k, False)
+        audio = h.get('audio_latency') if h.get('latency_present') else None
+        h.update(latency_present=True, i_latency_present=False, video_latency=avrdelay.encode_ms(ms),
+                 audio_latency=audio if avrdelay.decode_ms(audio) is not None else avrdelay.encode_ms(0))
+        h.pop('interlaced_video_latency', None)
+        h.pop('interlaced_audio_latency', None)
+
+    for make_room in (None, _drop_dtd_named_by_svd, _drop_dtd_named_by_svd, _trim_hdr_static_zeros,
+                      _drop_sads_not_carried, _drop_trailing_pixel_repeat):
+        if make_room and not make_room(obj):
+            continue
+        trial = json.loads(json.dumps(obj))
+        try:
+            apply(trial)
+            return normalize(trial)[0]
+        except EditError:
+            pass
+    raise EditError('no room for it in this EDID')
 
 
 def _drop_sads_not_carried(obj):

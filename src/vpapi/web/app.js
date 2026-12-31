@@ -830,11 +830,27 @@ function procForm(el_, group) {
 const AUDIO_KIND = { pcm: 'PCM', ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus', dts: 'DTS', dtshd: 'DTS-HD', truehd: 'Dolby TrueHD' };
 function audioText(a) {
   if (!a) return null;
-  if (a.setting === 'off' || a.state === 'off') return 'off';
+  if (a.setting === 'off' || a.state === 'off') return 'off' + avrText(a.avr);
   if (a.state === 'not_running') return 'the audio service is not running';
   if (a.state === 'no_input') return 'no sound at the input';
   const what = `${AUDIO_KIND[a.kind] ?? a.kind}, ${a.rate / 1000} kHz` + (a.kind === 'pcm' ? `, ${a.channels} channels` : '');
   return a.state === 'running' ? `${what}, ${a.delay_ms} ms late (the picture: ${a.picture_ms} ms)` : `${what}, starting`;
+}
+
+// The delay told to the AVR (status.audio.avr), when the box is after it.
+function avrText(v) {
+  if (!v || v.method === 'off') return '';
+  const by = v.method === 'edid' ? 'EDID' : 'CEC';
+  if (v.state === 'active') {
+    const asked = v.method !== 'cec' ? '' : v.requests ? ', and it asks for it' : '; no AVR has asked for it yet';
+    return `; the AVR is told ${v.ms} ms (${by})${asked}`;
+  }
+  return '; the AVR is not told the delay: ' + ({
+    tv_present: 'a TV after the box has CEC on. Use EDID, or set the AVR by hand',
+    no_cec: "the box's CEC cannot be used",
+    no_room: 'it does not fit in this EDID',
+    strict: 'Input EDID is strict',
+  }[v.state] ?? 'starting');
 }
 
 async function loadScreen() {

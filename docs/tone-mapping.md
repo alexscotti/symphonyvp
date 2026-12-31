@@ -272,7 +272,7 @@ The frames are held in the box's memory. A length the box cannot hold for the in
 **Sound.** The sound must be delayed by as much as the picture, by the box or by the AVR, never both:
 
 - **Sound through the box** (**Audio** On, the default): the box holds the sound back itself, plus **Audio Offset** (-200 to 500 ms) for anything slower or faster downstream. The AVR needs no lip sync.
-- **Sound around the box** (player straight to the AVR): set **Audio** to Off and set the AVR's lip sync to the picture's delay, shown on the Dashboard. A controller can set it for you from the box's delay event (see the API).
+- **Sound around the box** (player straight to the AVR): set **Audio** to Off and set the AVR's lip sync to the picture's delay, shown on the Dashboard. A controller can set it for you from the box's delay event (see the API), or **Tell the AVR the Delay** lets an AVR with auto lip sync set itself.
 
 ### What the curve does with the frames ahead
 

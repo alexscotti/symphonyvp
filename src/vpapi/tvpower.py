@@ -1,16 +1,18 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The TV's power over HDMI-CEC, from the box's own output.
 
-The box is a source of its own to everything after it: a player's CEC
-messages end at the box's input and never reach the display. So a controller
-that turned the TV on through a player's or a computer's CEC asks the box
-instead (GET / POST /api/tv).
+The box is a source of its own to everything after it, and presents a
+physical address of its own, so a controller that turned the TV on through a
+player's or a computer's CEC asks the box instead (GET / POST /api/tv). (The
+Cube's input has CEC too, on the one pin its controller uses, so the two
+ports are taken to be one wire: avrdelay.py. Not tested with a TV.)
 
 Uses libCEC's cec-client on the SoC's CEC (its AOCEC adapter). cec-client
 exits 0 whatever happened, and drops a command without a word when the TV
 does not acknowledge its address, so whether the TV took it is read from the
 log of what went over the wire.
 """
+import contextlib
 import re
 import subprocess
 import threading
@@ -65,12 +67,13 @@ def power_status(log):
 
 
 class TvPower:
-    def __init__(self, client=cec_client):
+    def __init__(self, client=cec_client, adapter=contextlib.nullcontext):
         self.client = client
+        self.adapter = adapter          # held around cec-client: frees the CEC adapter (avrdelay.py)
         self.lock = threading.Lock()    # one cec-client at a time: the adapter takes one
 
     def view(self):
-        with self.lock:
+        with self.lock, self.adapter():
             return {'power': power_status(self.client('pow 0'))}
 
     def set(self, body):
@@ -81,7 +84,7 @@ class TvPower:
             raise ValueError('power: "on" or "standby"')
         if not isinstance(source, bool):
             raise ValueError('active_source: true or false')
-        with self.lock:
+        with self.lock, self.adapter():
             if power == 'standby':
                 ok = acknowledged(self.client('standby 0'), STANDBY)
             else:

@@ -90,7 +90,7 @@ controller can browse for that service instead of using the name.
 | `POST /api/restart/dismiss` | `{"id"}`: the restart was dealt with; `restart` is null until the next one. Answers `GET /api/restart` |
 | `POST /api/hotplug` | a hot-plug pulse on the input: it is re-announced with the EDID it already presents, so the source handshakes again (as after an unplug). For a controller that switched sources upstream, or a source that lost the picture. Answers `{"hotplug": true}`; 500 when the input could not be re-announced |
 | `GET /api/tv` | the TV's power, asked over HDMI-CEC: `power` is `on`, `standby`, or a change under way in words (`in transition from standby to on`); null when no TV answers. Takes a second or two. 500 when the box's CEC cannot be used |
-| `POST /api/tv` | `{"power": "on"\|"standby", "active_source": b}`: turn the TV on or put it in standby over HDMI-CEC, from the box's output. CEC from a player does not pass through the box, so a controller asks here. With `on`, `active_source` (default `true`) also turns the TV to the input the box is on. Answers once sent (a few seconds): `power` as asked, and `acknowledged`, whether a TV took it; it says nothing of whether the TV has finished turning on (`GET /api/tv`), and is `false` while a receiver in between does not pass CEC on yet (starting up): ask again. 500 when the box's CEC cannot be used |
+| `POST /api/tv` | `{"power": "on"\|"standby", "active_source": b}`: turn the TV on or put it in standby over HDMI-CEC, from the box's output. The box is a source of its own to the TV, so a controller asks here. With `on`, `active_source` (default `true`) also turns the TV to the input the box is on. Answers once sent (a few seconds): `power` as asked, and `acknowledged`, whether a TV took it; it says nothing of whether the TV has finished turning on (`GET /api/tv`), and is `false` while a receiver in between does not pass CEC on yet (starting up): ask again. 500 when the box's CEC cannot be used |
 | `POST /api/reboot` | restart the box (202) |
 | `POST /api/factory-reset` | every profile and processor setting to its default (a new store), the picture position, the uploaded EDID and the on-screen message areas removed; the network and the remote's pairing are kept. Answers the new `/api/settings` |
 | `DELETE /api/edid/custom` | remove the uploaded EDID. Answers the new `/api/edid` |
@@ -198,6 +198,21 @@ and 720 lines or more), `60hz` (every SDR input at 59.94 or 60 Hz) or
 after it starts; any HDR one is held as set. `aspect_switch` still works there, taking a new ratio on
 one frame (two for more bars), shown a few frames late. No frames are held
 with `processing` `bypass`: `lookahead` then reports 0.
+
+AUDIO, for a box placed after the AVR (`audio` `off`): `avr_delay` tells the AVR
+how long the picture takes (the box's delay and the display's own, 500 ms at
+most): `off` (default); `edid`, the video latency in the input EDID's HDMI
+block (not with `edid_mode` `follow_strict`); `cec`, HDMI Dynamic Auto
+Lipsync: the box answers Request Current Latency as the TV and broadcasts
+Report Current Latency when the delay changes, only while no TV answers on
+that address. `avr_delay_rate`, for `edid`: `film` (default: the delay at 24
+fps, whatever plays) or `follow` (the delay at the input's rate: a change of
+20 ms or more that holds 3 s announces the input again, at most 3 times a
+minute). `GET /api/status` reports `audio.avr`: `method`, `ms` (what is told,
+or null), `state` (`off`, `active`, `strict`, `no_room` (it does not fit in the
+EDID), `tv_present` (a TV holds the address: asked again each minute), `waiting`
+(the display changed), `no_cec`) and, for `cec`, `requests` (times an AVR asked) and
+`last_request` (`time`, `from` its logical address, `ms`, or null).
 
 AUDIO: `audio`, `on` (the default: the input's sound goes out on HDMI OUT,
 held back as long as the picture) or `off` (the output carries no sound), and

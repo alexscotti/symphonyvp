@@ -36,6 +36,7 @@ import uuid
 import urllib.parse
 from http import HTTPStatus
 
+import avrdelay
 import edid as edidlib
 import edidedit
 import fonts
@@ -429,6 +430,22 @@ PROCESSOR_SCHEMA = [
      'help': "Added to the sound's delay, for what happens after the box: a display that is "
              'slower than the sound system needs more (a positive figure), one that is quicker '
              'less. The sound is never held for less than 20 ms.'},
+    {'key': 'avr_delay', 'group': 'AUDIO', 'label': 'Tell the AVR the Delay', 'type': 'choice',
+     'choices': [['off', 'Off'], ['edid', 'EDID'], ['cec', 'CEC']], 'default': 'off', 'when': {'audio': 'off'},
+     'help': 'For a box placed after the AVR, which then holds the sound itself: tells it how long '
+             "the picture takes, the display's own delay included (at most 500 ms). Set the AVR to "
+             'auto lip sync, with no delay set by hand. EDID: written in what the AVR reads at each '
+             'connection, which most auto lip sync uses. CEC: the AVR asks, and is told when it '
+             'changes, with no black picture; it must know HDMI Dynamic Auto Lipsync, and it cannot '
+             'work with a TV after the box that has CEC on (the Dashboard says so). Not every '
+             'AVR takes either: check by eye.'},
+    {'key': 'avr_delay_rate', 'group': 'AUDIO', 'label': 'Delay Told', 'type': 'choice',
+     'choices': [['film', 'Fixed (24 fps)'], ['follow', 'Follow Frame Rate']], 'default': 'film',
+     'when': {'audio': 'off', 'avr_delay': 'edid'},
+     'help': 'Fixed: the delay of a 24 fps film, whatever plays, so the picture is never interrupted '
+             '(the sound is late by up to 0.1 s at 60 fps). Follow Frame Rate: the delay of what '
+             'plays; each change of 20 ms or more announces the input again a few seconds into the '
+             'new rate: the picture goes black once more, and some players may stop.'},
     {'key': 'edid_mode', 'group': 'INPUT', 'label': 'Input EDID', 'type': 'choice',
      'choices': [['follow', 'Follow Display'], ['follow_strict', 'Follow Display (strict)'],
                  ['builtin', 'Built-in'], ['custom', 'Custom']],
@@ -1686,6 +1703,25 @@ class Store:
         return max(AUDIO_DELAY_MIN_MS,
                    self.picture_delay_ms(rate) + self.data['processor'].get('audio_offset', 0))
 
+    def avr_delay(self):
+        """How the AVR is told the picture's delay: 'off', 'edid' or 'cec'
+        (off while the box carries the sound: both would hold it)."""
+        p = self.data['processor']
+        return p.get('avr_delay', 'off') if p.get('audio', 'on') == 'off' else 'off'
+
+    def edid_delay_ms(self):
+        """The picture's delay for the EDID: worked out, not measured (a figure
+        that moves by a frame would announce the input again). Fixed: at
+        24 fps as set, whatever plays. A controller's low-latency hold is left out."""
+        p = self.data['processor']
+        follow = p.get('avr_delay_rate', 'film') == 'follow'
+        rate = round(self.rate) if follow and self.rate else LOOKAHEAD_RATE
+        if self.bypass_set() or (follow and self.sdr_low_latency()):
+            held = 0
+        else:
+            held = lookahead_frames_of(p, rate, self.buffers if follow else None)
+        return round((held + PICTURE_BOX_FRAMES) * 1000 / rate) if held else PICTURE_BOX_LEAD_MS
+
     def write_audio(self):
         """vpaudio's file: whether it carries the sound, and the delay it holds
         (it reads the file again when it changes)."""
@@ -2271,6 +2307,7 @@ class Live:
     edid = None                      # the InputEdid (for the LLDV target)
     geometry = None                  # the Geometry
     store = None                     # the Store (processing / compare)
+    cec_delay = None                 # the CecDelay (the delay told to the AVR over CEC)
     aspect = None                    # the Aspect (the ratio found from the bars)
     restarts = None                  # the Restarts (the box restarting by itself)
     visible = None                   # the Visible (where the incoming frame lands)
@@ -2357,6 +2394,10 @@ class Live:
                                                    'measured_ms', 'trim_ppm', 'restarts') if k in live})
             except (OSError, ValueError):
                 audio['state'] = 'not_running'
+            how = self.store.avr_delay()
+            view = (self.edid.delay_view if how == 'edid' and self.edid else
+                    self.cec_delay.view() if how == 'cec' and self.cec_delay else None)
+            audio['avr'] = dict(view or {'state': 'off', 'ms': None}, method=how)
             out['audio'] = audio
         # the output's clock held to the input's (tonemap.ko, lock.c)
         clock = clock_of(read_text(os.path.join(TONEMAP_PARAMS, 'lock_state')))
@@ -2403,6 +2444,11 @@ class InputEdid:
         self.state = {}
         self.dv_cache = (None, None)
         self.applied = self._applied_at_boot()
+        self.delay = avrdelay.EdidDelay()
+        self.delay_view = self.delay_set = None
+        if store.avr_delay() == 'edid' and self.applied:
+            # what the AVR was told before a restart, so starting does not announce the input
+            self.delay.ms = edidedit.video_latency_ms(self.applied) or None
         self.store.follow_served(self.dv_target())
 
     @staticmethod
@@ -2436,6 +2482,14 @@ class InputEdid:
     def custom(self):
         return self._read(self.custom_path)
 
+    def display_seen(self):
+        """Which display is connected (its EDID as last read by the poll), None: none."""
+        return self._read(self.display_path) if self.display_connected else None
+
+    def display_latency_ms(self):
+        d = self._read(self.display_path)
+        return edidedit.video_latency_ms(d) if d else 0
+
     def display(self):
         """The display's EDID: (bytes or None, why not). The connected display's,
         else the last valid one seen."""
@@ -2456,7 +2510,41 @@ class InputEdid:
         """(edid bytes, source, note) for the settings and the display now:
         the base EDID (the mode), with our Dolby Vision block unless the
         setting leaves the EDID as it is, and an HDR10+ block when that
-        setting asks for one."""
+        setting asks for one; with the picture's delay when the AVR is told
+        it that way."""
+        return self.with_delay(*self.formats())
+
+    def with_delay(self, raw, source, note):
+        if self.store.avr_delay() != 'edid':
+            self.delay.reset()
+            self.delay_view, self.delay_set = None, None
+            return raw, source, note
+        if self.store.data['processor'].get('edid_mode') == 'follow_strict':
+            self.delay_view = {'state': 'strict', 'ms': None}
+            return raw, source, ' '.join(x for x in (note, "The delay is not added: Input EDID is strict.") if x)
+        how = {k: self.store.data['processor'].get(k) for k in
+               ('avr_delay_rate', 'processing', 'lookahead_unit', 'lookahead_ms', 'lookahead')}
+        if how != self.delay_set:
+            if self.delay_set is not None:
+                self.delay.reset()              # set by hand: at once
+            self.delay_set = how
+        display = self._read(self.display_path)
+        ms = min(avrdelay.MAX_MS, (edidedit.video_latency_ms(display) if display else 0)
+                 + self.store.edid_delay_ms())
+        if self.store.rate or self.delay.ms is None:    # (nothing seen since the start: what was told is kept)
+            ms = self.delay.follow(ms)
+        else:
+            ms = self.delay.ms
+        try:
+            raw = edidedit.set_video_latency(raw, ms)
+            self.delay_view = {'state': 'active', 'ms': ms}
+        except edidedit.EditError as e:
+            self.delay_view = {'state': 'no_room', 'ms': None}
+            note = ' '.join(x for x in (note, f'The delay is not added: {e}.') if x)
+        return raw, source, note
+
+    def formats(self):
+        """target() without the delay."""
         raw, source, note = self.base()
         sends = direct_of(self.store.profile())
         if os.path.exists(os.path.join(self.store.run_dir, EDID_AS_SET_FLAG)):
@@ -5447,7 +5535,13 @@ def main():
     srv.restarts = Restarts(a.crash_dir)
     srv.live.restarts = srv.restarts
     srv.remotes = remote.Remotes()
-    srv.tv = tvpower.TvPower()
+    srv.cec_delay = avrdelay.CecDelay(
+        lambda: srv.store.avr_delay() == 'cec',
+        lambda: srv.store.picture_delay_ms() + srv.edid.display_latency_ms(),
+        srv.edid.display_seen)
+    srv.live.cec_delay = srv.cec_delay
+    threading.Thread(target=srv.cec_delay.run, daemon=True, name='cec-delay').start()
+    srv.tv = tvpower.TvPower(adapter=srv.cec_delay.released)
     srv.pattern = Pattern(a.run_dir)
     srv.osd = Osd(os.path.dirname(a.settings), a.run_dir)
     srv.menus = Menus(a.run_dir)

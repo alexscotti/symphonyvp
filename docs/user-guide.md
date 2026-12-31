@@ -398,6 +398,20 @@ Dolby TrueHD) are passed on as they arrive. Off:
 the output carries no sound, for a setup where the sound takes another path;
 the AVR then delays the sound by as long as the box holds the picture (see
 Look-ahead).
+
+**Tell the AVR the Delay** (with Audio Off, for a box placed after the AVR; off
+by default) lets an AVR with auto lip sync set itself. Turn auto lip sync on in the
+AVR and take out any delay set there by hand, or the two add up.
+**EDID** is what most auto lip sync reads. It is read once at each
+connection, so **Delay Told** is **Fixed (24 fps)**, right for films and up to
+0.1 s late at 60 fps, or **Follow Frame Rate**, right for everything but with
+the picture black once more a few seconds after each change of rate.
+**CEC** (HDMI Dynamic Auto Lipsync) follows every change with no black
+picture, but the AVR must know it, and it cannot work with a TV after the box that
+has CEC on. The Dashboard shows what the AVR is told, and for CEC whether it
+has asked. Not every AVR takes either: check by eye, and set the
+delay by hand if it does not.
+
 **Audio Offset** (-200 to 500 ms) is added to the sound's delay, for what
 happens after the box: a display slower than the sound system needs a
 positive figure, a quicker one a negative one.

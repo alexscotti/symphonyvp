@@ -676,6 +676,54 @@ class OwnerPageMenuTest(unittest.TestCase):
 
 
 @unittest.skipIf(vposd is None, 'Pillow not installed')
+class HoldForBypassTest(unittest.TestCase):
+    """Fast-forward held a second switches Processing between On and Bypass."""
+
+    def test_held_a_second_once(self):
+        h = vposd.Hold()
+        self.assertEqual([h.event(1, 10.0), h.event(2, 10.5), h.event(2, 10.9), h.event(2, 11.0), h.event(2, 11.3),
+                          h.event(0, 11.5)], [False, False, False, True, False, False], 'at the first repeat past 1 s')
+        self.assertEqual([h.event(1, 20.0), h.event(0, 20.3)], [False, False], 'a touch')
+        self.assertEqual([h.event(1, 30.0), h.event(0, 31.2)], [False, True], 'no repeats: at the release')
+        self.assertEqual([h.event(2, 40.0), h.event(0, 41.5)], [False, False], 'no press seen')
+
+    def test_switches_and_says_so(self):
+        class Api:
+            def __init__(self):
+                self.processing, self.calls = 'on', []
+
+            def call(self, method, path, body=None):
+                self.calls.append((method, path, body))
+                if path == '/api/schema':
+                    return {'profile': vpapi.PROFILE_SCHEMA, 'processor': vpapi.PROCESSOR_SCHEMA}
+                if path == '/api/processor':
+                    self.processing = body['processing']
+                if path in ('/api/settings', '/api/processor'):
+                    s = json.loads(json.dumps(OwnerPageMenuTest.SETTINGS))
+                    s['processor']['processing'] = self.processing
+                    return s
+                return {'seq': 1} if path == '/api/menu/report' else {}
+        api, keys = Api(), FakeKeys()
+        with tempfile.TemporaryDirectory() as d:
+            r = vposd.Runner(api, d, keys=keys)
+            try:
+                r.step(0.01)
+                self.assertNotIn('PATCH', [c[0] for c in api.calls], 'nothing held')
+                keys.held = ['ir']
+                r.step(0.01)
+                self.assertEqual((api.processing, r.painter.note[0], keys.held), ('bypass', 'Bypass on', []))
+                keys.held = ['bluetooth']
+                r.step(0.01)
+                self.assertEqual((api.processing, r.painter.note[0]), ('on', 'Bypass off'))
+                api.call = lambda *a: (_ for _ in ()).throw(OSError('no box'))
+                keys.held = ['ir']
+                r.step(0.01)
+                self.assertEqual(r.painter.note[0], 'Bypass off', 'the box not answering: nothing said')
+            finally:
+                r.close()
+
+
+@unittest.skipIf(vposd is None, 'Pillow not installed')
 class SlowVpapiTest(unittest.TestCase):
     """vposd answers the menu socket at once, whatever vpapi's HTTP is doing:
     status, settings and the remote are read by the Poller, key reports sent

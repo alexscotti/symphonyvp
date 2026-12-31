@@ -16,7 +16,8 @@ the web page's readings and its two charts from /api/status, every second,
 in a wider panel; the Menu Timeout leaves it up. Keys: Menu opens and closes the menu; Up/Down
 move; Left/Right change the setting (OK too, and OK opens a page or runs an
 action; Delete and Restart want a second OK); Back goes back, then closes;
-Play/Pause starts or ends a Compare. The menu closes by itself after
+Play/Pause starts or ends a Compare; Fast-forward held for a second switches
+Processing between On and Bypass, with a note in the picture's corner. The menu closes by itself after
 the Menu Timeout setting with no key. Drawn small, at the bottom of the
 picture and inside it (never in its black bars). During a Compare a BYPASS
 tag stays in its top left corner, menu open or not. (Not with Processing on
@@ -61,6 +62,37 @@ KEY_BACK = {1, 158}                  # ESC, BACK
 KEY_MENU = {139, 127, 46}            # MENU, COMPOSE (some remotes); 46: Menu over IR (CoreELEC's
                                      # remote-config rewrites 139 to 46)
 KEY_PLAYPAUSE = {164, 207, 119}      # PLAYPAUSE, PLAY, PAUSE
+KEY_FASTFORWARD = {208, 159}         # FASTFORWARD, FORWARD
+# Fast-forward held this long switches Processing between On and Bypass. Held,
+# not pressed: the switch announces the input again (the picture is gone for
+# a few seconds), which a key touched by mistake must not do.
+HOLD_S = 1.0
+NOTE_S = 4.0                         # how long the note that says so stays
+
+
+class Hold:
+    """A key held down: told each event of the key (value 1 pressed, 2
+    repeated by the device, 0 released), says once that it was held HOLD_S,
+    at the first repeat after that long or, from a device that repeats
+    nothing, at the release."""
+
+    def __init__(self):
+        self.since, self.fired = None, False
+
+    def event(self, value, now):
+        if value == 1:
+            self.since, self.fired = now, False
+            return False
+        if self.since is None or self.fired or now - self.since < HOLD_S:
+            if value == 0:
+                self.since = None
+            return False
+        self.fired = True
+        if value == 0:
+            self.since = None
+        return True
+
+
 SKIP_DEVICES = ('cec_input', 'input_hdmirx', 'vad_keypad')
 EVENT = struct.Struct('llHHi')
 
@@ -129,6 +161,8 @@ class Keys:
         self.scanned = 0.0
         self.dev_mtime = None    # /dev/input's mtime at the last scan
         self.menu_by_ir = False  # the last Menu press came by infrared
+        self.hold = Hold()       # Fast-forward held
+        self.held = []           # sources ("ir", "bluetooth") whose Fast-forward was held, since the last read
 
     def _dev_mtime(self):
         try:
@@ -165,6 +199,7 @@ class Keys:
             return []
         r, _, _ = select.select(waits, [], [], timeout)
         self.ready = [f for f in extra if f in r]
+        self.held = []
         keys = []
         for path, fd in list(self.fds.items()):
             if fd not in r:
@@ -177,6 +212,8 @@ class Keys:
                 continue
             for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
                 _, _, typ, code, value = EVENT.unpack_from(data, i)
+                if typ == EV_KEY and code in KEY_FASTFORWARD and self.hold.event(value, time.monotonic()):
+                    self.held.append('ir' if self.names.get(path, '').startswith('ir_') else 'bluetooth')
                 if typ == EV_KEY and value in (1, 2):
                     keys.append((code, value == 2,
                                  'ir' if self.names.get(path, '').startswith('ir_') else 'bluetooth'))
@@ -1169,6 +1206,7 @@ class Painter:
         self.lang_paths = {}             # language -> font file
         self.fonts = {}
         self.last = None
+        self.note = None                 # (text, until: monotonic time): a line in the picture's corner
 
     def font_path_for(self, lang=None):
         """The font file a page in `lang` is drawn in: zh and ja their region
@@ -1231,12 +1269,13 @@ class Painter:
         x0, y0, x1, y1 = self.picture_area(status, W, H)
         left = status.get('compare_s') or 0
         bypass = left > 0
+        note = self.note[0] if self.note and self.note[1] > time.monotonic() else None
         pattern = read_pattern(self.pattern_path)
         messages = read_messages(self.messages_path)
         # a test pattern is signal levels: never encoded
         enc = None if pattern else osd_encoding(status, self.lut_state_path)
         # Only draw again when something drawn has changed.
-        sig = repr((W, H, (x0, y0, x1, y1), bypass, messages, enc,
+        sig = repr((W, H, (x0, y0, x1, y1), bypass, note, messages, enc,
                     int((status.get('compare_s') or 0) + 0.99),
                     pattern and {k: pattern[k] for k in ('kind', 'level', 'size') if k in pattern},
                     show_menu and (menu.page, menu.sel, menu.top, menu.message, menu.rows(),
@@ -1250,7 +1289,7 @@ class Painter:
             return
         self.sig = sig
         img = None
-        if show_menu or bypass or pattern or messages:
+        if show_menu or bypass or note or pattern or messages:
             img = Image.new('RGBA', (W, H), (0, 0, 0, 0))
             if pattern:
                 draw_pattern(img, pattern)
@@ -1264,6 +1303,12 @@ class Painter:
                 bx, by = x0 + 24 * u, y0 + 20 * u
                 d.rectangle([bx, by, bx + tw + 24 * u, by + 40 * u], fill=(180, 30, 30, 230))
                 d.text((bx + 12 * u, by + 5 * u), text, font=f, fill=(255, 255, 255, 255))
+            if note:
+                f = self.font(int(26 * u))
+                tw = d.textlength(note, font=f)
+                bx, by = x0 + 24 * u, y0 + (68 if bypass else 20) * u
+                d.rectangle([bx, by, bx + tw + 24 * u, by + 40 * u], fill=(16, 18, 24, 230))
+                d.text((bx + 12 * u, by + 5 * u), note, font=f, fill=(255, 255, 255, 255))
             for m in messages:
                 self.draw_message(d, m, u, (x0, y0, x1, y1) if m.get('within') == 'picture' else (0, 0, W, H))
             if show_menu:
@@ -1651,6 +1696,22 @@ class Runner:
         while True:
             self.report(self.outbox.get())
 
+    def toggle_bypass(self):
+        """Fast-forward held: Processing to Bypass, or back to On, and a note
+        in the picture's corner saying which. Nothing while the box does not
+        answer."""
+        m = self.menu
+        try:
+            m.refresh()
+            now = 'on' if (m.settings or {}).get('processor', {}).get('processing') == 'bypass' else 'bypass'
+            self.api.call('PATCH', '/api/processor', {'processing': now})
+            m.refresh()
+        except Exception as e:
+            print(f'vposd: bypass by the remote: {e!r}', flush=True)
+            return
+        self.painter.note = ('Bypass on' if now == 'bypass' else 'Bypass off', time.monotonic() + NOTE_S)
+        print(f'vposd: Fast-forward held: Processing {now}', flush=True)
+
     def tell(self):
         """Report the menu opening, showing another page, or closing (and
         why). Sent again at the next step when vpapi did not get it."""
@@ -1854,7 +1915,11 @@ class Runner:
             self.press(code, repeat, source)
             self.tell()
             self.serve_all()
-        if pressed:
+        held = getattr(self.keys, 'held', None)
+        if held:
+            self.toggle_bypass()
+            self.keys.held = []
+        if pressed or held:
             self.poller.wake.set()              # the status after the key, soon
         self.apply_polled()
         now = time.monotonic()

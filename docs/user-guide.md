@@ -230,7 +230,8 @@ Processing on Bypass makes the box as good as absent. Every picture goes out in 
 format it came in (as Source Direct on All), as soon as it arrives
 (as Low Latency), at its own size, rate and colour format. Nothing is tone
 mapped, resized, shifted, cropped or filtered, and no aspect ratio is found.
-All other settings are kept, and are back with Processing on On.
+All other settings are kept, and are back with Processing on On. The
+remote's Fast-forward key, held for a second, switches it on and off.
 
 - The sources are offered the display's own EDID, with nothing added, so they
   send what the display takes. Switching Bypass on or off announces the input
@@ -666,7 +667,10 @@ devices) work through it: HDCP 1.4 and 2.2 on the input and the output.
 The Cube's own remote opens a small menu over the picture: **Menu** opens and
 closes it, **Up/Down** pick a row, **Left/Right** change a setting, **OK**
 changes it too, opens a page or runs an action, **Back** goes back a page,
-then closes. **Play/Pause** starts or ends a Compare from anywhere. The menu
+then closes. **Play/Pause** starts or ends a Compare from anywhere.
+**Fast-forward**, held for a second, switches Processing between On and
+Bypass from anywhere (a note in the picture's corner says which; the picture
+is gone for a few seconds while the source is announced again). The menu
 closes by itself after the Menu Timeout (Setup > Processing, 10 s by
 default). During a Compare a red BYPASS tag shows in the picture's corner.
 
@@ -696,7 +700,7 @@ After the box has restarted itself, the menu opens on a page that says so
 and where to send its logs (see [If the box restarted itself](#if-the-box-restarted-itself)).
 
 The remote works by infrared, with no setup, when pointed at the Cube: Menu,
-the direction keys, OK, Back and Play/Pause.
+the direction keys, OK, Back, Play/Pause and Fast-forward.
 Pair it once to use it over Bluetooth from anywhere in the room: while no
 remote is paired the menu's first page has **Pair remote** (it is always
 under Setup); press OK, then hold the

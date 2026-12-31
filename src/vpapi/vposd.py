@@ -898,19 +898,29 @@ def source_text(src):
     return ' '.join(x for x in (src.get('vendor'), src.get('product')) if x) or None
 
 
+def hdr_format(i):
+    """The input's kind in the words on a disc's case: Dolby Vision (which of
+    its two kinds), HDR10+, HDR10, HLG or SDR."""
+    if i.get('lldv'):
+        return 'Dolby Vision low latency'
+    if i.get('dolby_vision'):
+        return 'Dolby Vision'
+    eotf = i.get('eotf') or '?'
+    if eotf == 'PQ':
+        return 'HDR10+' if i.get('hdr10plus') else 'HDR10'
+    return eotf
+
+
 def dashboard_model(status, profile_name):
     """What the Dashboard shows, every number written and every chart point
     placed in 0..1 of its plot (as the web page's Dashboard)."""
     s = status or {}
     i = s.get('input') or {}
     if i.get('present'):
-        transfer = ('PQ (Dolby Vision low latency)' if i.get('lldv')
-                    else (i.get('eotf') or '?') + (' (Dolby Vision)' if i.get('dolby_vision')
-                                                   else ' (HDR10+)' if i.get('hdr10plus') else ''))
         rate = i.get('rate')
-        inp = [('Signal', f"{i.get('width')}x{i.get('height')} {('%g' % rate) if rate else '?'} Hz"),
-               ('Format', f"{i.get('colour_format') or '?'}, {i.get('depth') or '?'}-bit"),
-               ('Transfer', transfer)]
+        inp = [('HDR format', hdr_format(i)),
+               ('Signal', f"{i.get('width')}x{i.get('height')} {('%g' % rate) if rate else '?'} Hz"),
+               ('Format', f"{i.get('colour_format') or '?'}, {i.get('depth') or '?'}-bit")]
         if i.get('max_cll'):
             inp.append(('MaxCLL', f"{fmt_nits(i['max_cll'])} nits"))
         if source_text(i.get('source')):

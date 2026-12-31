@@ -688,8 +688,12 @@ class DashboardModelTest(unittest.TestCase):
         self.assertEqual(vposd.source_text({'paired': True, 'product': 'CE-1'}), 'CE-1, paired')
 
         m = vposd.dashboard_model(self.status(), 'Film')
-        self.assertEqual(m['sections'][0], ('Input', [('Signal', '3840x2160 23.976 Hz'),
-                                                      ('Format', 'YUV422, 12-bit'), ('Transfer', 'PQ')]))
+        self.assertEqual(m['sections'][0], ('Input', [('HDR format', 'HDR10'), ('Signal', '3840x2160 23.976 Hz'),
+                                                      ('Format', 'YUV422, 12-bit')]))
+        named = lambda **kw: vposd.hdr_format(dict({'eotf': 'PQ'}, **kw))
+        self.assertEqual([named(), named(hdr10plus=True), named(dolby_vision=True),
+                          named(dolby_vision=True, lldv=True), named(eotf='HLG'), named(eotf='SDR')],
+                         ['HDR10', 'HDR10+', 'Dolby Vision', 'Dolby Vision low latency', 'HLG', 'SDR'])
         self.assertIn(('Picture delay', '83 ms (look-ahead)'), m['sections'][1][1])
         self.assertEqual(m['tiles'][:2], [('Profile', 'Film'), ('Measured peak', '850 nits')])
         self.assertIn(('Frame average', '12 nits'), m['tiles'])

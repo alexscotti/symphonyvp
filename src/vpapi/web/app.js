@@ -501,10 +501,10 @@ function renderLive() {
   if (!s || state.page !== 'dashboard') return;
   const i = s.input;
   kv($('#input-info'), i.present ? [
+    ['HDR format', i.lldv ? `Dolby Vision low latency${i.lldv_target_nits ? ` (mapped to ${i.lldv_target_nits} nits by the source)` : ''}`
+                          : i.dolby_vision ? 'Dolby Vision' : i.eotf === 'PQ' ? (i.hdr10plus ? 'HDR10+' : 'HDR10') : (i.eotf ?? '?')],
     ['Signal', `${i.width}x${i.height} ${i.rate ?? '?'} Hz`],
     ['Format', `${i.colour_format ?? '?'}, ${i.depth ?? '?'}-bit`],
-    ['Transfer', i.lldv ? `PQ (Dolby Vision low latency${i.lldv_target_nits ? `, mapped to ${i.lldv_target_nits} nits by the source` : ''})`
-                        : i.eotf + (i.dolby_vision ? ' (Dolby Vision)' : i.hdr10plus ? ' (HDR10+)' : '')],
     ['Measured', measuredText(s.measured)],
     ...(sourceText(i.source) ? [['Source', sourceText(i.source)]] : []),
   ] : [['Signal', 'none']]);

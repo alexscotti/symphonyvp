@@ -1182,6 +1182,28 @@ class KernelSettingsTest(unittest.TestCase):
         self.assertEqual(self.read(self.params, 'vp_sdr_oe').split(',')[-1], str(round(4095 * vpapi.sdrmap.pq(100))),
                          'no brighter than the display')
 
+    def test_a_test_pattern_goes_out_in_the_output_format(self):
+        for name in ('vp_sdr_map', 'vp_sdr_eo', 'vp_sdr_oe'):
+            with open(os.path.join(self.params, name), 'w') as f:
+                f.write('0\n')
+        showing = [False]
+        self.store.pattern_showing = lambda: showing[0]
+
+        def write():
+            with self.store.lock:
+                self.store.write_kernel()
+            return self.read(self.params, 'vp_sdr_map')
+        self.assertEqual(write(), '0', 'SDR Input as it came, no pattern')
+        showing[0] = True
+        self.assertNotEqual(write(), '0', 'an SDR input is in the output format while the pattern shows')
+        self.assertEqual(self.read(self.params, 'force_sdr_out'), '1')
+        showing[0] = False
+        self.assertEqual(write(), '0', 'and as SDR Input says once it has ended')
+        self.store.change(lambda d: next(p for p in d['profiles'] if p['id'] == d['active_profile'])
+                          .update(output_mode='sdr709'))
+        showing[0] = True
+        self.assertEqual(write(), '0', 'BT.709 out: it is that already')
+
     def test_bypass_places_nothing(self):
         """Bypass: the whole picture 1:1 whatever the Screen, the manual values
         and a controller ask; all back with it off. Not in a Compare."""

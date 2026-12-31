@@ -1302,6 +1302,7 @@ class Store:
         self.rate = None                 # the input's frame rate, last seen (look-ahead in time)
         self.save_error = None           # why the settings could not be saved, last time
         self.light_device = None         # what the light's controller drives: 'iris', 'laser' or not said
+        self.pattern_showing = lambda: False     # a test pattern is on the screen (Pattern)
         self.buffers = None              # vdin0's buffers for the input captured (follow_buffers)
         self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
         self.sdr = set()                 # the Auto Low Latency choices that take the input (follow_sdr)
@@ -1579,7 +1580,10 @@ class Store:
                           '0' if bypass or direct else str(force_sdr_out_of(p)), 'output_mode')
         # SDR video into that format (kernel patch 0031, which leaves it alone
         # while force_sdr_out is 0): the curves first, then what loads them
-        sdr = sdr_curves_of(p)
+        # A test pattern is for measuring the display as films are shown on it:
+        # while one shows, an SDR input goes out in the output's format whatever
+        # SDR Input says, so the display is in the mode the films use.
+        sdr = sdr_curves_of(dict(p, sdr_input='output') if self.pattern_showing() else p)
         for name, table in zip(('vp_sdr_eo', 'vp_sdr_oe'), sdr or ()):
             self._write_param(os.path.join(self.kernel_params, name), ','.join(map(str, table)), 'sdr_input')
         self._write_param(os.path.join(self.kernel_params, 'vp_sdr_map'),
@@ -3204,7 +3208,8 @@ PATTERN_S = 15 * 60
 
 class Pattern:
     """A test pattern over the picture, for measuring the display (drawn by
-    vposd on the graphics layer, in the output's own signal): `window` (a
+    vposd on the graphics layer, in the output's own signal, which for an SDR
+    input is the output's format while one shows: Store.write_kernel): `window` (a
     centred patch of `size` % of the screen at `level` % on black), `field`
     (the whole screen at `level` %), `ramp` (0-100 % in 21 steps), `bars`
     (75 % colour bars), `light_timing` (a patch on grey that changes colour
@@ -5131,7 +5136,10 @@ class Handler(BaseHTTPRequestHandler):
             except KeyError:
                 return self.fail(404, 'no such area')
         if self.path.split('?', 1)[0] == '/api/pattern':
-            return self.send_json(self.server.pattern.clear())
+            out = self.server.pattern.clear()
+            with self.store.lock:
+                self.store.write_kernel()        # an SDR input as SDR Input says again
+            return self.send_json(out)
         if self.path.split('?', 1)[0] == '/api/record':
             return self.send_json(self.server.recorder.stop())
         m = re.fullmatch(r'/api/remote/([0-9A-Fa-f:]{17})', self.path.split('?', 1)[0])
@@ -5158,6 +5166,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.split('?', 1)[0] == '/api/pattern':
             try:
                 out = self.server.pattern.set(self.body())
+                with self.store.lock:
+                    self.store.write_kernel()    # an SDR input in the output's format (write_kernel)
                 if out.get('kind') == 'light_levels':
                     self.server.light.levels.begin(
                         2.2 if self.store.active().get('display_gamma') == '2.2' else 2.4,
@@ -5584,6 +5594,7 @@ def main():
     threading.Thread(target=srv.cec_delay.run, daemon=True, name='cec-delay').start()
     srv.tv = tvpower.TvPower(adapter=srv.cec_delay.released)
     srv.pattern = Pattern(a.run_dir)
+    srv.store.pattern_showing = lambda: srv.pattern.view().get('kind') is not None
     srv.osd = Osd(os.path.dirname(a.settings), a.run_dir)
     srv.menus = Menus(a.run_dir)
 

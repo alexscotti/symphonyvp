@@ -101,7 +101,10 @@ something about the picture bothers you.
 ## Measuring the display
 
 **Display** page: test patterns drawn over the picture in the box's output
-signal. For Display Peak, show a white window (10 % of the screen, level 100)
+signal. While a pattern shows, an SDR input (a player's menu, say) is sent in
+your Video Output Format, as a film is, so your display is in the picture mode
+it uses for films while you measure; when the pattern ends, the input goes out
+as SDR Input says again. For Display Peak, show a white window (10 % of the screen, level 100)
 and measure it with a meter; enter the reading in the profile's Display Peak.
 For Display Black, show a black field. The remote's Back key, or Stop, ends a
 pattern; it ends by itself after 15 minutes.

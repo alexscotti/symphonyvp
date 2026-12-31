@@ -2179,7 +2179,7 @@ def input_signal():
             # any 3D the source names (side by side, top and bottom too), and its colours
             **input_kind(height),
             # what the source says it is (its SPD InfoFrame), or None
-            'source': input_source()}
+            'source': source_name()}
 
 
 # HDMI_IOC_GET_SPD_SRC_INFO: _IOR('H', 0x11, struct spd_infoframe_st), 32 bytes
@@ -2223,6 +2223,30 @@ def input_source(dev='/dev/hdmirx0'):
         return None
     finally:
         os.close(fd)
+
+
+class SourceName:
+    """input_source, its gaps ridden over: the receiver's copy of the packet
+    reads empty for about 0.1 s every 2 to 4 s with the source unchanged
+    (measured 2026-12-31, two sources). An empty reading is the last name for
+    HOLD_S; another name is taken at once."""
+    HOLD_S = 3.0
+
+    def __init__(self, read=input_source, clock=time.monotonic):
+        self.read, self.clock, self.lock = read, clock, threading.Lock()
+        self.last, self.at = None, None
+
+    def __call__(self):
+        with self.lock:
+            s, now = self.read(), self.clock()
+            if s:
+                self.last, self.at = s, now
+            elif self.at is not None and now - self.at > self.HOLD_S:
+                self.last = self.at = None
+            return dict(self.last) if self.last else None
+
+
+source_name = SourceName()
 
 
 # vpin: "dolby_vision" while a standard Dolby Vision picture is passed on (Source Direct)
@@ -2316,6 +2340,15 @@ class Live:
     def __init__(self, run_dir, version):
         self.status_path = os.path.join(run_dir, 'status.json')
         self.version = version
+
+    def follow_player(self, screen, sig):
+        """The Screen told whether the paired player at the input (`sig`:
+        input_signal's) plays a video or shows its own menus."""
+        if screen is None or not self.followers:
+            return
+        playing = self.followers.playing_of((sig.get('source') or {}).get('product'))
+        if screen.follow_source(playing) and playing is not False and self.aspect:
+            self.aspect.again()
 
     def geometry_view(self, measured=UNREAD):
         """Geometry's view, and with it `visible` (the part of the incoming
@@ -4156,6 +4189,12 @@ class Aspect:
         self.history = []
         self.ahead = False
 
+    def again(self):
+        """Another picture at the same size (the player's menu, then a film):
+        its ratio is searched from the start."""
+        with self.lock:
+            self._reset()
+
     def _top_alone(self, now, w, h, bars):
         """No ratio yet: does the top bar alone say it, a subtitle being in
         the bottom one? A reading with picture in the bar watched starts
@@ -4533,12 +4572,17 @@ class Screen:
 
     def follow_source(self, playing):
         """Does the paired player at the input play a video (Followers'
-        playing_of)? None: not known, as a source that is not paired."""
+        playing_of)? None: not known, as a source that is not paired. Whether
+        that changed the Screen: after the menus, their ratio is not the
+        film's, and the caller has the search start again."""
         with self.lock:
             if self.menus == (playing is False):
-                return
+                return False
             self.menus = playing is False
+            if not self.menus:
+                self.detected_ratio = None
         self.refresh()
+        return True
 
     def set_client(self, body):
         """PUT /api/screen: `picture_ratio` (the picture's ratio, null: none)
@@ -4970,9 +5014,7 @@ class Handler(BaseHTTPRequestHandler):
                 followers = self.server.live.followers
                 r = followers.follow(self.body())
                 # at once: a film that ended leaves its ratio before the menu is drawn to it
-                if hasattr(self.server, 'screen'):
-                    self.server.screen.follow_source(
-                        followers.playing_of((input_signal().get('source') or {}).get('product')))
+                self.server.live.follow_player(getattr(self.server, 'screen', None), input_signal())
                 return self.send_json(r)
             except (ValueError, TypeError, json.JSONDecodeError) as e:
                 return self.fail(400, str(e))
@@ -5507,10 +5549,9 @@ def main():
                     srv.menus.follow_output(output_signal(),
                                             srv.store.active().get('output_mode', 'sdr2020'),
                                             sig)
+                srv.live.follow_player(srv.screen, sig)
                 aspect = srv.aspect.update()
                 srv.screen.follow_aspect(aspect)
-                if srv.live.followers:
-                    srv.screen.follow_source(srv.live.followers.playing_of((sig.get('source') or {}).get('product')))
                 if getattr(srv, 'menus', None):
                     srv.menus.follow_aspect(aspect)
                 if n % 5 == 0:

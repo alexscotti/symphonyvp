@@ -1117,6 +1117,42 @@ class ApiTest(unittest.TestCase):
         self.assertIsNone(vpapi.parse_spd(bytes([0x82]) + bytes(31)), 'another infoframe')
         self.assertIsNone(vpapi.input_source(os.path.join(self.tmp.name, 'no-such-device')))
 
+    def test_the_source_name_rides_over_an_empty_reading(self):
+        now, said = [0.0], [None]
+        n = vpapi.SourceName(read=lambda: said[0], clock=lambda: now[0])
+        self.assertIsNone(n(), 'none yet')
+        said[0] = {'vendor': 'Symphony', 'product': 'CE-1', 'type': 1}
+        self.assertEqual(n()['product'], 'CE-1')
+        said[0], now[0] = None, 2.9
+        self.assertEqual(n()['product'], 'CE-1', 'the gap in the receiver\'s copy')
+        said[0], now[0] = {'vendor': 'Broadcom', 'product': 'Videocore', 'type': 9}, 3.0
+        self.assertEqual(n()['product'], 'Videocore', 'another source: at once')
+        said[0], now[0] = None, 6.1
+        self.assertIsNone(n(), 'a source that names itself no more')
+
+    def test_a_film_after_the_menus_starts_the_ratio_search_again(self):
+        live = vpapi.Live(self.run, 'v')
+        live.followers = vpapi.Followers()
+
+        class Rec:
+            def __init__(self):
+                self.menus, self.again_n = False, 0
+
+            def follow_source(self, playing):
+                was, self.menus = self.menus, playing is False
+                return was != self.menus
+
+            def again(self):
+                self.again_n += 1
+        screen = live.aspect = Rec()
+        sig = {'source': {'product': 'CE-1'}}
+        for playing, menus, n in ((False, True, 0), (False, True, 0), (True, False, 1), (True, False, 1), (False, True, 1)):
+            live.followers.follow({'product': 'CE-1', 'playing': playing})
+            live.follow_player(screen, sig)
+            self.assertEqual((screen.menus, screen.again_n), (menus, n))
+        live.follow_player(screen, {'source': {'product': 'Videocore'}})
+        self.assertEqual((screen.menus, screen.again_n), (False, 2), 'the input at another source')
+
     def test_a_player_that_follows_the_box_and_is_at_its_input_is_paired(self):
         now = [100.0]
         f = vpapi.Followers(clock=lambda: now[0])

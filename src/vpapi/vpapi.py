@@ -434,11 +434,11 @@ PROCESSOR_SCHEMA = [
      'choices': [['off', 'Off'], ['edid', 'EDID'], ['cec', 'CEC']], 'default': 'off', 'when': {'audio': 'off'},
      'help': 'For a box placed after the AVR, which then holds the sound itself: tells it how long '
              "the picture takes, the display's own delay included (at most 500 ms). Set the AVR to "
-             'auto lip sync, with no delay set by hand. EDID: written in what the AVR reads at each '
-             'connection, which most auto lip sync uses. CEC: the AVR asks, and is told when it '
-             'changes, with no black picture; it must know HDMI Dynamic Auto Lipsync, and it cannot '
-             'work with a TV after the box that has CEC on (the Dashboard says so). Not every '
-             'AVR takes either: check by eye.'},
+             'auto lip sync, with no delay set by hand. EDID: suits most setups; the AVR reads it at '
+             'each connection. CEC: mainly for projectors; follows changes with no black picture, but '
+             'the AVR must support HDMI Dynamic Auto Lipsync and have CEC on. If your display is a TV '
+             'with CEC on, use EDID: the TV would answer the AVR instead of the box. Not every AVR '
+             'takes either: check by eye.'},
     {'key': 'avr_delay_rate', 'group': 'AUDIO', 'label': 'Delay Told', 'type': 'choice',
      'choices': [['film', 'Fixed (24 fps)'], ['follow', 'Follow Frame Rate']], 'default': 'film',
      'when': {'audio': 'off', 'avr_delay': 'edid'},

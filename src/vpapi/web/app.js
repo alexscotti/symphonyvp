@@ -846,7 +846,7 @@ function avrText(v) {
     return `; the AVR is told ${v.ms} ms (${by})${asked}`;
   }
   return '; the AVR is not told the delay: ' + ({
-    tv_present: 'a TV after the box has CEC on. Use EDID, or set the AVR by hand',
+    tv_present: 'your TV has CEC on and answers the AVR instead of the box. Use EDID, or set the AVR by hand',
     no_cec: "the box's CEC cannot be used",
     no_room: 'it does not fit in this EDID',
     strict: 'Input EDID is strict',

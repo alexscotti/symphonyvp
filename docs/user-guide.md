@@ -402,13 +402,14 @@ Look-ahead).
 **Tell the AVR the Delay** (with Audio Off, for a box placed after the AVR; off
 by default) lets an AVR with auto lip sync set itself. Turn auto lip sync on in the
 AVR and take out any delay set there by hand, or the two add up.
-**EDID** is what most auto lip sync reads. It is read once at each
+**EDID** suits most setups. The AVR reads it once at each
 connection, so **Delay Told** is **Fixed (24 fps)**, right for films and up to
 0.1 s late at 60 fps, or **Follow Frame Rate**, right for everything but with
 the picture black once more a few seconds after each change of rate.
-**CEC** (HDMI Dynamic Auto Lipsync) follows every change with no black
-picture, but the AVR must know it, and it cannot work with a TV after the box that
-has CEC on. The Dashboard shows what the AVR is told, and for CEC whether it
+**CEC** is mainly for projectors. It follows every change with no black
+picture, but the AVR must support HDMI Dynamic Auto Lipsync and have CEC on. If
+your display is a TV with CEC on, use EDID: the TV would answer the AVR instead
+of the box. The Dashboard shows what the AVR is told, and for CEC whether it
 has asked. Not every AVR takes either: check by eye, and set the
 delay by hand if it does not.
 

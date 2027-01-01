@@ -137,7 +137,7 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
 +{
 +	bool keep;
 +	unsigned long flags;
-+	uint oe;
++	uint oe, map;
 +	void (*restore)(struct master_display_info_s *);
 +
 +	if (top != VPP_TOP0 || (path != VD1_PATH && path != VD2_PATH) ||
@@ -169,10 +169,10 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
 +	if (!fake && !vp_idle_held)
 +		return false;
 +	oe = READ_ONCE(vp_oe_seq);
++	map = READ_ONCE(vp_sdr_map);
 +	restore = vinfo && vinfo->vout_device ? vinfo->vout_device->fresh_tx_hdr_pkt : NULL;
-+	keep = fake && force_sdr_out == 1 && vp_sdr_map == vp_idle_map &&
-+	       (vp_sdr_map || vp_last_dolby) &&
-+	       last_sdr_out == 1 &&
++	keep = fake && force_sdr_out == 1 && map == vp_idle_map &&
++	       (map || vp_last_dolby) && last_sdr_out == 1 &&
 +	       output_format == BT2020 && last_signal_type == SIGNAL_SDR &&
 +	       last_sdr_features == 0x7509010a && !vp_pkt_again && !vp_pkt_none &&
 +	       vp_ipt <= 1 && !is_amdv_on() && get_hdr_policy() == 1 &&
@@ -208,7 +208,7 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
 +	}
 +	spin_unlock_irqrestore(&vp_idle_lock, flags);
 +	/* Retry when ready, leaving last_oe_seq for the first real picture. */
-+	if (oe != vp_idle_oe && vp_restore_sdr2020(restore))
++	if (oe != vp_idle_oe && vp_restore_sdr2020(restore, map))
 +		vp_idle_oe = oe;
 +	return !poll;
 +}
@@ -297,21 +297,22 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
  	u32 max_frame_average;	/* Maximum Frame-average Light Level */
  };
  
-+bool vp_restore_sdr2020(void (*tx)(struct master_display_info_s *));
++bool vp_restore_sdr2020(void (*tx)(struct master_display_info_s *), uint map);
 +
  /* SBTM packet info */
  struct vtem_sbtm_st {
  	u8 sbtm_ver: 4; /* MD0 */
 --- a/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c
 +++ b/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c
-@@ -865,6 +865,32 @@
+@@ -865,6 +865,36 @@
  static const uint vp_hdr10_out[4];
  #endif
  static struct master_display_info_s drm_config_data;
 +#ifdef CONFIG_AMLOGIC_MEDIA_ENHANCEMENT_VECM
++extern uint vp_sdr_map, vp_pkt_none, vp_pkt_again, vp_ipt;
 +/* A temporary SDR label is not a picture for the HDR10 converter.
 + * Use the normal TX packet lock and the same SDR-only writes. */
-+bool vp_restore_sdr2020(void (*tx)(struct master_display_info_s *))
++bool vp_restore_sdr2020(void (*tx)(struct master_display_info_s *), uint map)
 +{
 +	struct hdmitx_dev *hdev = get_hdmitx21_device();
 +	unsigned long flags;
@@ -321,7 +322,10 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
 +		return false;
 +
 +	spin_lock_irqsave(&hdev->tx_comm.edid_spinlock, flags);
-+	if (hdev->tx_comm.ready && READ_ONCE(force_sdr_out) == 1) {
++	/* Settings and packet ownership can change while waiting for TX. */
++	if (hdev->tx_comm.ready && READ_ONCE(force_sdr_out) == 1 &&
++	    READ_ONCE(vp_sdr_map) == map && READ_ONCE(vp_ipt) <= 1 &&
++	    !READ_ONCE(vp_pkt_none) && !READ_ONCE(vp_pkt_again)) {
 +		hdev->hdr_transfer_feature = T_BT709;
 +		hdev->hdr_color_feature = C_BT2020;
 +		hdev->colormetry = 1;

@@ -32,11 +32,19 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c b/common_driv
  /* SymphonyVP: which curve maps HDR10 (hdr/am_hdr10_tm.c). The output curve
   * goes with it (set_hdr2_v0.c, vp_oe_plain), so a change counts as an HDR
   * mode change too.
-@@ -8942,6 +8946,13 @@
+@@ -8825,6 +8829,7 @@
+ 	enum vpp_matrix_csc_e csc_type = VPP_MATRIX_NULL;
+ 	int signal_change_flag = 0;
++	uint ipt_seq = READ_ONCE(vp_ipt_seq);
+ 	struct vframe_master_display_colour_s *p =
+ 		&cur_master_display_colour[vd_path];
+ 	int hdmi_scs_type_changed = 0;
+ 	bool hdr10p_meta_updated = false;
+@@ -8942,6 +8947,13 @@
  			pr_csc(4, "vp_oe_seq: the SDR output curve changed.\n");
  			signal_change_flag |= SIG_HDR_MODE;
  		}
-+		if (vd_path == VD1_PATH && vp_ipt_seq != cur_vp_ipt_seq)
++		if (vd_path == VD1_PATH && ipt_seq != cur_vp_ipt_seq)
 +			signal_change_flag |= SIG_HDR_MODE;
 +		if (vp_sdr_map != cur_vp_sdr_map) {
 +			pr_csc(4, "vp_sdr_map changed from %u to %u.\n",
@@ -46,13 +54,13 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c b/common_driv
  		if (hdr10_tm_sel != cur_hdr10_tm_sel) {
  			pr_csc(4, "hdr10_tm_sel changed from %d to %d.\n",
  			       cur_hdr10_tm_sel, hdr10_tm_sel);
-@@ -9117,6 +9128,9 @@
+@@ -9117,6 +9129,9 @@
  		cur_primary_policy = get_primary_policy();
  		cur_force_sdr_out = force_sdr_out;
  		cur_vp_oe_seq = vp_oe_seq;
 +		cur_vp_sdr_map = vp_sdr_map;
 +		if (vd_path == VD1_PATH)
-+			cur_vp_ipt_seq = vp_ipt_seq;
++			cur_vp_ipt_seq = ipt_seq;
  		cur_hdr10_tm_sel = hdr10_tm_sel;
  	}
  

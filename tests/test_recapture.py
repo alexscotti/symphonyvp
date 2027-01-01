@@ -10,6 +10,39 @@ import unittest
 
 @unittest.skipUnless(shutil.which('cc'), 'needs a C compiler')
 class RecaptureTest(unittest.TestCase):
+    def test_ipt_update_during_programming(self):
+        patch = (Path(__file__).resolve().parents[1] /
+                 'image/patches/kernel/0031-sdr-into-the-output-format.patch').read_text()
+        added = [line[1:] for line in patch.splitlines() if line.startswith('+')]
+        sample = '\n'.join(line for line in added if 'READ_ONCE(vp_ipt_seq)' in line)
+        check = next(i for i, line in enumerate(added) if '!= cur_vp_ipt_seq' in line)
+        ack = next(i for i, line in enumerate(added) if 'cur_vp_ipt_seq =' in line)
+        source = r'''
+#include <assert.h>
+typedef unsigned int uint;
+enum { VD1_PATH, VD2_PATH, SIG_HDR_MODE };
+#define READ_ONCE(x) (x)
+static uint vp_ipt_seq = 1, cur_vp_ipt_seq;
+static int refresh(int vd_path, int retune) {
+    int signal_change_flag = 0;
+''' + sample + '\n' + '\n'.join(added[check:check+2]) + r'''
+    if (retune) vp_ipt_seq++;
+''' + '\n'.join(added[ack-1:ack+1]) + r'''
+    return signal_change_flag;
+}
+int main(void) {
+    assert(refresh(VD1_PATH, 1));
+    assert(!refresh(VD2_PATH, 0));
+    assert(refresh(VD1_PATH, 0));
+    assert(!refresh(VD1_PATH, 0));
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d) / 'ipt'
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Werror', '-x', 'c', '-', '-o', exe],
+                           input=source, text=True, check=True)
+            subprocess.run([exe], check=True)
+
     def test_packet_gate(self):
         patch = (Path(__file__).resolve().parents[1] /
                  'image/patches/kernel/0037-sdr-recapture-label.patch').read_text()
@@ -71,11 +104,14 @@ static uint dv_meta;
 static struct vframe_s picture = {VFRAME_SOURCE_TYPE_HDMI, 16 << 8, {0}};
 static uint restores;
 static int force_sdr_out = 1, switch_policy, pq_packets;
+static uint vp_sdr_map = 123, vp_oe_seq = 1, vp_pkt_again, vp_pkt_none, vp_ipt;
+static uint *changed, new_value;
 static uint vp_hdr10_out[4] = {600, 50, 600, 0};
 #define DEFINE_SPINLOCK(name) int name
 #define spin_lock_irqsave(lock, flags) do { assert(!*(lock)); (flags) = 0; *(lock) = 1; } while (0)
 #define spin_unlock_irqrestore(lock, flags) do { assert(*(lock) && !(flags)); *(lock) = 0; \
     if ((lock) == &vp_idle_lock && switch_policy) { force_sdr_out = switch_policy; switch_policy = 0; } \
+    if ((lock) == &vp_idle_lock && changed) { *changed = new_value; changed = NULL; } \
 } while (0)
 static int vp_idle_lock;
 enum { T_BT709 = 1, C_BT2020 = 9, T_SMPTE_ST_2084 = 16 };
@@ -139,7 +175,6 @@ static void attempt(int index, int hdmi, int result) {
 }
 #define started(index, hdmi) attempt(index, hdmi, 0)
 static int output_format = BT2020, last_signal_type = SIGNAL_SDR;
-static uint vp_sdr_map = 123, vp_oe_seq = 1, vp_pkt_again, vp_pkt_none, vp_ipt;
 static int target_format[3], on[3], dv;
 static int is_video_layer_on(int i) { return on[i]; }
 static int is_meson_t7_cpu(void) { return 1; }
@@ -187,6 +222,21 @@ int main(int argc, char **argv) {
     if (argc != 2 || strcmp(argv[1], "resend"))
         send_sdr(0x7509010a);
     if (argc == 2) {
+        if (!strcmp(argv[1], "ownership")) {
+            uint *fields[] = {&vp_sdr_map, &vp_pkt_none, &vp_pkt_again, &vp_ipt};
+            uint values[] = {0, 1, 1, 2};
+            for (int i = 0; i < 4; i++) {
+                assert(idle(VD1_PATH));
+                vp_oe_seq++;
+                changed = fields[i];
+                new_value = values[i];
+                assert(!poll() && !changed && !restores && !clears);
+                assert(poll() == (i == 0 || i == 2) && !vp_idle_held);
+                *fields[i] = i ? 0 : 123;
+                send_sdr(0x7509010a);
+            }
+            return 0;
+        }
         if (!strcmp(argv[1], "pattern")) {
             assert(vp_idle_map == vp_sdr_map && sends == 1);
             assert(idle(VD1_PATH));
@@ -582,6 +632,6 @@ int main(int argc, char **argv) {
                            input=source, text=True, check=True)
             for args in ([], ['mapped'], ['poll'], ['replay'], ['entry'], ['source'],
                          ['retry'], ['reset'], ['resend'], ['retune'], ['expired'], ['mode'],
-                         ['delayed'], ['loss'], ['policy'], ['ready'], ['panasonic'], ['pattern']):
+                         ['delayed'], ['loss'], ['policy'], ['ready'], ['panasonic'], ['pattern'], ['ownership']):
                 with self.subTest(args=args):
                     subprocess.run([exe, *args], check=True)

@@ -16,7 +16,12 @@ Here, when the main state machine (the T7's) finds a stable signal in YCbCr
 4:2:2 and the last signal it made ready was another colour space, it resets
 the core once instead of making it ready; the signal is unstable for a moment
 and locks again (0.4 s measured), now with 4:2:2 recorded, and is made ready
-as usual. Not for the first signal after boot. aml_media parameters:
+as usual. Not for the first signal after boot or when the new link needs
+scrambling or the 1/40 clock ratio: TOP_SW_RESET clears TMDS_Config and
+the source may not write it again until a hot-plug (12-13 s lost on a
+UB820 returning to 2160p60). This includes optional scrambling at 1/10.
+The workaround remains on for unscrambled 1/10, including the ordinary
+2160p24 4:2:2 case. aml_media parameters:
 vp_rx_cs_reset (1, the default: on; 0 off, to compare) and vp_rx_cs_resets
 (the resets made).
 
@@ -27,10 +32,10 @@ diff -ru a/common_drivers/drivers/media/vin/tvin/hdmirx/hdmi_rx_wrapper.c b/comm
  MODULE_PARM_DESC(hpd_to_esm, "\n hpd_to_esm\n");
  module_param(hpd_to_esm, bool, 0664);
  
-+/* SymphonyVP: see rx_main_state_machine, FSM_SIG_WAIT_STABLE */
++/* SymphonyVP: see rx_main_state_machine, FSM_SIG_STABLE */
 +static bool vp_rx_cs_reset = true;
 +module_param(vp_rx_cs_reset, bool, 0664);
-+MODULE_PARM_DESC(vp_rx_cs_reset, "\n reset the receiver core once when a signal comes back as YCbCr 4:2:2 after another colour space\n");
++MODULE_PARM_DESC(vp_rx_cs_reset, "\n reset once on transition to unscrambled 1/10 YCbCr 4:2:2\n");
 +static uint vp_rx_cs_resets;
 +module_param(vp_rx_cs_resets, uint, 0444);
 +MODULE_PARM_DESC(vp_rx_cs_resets, "\n receiver core resets made for vp_rx_cs_reset\n");
@@ -40,7 +45,7 @@ diff -ru a/common_drivers/drivers/media/vin/tvin/hdmirx/hdmi_rx_wrapper.c b/comm
  int hdcp22_kill_esm;
  MODULE_PARM_DESC(hdcp22_kill_esm, "\n hdcp22_kill_esm\n");
  module_param(hdcp22_kill_esm, int, 0664);
-@@ -5392,6 +5402,32 @@
+@@ -5392,6 +5402,40 @@
  					 rx[port].var.dvi_check_en = false;
  					break;
  				}
@@ -55,19 +60,27 @@ diff -ru a/common_drivers/drivers/media/vin/tvin/hdmirx/hdmi_rx_wrapper.c b/comm
 +				 * (debug "reset3") or a hot-plug did, every time (seen
 +				 * 2026-12-19, about one start in three). The core is
 +				 * reset once here and the signal locks again (0.4 s).
++				 * Reset loses TMDS_Config: spare links configured for
++				 * scrambling (bit 0) or the 1/40 clock ratio (bit 1).
 +				 */
 +				if (vp_rx_cs_reset && rx_info.chip_id == CHIP_ID_T7 &&
 +				    rx[port].pre.colorspace == E_COLOR_YUV422 &&
 +				    vp_ready_cs[port] != VP_CS_NONE &&
 +				    vp_ready_cs[port] != E_COLOR_YUV422) {
-+					vp_ready_cs[port] = rx[port].pre.colorspace;
-+					vp_rx_cs_resets++;
-+					rx_pr("vp: now YCbCr 4:2:2: receiver core reset\n");
-+					hdmirx_wr_top(TOP_SW_RESET, 1, port);
-+					udelay(1);
-+					hdmirx_wr_top(TOP_SW_RESET, 0, port);
-+					rx[port].var.sig_stable_cnt = 0;
-+					break;
++					u8 cfg = hdmirx_rd_cor(SCDCS_TMDS_CONFIG_SCDC_IVCRX, port);
++
++					if (!(cfg & 0x03)) {
++						vp_ready_cs[port] = rx[port].pre.colorspace;
++						hdmirx_wr_top(TOP_SW_RESET, 1, port);
++						udelay(1);
++						hdmirx_wr_top(TOP_SW_RESET, 0, port);
++						vp_rx_cs_resets++;
++						rx_pr("vp: now YCbCr 4:2:2: receiver core reset\n");
++						rx[port].var.sig_stable_cnt = 0;
++						break;
++					}
++					rx_pr("vp: now YCbCr 4:2:2: skip reset, TMDS_Config=0x%x\n",
++					      cfg);
 +				}
 +				vp_ready_cs[port] = rx[port].pre.colorspace;
  				rx[port].var.sig_stable_cnt = 0;

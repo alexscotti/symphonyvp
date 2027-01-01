@@ -6,9 +6,12 @@ the main layer goes out in the same format as the tone mapped pictures:
 
   force_sdr_out 1: SDR in BT.2020. The block takes the signal to light, the
     BT.709 primaries to BT.2020 (3x3, in light) and back to the signal.
-  force_sdr_out 4: HDR10. The same with a PQ output curve. SDR that came as
-    BT.2020 is mapped too (it keeps its primaries): it was sent with its gamma
-    signal under the HDR10 label.
+    On T7 an HDMI YCbCr SDR picture already marked BT.2020 NCL by its AVI
+    InfoFrame keeps its samples and the BT.2020 output label even when
+    vp_sdr_map is off (SDR Input: Source).
+  force_sdr_out 4: HDR10. The same with a PQ output curve. Pictures classified
+    as HDRTYPE_SDR2020 keep their primaries. The HDMI AVI exception above
+    only applies to SDR output.
   2 and 3: BT.709 already, nothing to do.
 
 Both curves are the client's (vpapi: vp_sdr_eo, vp_sdr_oe), loaded when
@@ -86,7 +89,7 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
  static enum dest_hdr_type_e sdr_bt2020_dest(enum vd_path_e vd_path)
  {
  	return (force_sdr_out == 1 || force_sdr_out == 3 || force_sdr_out == 4) &&
-@@ -2337,7 +2347,20 @@
+@@ -2337,7 +2347,29 @@
  		case HDRTYPE_SDR2020:
  			if (sdr_process_mode[vd_path] == PROC_BYPASS)
  				target_format[vd_path] = sdr;
@@ -98,8 +101,17 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
  			break;
 +		case HDRTYPE_SDR:
 +			/* into BT.709 (2, 3) there is nothing to do */
-+			if (vp_sdr_map && (force_sdr_out == 1 || force_sdr_out == 4) &&
-+			    vd_path == VD1_PATH) {
++			if (vd_path != VD1_PATH)
++				break;
++			/* Native samples need the label, not the mapping curves. */
++			if (force_sdr_out == 1 && is_meson_t7_cpu() &&
++			    vf && vf->source_type == VFRAME_SOURCE_TYPE_HDMI &&
++			    !vp_ipt && !vp_pkt_none && !vf->vsif.size &&
++			    (vf->ext_signal_type & VP_EXT_SDR2020_YCC)) {
++				sdr_process_mode[vd_path] = PROC_BYPASS;
++				target_format[vd_path] = BT2020;
++			} else if (vp_sdr_map &&
++				   (force_sdr_out == 1 || force_sdr_out == 4)) {
 +				sdr_process_mode[vd_path] = PROC_SDR_VP_MAP;
 +				target_format[vd_path] = BT2020;
 +			}
@@ -107,7 +119,7 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_
  		default:
  			break;
  		}
-@@ -3008,6 +3031,18 @@
+@@ -3008,6 +3040,18 @@
  			hdr_proc(vf, OSD2_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
  			hdr_proc(vf, OSD3_HDR, HDR_BYPASS, vinfo, NULL, vpp_index);
  		}
@@ -203,3 +215,42 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.h b/commo
  
  enum mtx_csc_e {
  	MATRIX_NULL = 0,
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
+@@ -6658,6 +6658,26 @@
+ 	vdin_fmm_check(devp, vf);
+ 
+ 	vf->ext_signal_type = vdin_get_rx_avi_colorimetry(devp, vf->ext_signal_type);
++	/* AVI C=3 EC=6 also covers RGB, which VDIN converts with its SDR
++	 * 709 matrix. Identify native YCbCr before the transport is lost.
++	 * VDIN defaults these SDR frames to 709. Never infer SDR from AVI
++	 * alone, or carry a previous classification on a recycled frame.
++	 */
++	vf->ext_signal_type &= ~VP_EXT_SDR2020_YCC;
++	if (is_meson_t7_cpu() && IS_HDMI_SRC(devp->parm.port) &&
++	    /* VDIN sets present_flag only after accepting the DRM data. */
++	    (devp->prop.hdr_info.hdr_state == HDR_STATE_NULL ||
++	     (vf_dp->present_flag && devp->prop.hdr_info.hdr_data.eotf == EOTF_SDR)) &&
++	    !devp->prop.cuva_info.cuva_on &&
++	    !devp->dv.dv_flag && !devp->prop.dolby_vision &&
++	    (devp->prop.color_format == TVIN_YUV422 ||
++	     devp->prop.color_format == TVIN_YUV444 ||
++	     devp->prop.color_format == TVIN_YUV420) &&
++	    (vf->ext_signal_type & 0xff00) == 0x6300 &&
++	    /* Patch 0016 carries the packet even when hdr10p_on is off. */
++	    !devp->prop.hdr10p_info.hdr10p_on &&
++	    !memchr_inv(&vf->prop.hdr10p_data, 0, sizeof(vf->prop.hdr10p_data)))
++		vf->ext_signal_type |= VP_EXT_SDR2020_YCC;
+ 
+ 	/* dv visf raw data */
+ 	memcpy(&devp->dv.dv_vsif_raw, &devp->prop.dv_vsif_raw,
+--- a/common_drivers/include/linux/amlogic/media/vfm/vframe.h
++++ b/common_drivers/include/linux/amlogic/media/vfm/vframe.h
+@@ -68,6 +68,7 @@
+ #define VIDTYPE_EXT_VDIN_HDCP		0x8
+ #define VIDTYPE_EXT_LCEVC		0x10
+ #define VIDTYPE_EXT_VP_TUNNEL		0x8000	/* SymphonyVP: 12-bit 4:2:2 packed in 8-bit 4:4:4 */
++#define VP_EXT_SDR2020_YCC		(1U << 16) /* ext_signal_type: native HDMI YCbCr SDR */
+ 
+ #define DISP_RATIO_FORCECONFIG          0x80000000
+ #define DISP_RATIO_FORCE_NORMALWIDE     0x40000000

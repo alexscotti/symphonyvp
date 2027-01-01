@@ -479,3 +479,40 @@ class RoomTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)
+
+
+class LimitToInputTest(unittest.TestCase):
+    """An EDID copied from a display that takes more than the HDMI 2.0 input:
+    an Anthem AVM 70 in front of a JVC NZ9 (8K and 4K 120 modes, FRL, DSC)."""
+    RAW = open(os.path.join(HERE, 'data', 'edid_anthem_avm70_nz9.bin'), 'rb').read()
+
+    def test_modes_past_the_input_are_left_out(self):
+        out = X.limit_to_input(self.RAW)
+        self.assertEqual(E.validate(out), out)
+        s = E.summary(out)
+        self.assertNotIn('7680x4320p', [m['mode'] for m in s['modes']])
+        self.assertEqual(next(m for m in s['modes'] if m['mode'] == '3840x2160p')['rates'], [24, 25, 30, 50, 60])
+        self.assertEqual(s['frl'], 0, 'no FRL rate offered')
+        self.assertEqual(s['hdr'], E.summary(self.RAW)['hdr'], 'its HDR formats as they were')
+
+    def test_the_420_map_names_the_same_modes(self):
+        def in_420(raw):
+            obj = X.parse(X.to_json(raw))
+            svds = [s['vic'] for e in X.cta_exts(obj) for db in e['data_blocks'] if db.get('block') == 'video'
+                    for s in db['svds']]
+            m = next(db for e in X.cta_exts(obj) for db in e['data_blocks']
+                     if db.get('block') == 'ycbcr420_capability_map')
+            bits = bytes.fromhex(m['map'])
+            return [v for i, v in enumerate(svds) if i // 8 < len(bits) and bits[i // 8] >> (i % 8) & 1]
+        before = [v for v in in_420(self.RAW) if v not in X.VIC_PAST_THE_INPUT]
+        self.assertEqual(in_420(X.limit_to_input(self.RAW)), before)
+        self.assertEqual(before, [101, 102, 96, 97], '4K at 50 and 60 Hz')
+
+    def test_dolby_vision_then_fits(self):
+        with self.assertRaises(X.EditError):
+            X.add_dv(self.RAW, 1000, 'standard+low_latency')
+        out = X.add_dv(X.limit_to_input(self.RAW), 1000, 'standard+low_latency')
+        self.assertIn('Dolby Vision', E.summary(out)['hdr'])
+
+    def test_an_edid_with_nothing_past_the_input_is_left(self):
+        self.assertIs(X.limit_to_input(SAMSUNG), SAMSUNG)

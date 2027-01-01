@@ -768,6 +768,83 @@ def set_video_latency(raw, ms):
     raise EditError('no room for it in this EDID')
 
 
+# Video modes an HDMI 2.0 input cannot receive: 4K at 100 and 120 Hz, 5K, 8K
+# and 10K (CTA-861 VICs). A display that takes them (a JVC NZ9 behind an
+# Anthem AVM 70: six 8K and four 4K 120 modes) lists them among the first
+# modes of its EDID, and a copy of that EDID offered them to the sources.
+VIC_PAST_THE_INPUT = frozenset((117, 118, 119, 120, 193, 218, 219) + tuple(range(121, 128))
+                               + tuple(range(194, 218)))
+_HF_PAST_THE_INPUT = {'max_frl_rate': 0, 'dsc_1_2a': False, 'dsc_cvt_420': False, 'dsc_qms_tfrmax': False,
+                      'dsc_qms_tfrmin': False, 'dsc_cvt_any_bpp': False, 'dsc_16bpc': False, 'dsc_12bpc': False,
+                      'dsc_10bpc': False, 'dsc_max_slices': 0, 'dsc_max_frl_rate': 0, 'dsc_total_chunk_kbytes': 0}
+
+
+def limit_to_input(raw):
+    """`raw` without what the box's HDMI 2.0 input cannot receive: the video
+    modes of VIC_PAST_THE_INPUT, and the HDMI Forum block's FRL rates and
+    DSC. A source offered them may ask for a link the input does not have,
+    and their bytes are the room the box's own blocks need (that NZ9's EDID
+    had none left for Dolby Vision). The YCbCr 4:2:0 capability map, which
+    names modes by their place in the list, is written for the list that is
+    left. Nothing is changed where the HDMI block's 3D fields name modes by
+    place too. Answers the bytes: `raw` itself when there is nothing to take
+    out or the result does not encode."""
+    try:
+        obj = parse(to_json(raw))
+    except Exception:
+        return raw
+    changed = _drop_svds_past_input(obj)
+    for ext in cta_exts(obj):
+        for db in ext['data_blocks']:
+            if db.get('kind') == 'hdmi_forum' and any(db.get(k) for k in _HF_PAST_THE_INPUT):
+                db.update({k: v for k, v in _HF_PAST_THE_INPUT.items() if k in db})
+                changed = True
+    if not changed:
+        return raw
+    try:
+        return normalize(obj)[0]
+    except Exception:
+        return raw
+
+
+def _drop_svds_past_input(obj):
+    flat, cmap = [], None                       # (video block, its svd) in the order the map counts them
+    for ext in cta_exts(obj):
+        for db in ext['data_blocks']:
+            if db.get('block') == 'video':
+                flat += [(db, s) for s in db['svds']]
+            elif db.get('block') == 'ycbcr420_capability_map':
+                cmap = db
+            elif db.get('kind') == 'hdmi' and db.get('hdmi_video_hex'):
+                v = bytes.fromhex(db['hdmi_video_hex'])
+                if len(v) >= 2 and v[0] & 0x80 and (v[0] & 0x60 in (0x20, 0x40) or v[1] & 0x1F):
+                    return False                # 3D fields name modes by place: nothing moves
+    drop = [i for i, (_, s) in enumerate(flat) if s.get('vic') in VIC_PAST_THE_INPUT and not s.get('native')]
+    if not drop or len(drop) == len(flat):
+        return False
+    if cmap is not None and cmap.get('map'):
+        bits = bytes.fromhex(cmap['map'])
+        on = [bool(bits[i // 8] >> (i % 8) & 1) if i // 8 < len(bits) else False for i in range(len(flat))]
+        on = [b for i, b in enumerate(on) if i not in drop]
+        n = max((i + 1 for i, b in enumerate(on) if b), default=0)
+        out = bytearray((n + 7) // 8)
+        for i in range(n):
+            if on[i]:
+                out[i // 8] |= 1 << (i % 8)
+        if n:
+            cmap['map'] = out.hex()
+            cmap.pop('_derived', None)
+        else:                                   # none of the modes left is 4:2:0: no map
+            for ext in cta_exts(obj):
+                ext['data_blocks'] = [d for d in ext['data_blocks'] if d is not cmap]
+    gone = {id(flat[i][1]) for i in drop}
+    for db in {id(d): d for d, _ in flat}.values():
+        db['svds'] = [s for s in db['svds'] if id(s) not in gone]
+    for ext in cta_exts(obj):
+        ext['padding'] = ''
+    return True
+
+
 def _drop_sads_not_carried(obj):
     for ext in cta_exts(obj):
         for db in ext['data_blocks']:

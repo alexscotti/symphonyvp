@@ -2613,6 +2613,10 @@ class InputEdid:
         # what the display takes, its own block or none,
         # whatever the format's setting says; the rest is the settings'. With
         # no display seen yet, all of it is.
+        if raw and source == 'follow':
+            # the display's EDID without what the input cannot receive (8K,
+            # 4K at 120 Hz, FRL, DSC): not offered, and room for our blocks
+            raw = edidedit.limit_to_input(raw)
         theirs = self.display()[0] if sends else None
         if raw and theirs is not None and 'hdr10' in sends:
             # its whole HDR block: HLG and the luminance figures come with it

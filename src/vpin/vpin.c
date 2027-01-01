@@ -453,6 +453,17 @@ static int display_has(const char *caps, int h, int rate)
 
 static int drm_fd = -1;
 static uint32_t drm_fb_id, drm_fb_w, drm_fb_h, drm_fb_pitch;
+/* The graphics layer shows nothing when it is wider than 3840 (seen on the
+ * Cube with a 4096x2160 output: the menu, the messages and the test patterns
+ * were all missing; the vendor driver's blender is 3840 wide at most,
+ * max_osdblend_width). The framebuffer is still made as wide as the mode,
+ * which the mode set asks of it, but only its first OSD_MAX_W columns are
+ * drawn on and shown, centred on the output (osd_window): drm_fb_w is that
+ * width, drm_fb_alloc_w the buffer's own. vposd is told drm_fb_w and places
+ * things as on any 16:9 layer of a wider panel. */
+#define OSD_MAX_W 3840
+static uint32_t drm_fb_alloc_w;
+static void osd_window(uint32_t crtc_id, uint32_t hd, uint32_t vd);
 static uint32_t drm_fb_handle;		/* its buffer: destroyed with it (it is codec CMA,
 					 * the pool the capture buffers come from) */
 static uint8_t *drm_fb_map;		/* the graphics layer's pixels (ARGB8888) */
@@ -467,7 +478,7 @@ static unsigned osd_size_h;			/* the layer's height vposd was told last */
  * layer with no buffer at all, and the menu drawn where nothing shows. */
 static struct {
 	int held;
-	uint32_t id, w, h, pitch, handle;
+	uint32_t id, w, alloc_w, h, pitch, handle;
 	uint8_t *map;
 	size_t size;
 	int px, py, pw, ph, my, mh;
@@ -513,6 +524,7 @@ static void fb_settle(int shown)
 		size = drm_fb_size;
 		drm_fb_id = fb_old.id;
 		drm_fb_w = fb_old.w;
+		drm_fb_alloc_w = fb_old.alloc_w;
 		drm_fb_h = fb_old.h;
 		drm_fb_pitch = fb_old.pitch;
 		drm_fb_handle = fb_old.handle;
@@ -542,7 +554,7 @@ static void fb_settle(int shown)
  * follows; the caller then calls fb_settle. */
 static int drm_transparent_fb(uint32_t w, uint32_t h)
 {
-	if (drm_fb_id && drm_fb_w == w && drm_fb_h == h)
+	if (drm_fb_id && drm_fb_alloc_w == w && drm_fb_h == h)
 		return 0;
 	struct drm_mode_create_dumb cd = { .width = w, .height = h, .bpp = 32 };
 	if (ioctl(drm_fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd) < 0)
@@ -568,6 +580,7 @@ static int drm_transparent_fb(uint32_t w, uint32_t h)
 	fb_old.held = 1;
 	fb_old.id = drm_fb_id;
 	fb_old.w = drm_fb_w;
+	fb_old.alloc_w = drm_fb_alloc_w;
 	fb_old.h = drm_fb_h;
 	fb_old.pitch = drm_fb_pitch;
 	fb_old.handle = drm_fb_handle;
@@ -580,14 +593,15 @@ static int drm_transparent_fb(uint32_t w, uint32_t h)
 	drm_fb_size = cd.size;
 	drm_fb_pitch = cd.pitch;
 	drm_fb_id = fb.fb_id;
-	drm_fb_w = w;
+	drm_fb_alloc_w = w;
+	drm_fb_w = w > OSD_MAX_W ? OSD_MAX_W : w;
 	drm_fb_h = h;
 	drm_fb_handle = cd.handle;
 	/* the new buffer is zeroed: what was drawn on the old one is gone (cleared
 	 * in the new one's coordinates it wrote past its end) */
 	osd_px = osd_py = osd_pw = osd_ph = osd_my = osd_mh = 0;
 	/* frame packing: vposd draws for one eye; osd_apply puts it in both */
-	osd_size_write(w, out_3d == 1 && fp_eye ? (unsigned)fp_eye : h);
+	osd_size_write(drm_fb_w, out_3d == 1 && fp_eye ? (unsigned)fp_eye : h);
 	osd_apply(1);				/* a new buffer: the menu again */
 	return 0;
 }
@@ -764,6 +778,9 @@ static int drm_set_mode(const char *name, int fractional, int fp)
 		}
 mode_set:
 		fb_settle(1);
+		/* every mode set puts the layer back over the whole output */
+		if (m->hdisplay > OSD_MAX_W)
+			osd_window(crtc_id, m->hdisplay, m->vdisplay);
 		{
 			/* A mode set puts the transmitter's colorimetry label back to its
 			 * default (seen on the Cube: BT.709 after one, in the middle of
@@ -817,6 +834,53 @@ static uint32_t prop_id(uint32_t obj, uint32_t type, const char *name)
 			return ids[i];
 	}
 	return 0;
+}
+
+/* The graphics layer on an output wider than OSD_MAX_W: the framebuffer's
+ * first OSD_MAX_W columns, centred. */
+static void osd_window(uint32_t crtc_id, uint32_t hd, uint32_t vd)
+{
+	struct drm_set_client_cap cap = { .capability = DRM_CLIENT_CAP_ATOMIC, .value = 1 };
+	struct drm_mode_get_plane_res pr;
+	uint32_t planes[32], plane = 0;
+
+	if (ioctl(drm_fd, DRM_IOCTL_SET_CLIENT_CAP, &cap) < 0) {
+		logf_("vpin: output: graphics layer: no atomic: %s", strerror(errno));
+		return;
+	}
+	memset(&pr, 0, sizeof(pr));
+	if (ioctl(drm_fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr) < 0 || pr.count_planes > 32)
+		return;
+	pr.plane_id_ptr = (uintptr_t)planes;
+	if (ioctl(drm_fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr) < 0)
+		return;
+	for (uint32_t i = 0; i < pr.count_planes && !plane; i++) {
+		struct drm_mode_get_plane gp = { .plane_id = planes[i] };
+		if (ioctl(drm_fd, DRM_IOCTL_MODE_GETPLANE, &gp) == 0 && gp.crtc_id == crtc_id && gp.fb_id == drm_fb_id)
+			plane = planes[i];
+	}
+	if (!plane) {
+		logf_("vpin: output: graphics layer: its plane not found");
+		return;
+	}
+	static const char *names[8] = { "SRC_X", "SRC_Y", "SRC_W", "SRC_H", "CRTC_X", "CRTC_Y", "CRTC_W", "CRTC_H" };
+	uint64_t vals[8] = { 0, 0, (uint64_t)OSD_MAX_W << 16, (uint64_t)vd << 16,
+			     (hd - OSD_MAX_W) / 2, 0, OSD_MAX_W, vd };
+	uint32_t props[8], objs[1] = { plane }, counts[1] = { 8 };
+	for (int i = 0; i < 8; i++)
+		if (!(props[i] = prop_id(plane, DRM_MODE_OBJECT_PLANE, names[i]))) {
+			logf_("vpin: output: graphics layer: no %s", names[i]);
+			return;
+		}
+	struct drm_mode_atomic a = {
+		.count_objs = 1, .objs_ptr = (uintptr_t)objs, .count_props_ptr = (uintptr_t)counts,
+		.props_ptr = (uintptr_t)props, .prop_values_ptr = (uintptr_t)vals,
+	};
+	if (ioctl(drm_fd, DRM_IOCTL_MODE_ATOMIC, &a) < 0)
+		logf_("vpin: output: graphics layer: %u columns at %u: %s", OSD_MAX_W, (hd - OSD_MAX_W) / 2,
+		      strerror(errno));
+	else
+		logf_("vpin: output: graphics layer: %u of the output's %u columns, centred", OSD_MAX_W, hd);
 }
 
 static int wb_commit(uint32_t conn, uint32_t p_crtc, uint32_t crtc, uint32_t p_fb, uint32_t fb,

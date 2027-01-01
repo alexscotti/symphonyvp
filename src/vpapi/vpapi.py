@@ -85,6 +85,14 @@ PICTURE_BOX_LEAD_MS = 4
 PICTURE_LIVE_STEP_MS = 2
 LOOKAHEAD_RATE = 24                    # the rate assumed before any input is seen
 SDR_READINGS = 3                       # an input is SDR once it has read so this many times in a row, a second apart
+# The delay told in the EDID with Delay Told on Follow Frame Rate is worked out
+# from the input (its rate, and whether Auto Low Latency takes it), and a new
+# figure announces the input again, which takes the input away for a few
+# seconds. Worked out meanwhile, or before the input is known for what it is
+# again (SDR_READINGS), the figure was another one, which announced the input
+# again: once a minute, for ever (a 60 Hz SDR input with Auto Low Latency
+# behind an AVR). It is only worked out once the input has been there this long.
+INPUT_STEADY_S = SDR_READINGS + 2
 # Defaults changed for boxes already set up, each applied once to a settings
 # store that has not had it (Store._valid; the store's `defaults_applied`
 # lists those it has). scaling_custom (2026-12, user: "Default to custom with
@@ -1310,6 +1318,8 @@ class Store:
         self.save_error = None           # why the settings could not be saved, last time
         self.light_device = None         # what the light's controller drives: 'iris', 'laser' or not said
         self.pattern_showing = lambda: False     # a test pattern is on the screen (Pattern)
+        self.input_since = None          # when the input last appeared (monotonic), None: none now
+        self.mono = time.monotonic
         self.display_ms = 0              # the video latency the display's EDID says it has (follow_display)
         self.buffers = None              # vdin0's buffers for the input captured (follow_buffers)
         self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
@@ -1878,6 +1888,17 @@ class Store:
             self.sdr = sdr
             if self.lookahead_frames() != before:
                 self.write_engine()
+
+    def follow_present(self, present):
+        """Whether there is a picture on the input now (once a second)."""
+        if not present:
+            self.input_since = None
+        elif self.input_since is None:
+            self.input_since = self.mono()
+
+    def input_steady(self):
+        """The input has been there long enough to be known for what it is."""
+        return self.input_since is not None and self.mono() - self.input_since >= INPUT_STEADY_S
 
     def follow_direct(self, sig):
         """What Source Direct can send on of the input now (input_signal's
@@ -2591,7 +2612,11 @@ class InputEdid:
         display = self._read(self.display_path)
         ms = min(avrdelay.MAX_MS, (edidedit.video_latency_ms(display) if display else 0)
                  + self.store.edid_delay_ms())
-        if self.store.rate or self.delay.ms is None:    # (nothing seen since the start: what was told is kept)
+        # What was told is kept while nothing has been seen since the start,
+        # and, where the figure follows the input, while the input is away or
+        # not yet known for what it is (INPUT_STEADY_S).
+        follows = self.store.data['processor'].get('avr_delay_rate', 'film') == 'follow'
+        if self.delay.ms is None or (self.store.rate and (not follows or self.store.input_steady())):
             ms = self.delay.follow(ms)
         else:
             ms = self.delay.ms
@@ -5590,6 +5615,7 @@ def main():
                     srv.store.follow_display(srv.edid.display_latency_ms())
                 srv.store.follow_lldv(sig.get('lldv'))
                 srv.store.follow_sdr(sig)
+                srv.store.follow_present(bool(sig.get('present')))
                 srv.store.follow_direct(sig)
                 with srv.store.lock:
                     srv.store.follow_scaler()

@@ -106,6 +106,7 @@ class InputEdidDelayTest(unittest.TestCase):
         self.x = vpapi.InputEdid(self.store, self.dir, self.builtin, read_display=lambda: self.display,
                                  loader=self.loads.append)
         self.x.delay.clock = self.clock
+        self.store.mono = self.clock
         self.store.on_change = self.x.refresh
         self.own = X.video_latency_ms(SAMSUNG)
 
@@ -147,6 +148,8 @@ class InputEdidDelayTest(unittest.TestCase):
 
     def test_follow_the_rate(self):
         self.store.follow_rate(23.976)
+        self.store.follow_present(True)
+        self.clock.t += vpapi.INPUT_STEADY_S
         self.set(audio='off', avr_delay='edid', avr_delay_rate='follow')
         n, film = len(self.loads), self.told()
         self.store.follow_rate(24.0)
@@ -158,6 +161,39 @@ class InputEdidDelayTest(unittest.TestCase):
         self.x.refresh()
         self.assertEqual(len(self.loads), n + 1)
         self.assertLess(self.told(), film - 60)
+
+    def test_the_input_going_away_for_the_announcement_asks_for_no_other(self):
+        """A 60 Hz SDR input with Auto Low Latency: nothing held, a small
+        figure. Announcing the input takes it away, and it is SDR again only
+        after SDR_READINGS: the figure worked out meanwhile is the held one.
+        Taken, it announced the input again, for ever."""
+        sdr60 = {'present': True, 'eotf': 'SDR', 'rate': 59.94, 'colorimetry': 'bt709', 'three_d': False,
+                 'frame_packed': False, 'dolby_vision': False, 'hdr10plus': False}
+        gone = {'present': False}
+
+        def second(sig):
+            self.store.follow_rate(sig.get('rate'))
+            self.store.follow_sdr(sig)
+            self.store.follow_present(bool(sig.get('present')))
+            self.x.refresh()
+            self.clock.t += 1
+        self.set(audio='off', avr_delay='edid', avr_delay_rate='follow', sdr_low_latency='60hz')
+        for _ in range(12):
+            second(sdr60)
+        self.assertTrue(self.store.sdr_low_latency(), '(the input is one Auto Low Latency takes)')
+        n, small = len(self.loads), self.told()
+        self.assertLess(small, self.own + 30, 'nothing held')
+        for _ in range(8):                      # the announcement: no input
+            second(gone)
+        for _ in range(20):                     # back, and SDR again after a few readings
+            second(sdr60)
+        self.assertEqual((len(self.loads), self.told()), (n, small), 'the same figure: not announced again')
+        self.store.follow_rate(23.976)          # a film: a real change is still followed
+        film = {'present': True, 'eotf': 'PQ', 'rate': 23.976}
+        for _ in range(12):
+            second(film)
+        self.assertEqual(len(self.loads), n + 1)
+        self.assertGreater(self.told(), small + 200)
 
     def test_a_restart_does_not_announce_the_input(self):
         self.store.follow_rate(59.94)

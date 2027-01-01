@@ -349,6 +349,8 @@ class PairFromMenuTest(unittest.TestCase):
         m.api.remote.update(scanning_s=0, message="Hold the remote's Home button for 10 seconds.")
         m.refresh(remote=True)
         self.assertEqual(m.pair_lines()[0], 'No remote found.')
+        self.assertIn('Left, Menu', ' '.join(m.pair_lines()), 'how to reset a remote another box holds')
+        self.assertLessEqual(max(len(t) for t in m.pair_lines()), 40, 'the lines fit the page')
         m.api.remote.update(message='r: pairing failed (hold Home for 10 s and try again).')
         m.refresh(remote=True)
         self.assertEqual(m.pair_lines()[0], 'Pairing failed.')

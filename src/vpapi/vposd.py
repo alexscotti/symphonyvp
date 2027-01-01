@@ -434,9 +434,16 @@ class Menu:
         if any(p.get('connected') for p in r.get('paired') or []) and 'failed' not in msg:
             return ['Remote paired.', 'It now works from anywhere in the room:',
                     'no need to point it at the box.', '', 'Back: close.']
+        # A remote that still counts itself paired with another box (the Fire
+        # TV it came from) does not offer itself: holding Home finds nothing.
+        reset = ['A remote paired with another Fire TV',
+                 'is not found. Reset it: hold Left, Menu',
+                 'and Back together for 12 seconds, wait',
+                 'a minute, then search again. Keep that',
+                 'Fire TV switched off while you pair.', '']
         if 'failed' in msg:
-            return ['Pairing failed.', ''] + again
-        return ['No remote found.', ''] + again
+            return ['Pairing failed.', ''] + reset + again
+        return ['No remote found.', ''] + reset + again
 
     def start_pairing(self):
         self.pairing = True

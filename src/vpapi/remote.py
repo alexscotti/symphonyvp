@@ -70,6 +70,13 @@ def devices(which=''):
     return [m.group(1) for m in re.finditer(r'^Device\s+(\S+)\s', out, re.M) if MAC.match(m.group(1))]
 
 
+# What a search that paired nothing says: the usual reason is a remote that
+# still counts itself paired with another box, which does not offer itself.
+NONE_FOUND = ('No remote found. A remote that is paired with another Fire TV is not found: reset it '
+              '(hold Left, Menu and Back together for 12 seconds), wait a minute and search again, '
+              'with that Fire TV switched off.')
+
+
 class Remotes:
     def __init__(self):
         self.lock = threading.Lock()
@@ -143,6 +150,9 @@ class Remotes:
             with self.lock:
                 if me == self.scan_id:
                     self.scan_until = 0.0
+                    # nothing was paired or tried, and nothing is listed to pair by hand
+                    if self.message.startswith('Hold the remote') and not self.found:
+                        self.message = NONE_FOUND
             if proc and proc.poll() is None:
                 proc.terminate()
 

@@ -1587,6 +1587,10 @@ static int set_3d(int eye_h, int rate_x100, int may)
 	int want = 0;
 
 	read_file(STEREO, st, sizeof(st));
+	/* A mode set is deferred without timing. Keep the packed framebuffer
+	 * and transmitter in step until we can set the next mode. */
+	if (may && rate_x100 <= 0 && out_3d == 1)
+		return 0;
 	if (eye_h && rate_x100 > 0 && may && strncmp(st, "2d", 2) && display_has_fp(eye_h, rate_x100))
 		want = 1;
 	if (want == out_3d)
@@ -1856,10 +1860,17 @@ int main(int argc, char **argv)
 				vact = src_h = rx_field(rx, "Vactive");
 				int r[LOCK_SAMPLES] = { rx_field(rx, "Frame Rate") };
 				for (int k = 1; k < LOCK_SAMPLES; k++) {
+					char sample[sizeof(rx)];
 					struct timespec t50 = { 0, 50 * 1000000L };
 					nanosleep(&t50, NULL);
-					if (read_file(RX_INFO, rx, sizeof(rx)) == 0)
-						r[k] = rx_field(rx, "Frame Rate");
+					if (read_file(RX_INFO, sample, sizeof(sample)) == 0) {
+						r[k] = rx_field(sample, "Frame Rate");
+						/* A partial rate poll must not erase the colour
+						 * format used to set up Bypass. */
+						int space = rx_field(sample, "Color Space");
+						if (space >= 0 && space <= 3 && rx_field(sample, "Color Depth") > 0)
+							strcpy(rx, sample);
+					}
 					if (k >= 2) {
 						rate = lock_rate(r, k + 1, watched_lines && watched_lines == vact);
 						if (rate > 0 || !vact)
@@ -2057,7 +2068,9 @@ int main(int argc, char **argv)
 			}
 			if (eye)
 				logf_("vpin: 3D: frame packed input, %d lines an eye", eye);
-			int force = set_3d(eye, rate, match) | pending_force;
+			out_h = eye ? eye : out_height(vact, interlaced);	/* src_h stays the field */
+			out_rate = rate;
+			int force = set_3d(eye, out_h > 0 ? rate : 0, match) | pending_force;
 			pending_force = 0;
 			if (bypass_key(bypass, in_space, in_depth) != bypass_set) {
 				bypass_set = bypass_key(bypass, in_space, in_depth);
@@ -2066,8 +2079,6 @@ int main(int argc, char **argv)
 					logf_("vpin: Bypass: the output is the input's own (colour space %d, %d bits)",
 					      in_space, in_depth);
 			}
-			out_h = eye ? eye : out_height(vact, interlaced);	/* src_h stays the field */
-			out_rate = rate;
 			if (match && force && (out_h <= 0 || out_rate <= 0)) {
 				pending_force = 1;	/* nothing read to set a mode by: owed to the next start */
 			} else if (match && match_output(out_h, out_rate, force) < 0 && force) {

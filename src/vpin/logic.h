@@ -188,7 +188,7 @@ static inline int deep_444(int keep, int depth, int lines)
  * kernel has vp_rgb_raw); else it is made YCbCr as before. */
 static inline int raw_input(int bypass, int can, int space, int keep, int rgb_order)
 {
-	if (!bypass || !(can & 1))
+	if (!bypass || !(can & 1) || space < 0 || space > 3)
 		return 0;
 	return space != 0 || (keep && rgb_order);
 }

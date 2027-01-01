@@ -79,11 +79,52 @@ int main(void) {
     assert(!set_3d(1080, 0, 1) && !writes);
     assert(set_3d(1080, 2397, 1) && out_3d);
     assert(!set_3d(1080, 2400, 1) && out_3d);
-    assert(set_3d(1080, 0, 1) && !out_3d && writes == 2);
+    assert(!set_3d(1080, 0, 1) && out_3d && writes == 1);
+    assert(!set_3d(1080, 2397, 1) && out_3d && writes == 1);
+    assert(set_3d(0, 2400, 1) && !out_3d && writes == 2);
 }
 '''
         with tempfile.TemporaryDirectory() as d:
             exe = os.path.join(d, 'fp')
+            subprocess.run([cc(), '-std=gnu11', '-Wall', '-Werror', '-I', SRC, '-x', 'c', '-', '-o', exe],
+                           input=source, text=True, check=True)
+            subprocess.run([exe], check=True)
+
+    def test_rate_polls_keep_bypass_colour(self):
+        with open(os.path.join(SRC, 'vpin.c')) as f:
+            code = f.read()
+        field = code.index('static int rx_field(')
+        start = code.index('static char rx[2048];', code.index('int main('))
+        end = code.index('\n', code.index('in_depth = rx[0]', start))
+        source = r'''
+#include <assert.h>
+#include <time.h>
+#include "logic.h"
+#define RX_INFO "rx"
+#define nanosleep(delay, rem) ((void)(delay))
+#define fp_eye_height(fmt, lines) 0
+static int reads;
+static int read_file(const char *path, char *buf, size_t len) {
+    const char *sample[] = {
+        "Hactive: 1920\nVactive: 1080\nColor Space: 0-RGB\nColor Depth: 10\nFrame Rate: 2396\n",
+        "Frame Rate: 2396\n", "", "Color Space: 1-YUV422\n", "", ""
+    };
+    assert(reads < LOCK_SAMPLES);
+    snprintf(buf, len, "%s", sample[reads++]);
+    return 0;
+}
+''' + code[field:code.index('\n}', field) + 2] + r'''
+int main(void) {
+    int src_w, src_h, cap_fp, cap_422, in_space, in_depth, watched_lines = 0;
+''' + code[start:end] + r'''
+    assert(reads == 6 && rate == 2397 && src_w == 1920 && src_h == 1080);
+    assert(!cap_fp && !cap_422 && !interlaced && in_space == 0 && in_depth == 10);
+    assert(!raw_input(1, 1, in_space, 1, 0));
+    assert(!raw_input(1, 1, -1, 0, 1));
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, 'rx')
             subprocess.run([cc(), '-std=gnu11', '-Wall', '-Werror', '-I', SRC, '-x', 'c', '-', '-o', exe],
                            input=source, text=True, check=True)
             subprocess.run([exe], check=True)

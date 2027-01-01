@@ -1587,7 +1587,7 @@ static int set_3d(int eye_h, int rate_x100, int may)
 	int want = 0;
 
 	read_file(STEREO, st, sizeof(st));
-	if (eye_h && may && strncmp(st, "2d", 2) && display_has_fp(eye_h, rate_x100))
+	if (eye_h && rate_x100 > 0 && may && strncmp(st, "2d", 2) && display_has_fp(eye_h, rate_x100))
 		want = 1;
 	if (want == out_3d)
 		return 0;
@@ -1811,13 +1811,19 @@ int main(int argc, char **argv)
 		}
 		/* A rate (23.976 <-> 24) or line count change the receiver's status
 		 * does not show (I8): its info once a second while capturing. */
+		int watched_lines = 0;
 		if (started && now_s() >= next_rate_read) {
 			static char rxw[2048];
 			next_rate_read = now_s() + 1;
-			if (read_file(RX_INFO, rxw, sizeof(rxw)) == 0 &&
-			    rate_watch_step(&rw, rx_field(rxw, "Frame Rate"), rx_field(rxw, "Vactive"))) {
-				logf_("vpin: the input's rate or lines changed without a signal change: capture again");
-				restart_capture = 1;
+			if (read_file(RX_INFO, rxw, sizeof(rxw)) == 0) {
+				int sample = rx_field(rxw, "Frame Rate");
+				int lines = rx_field(rxw, "Vactive");
+				if (rate_watch_step(&rw, sample, lines)) {
+					logf_("vpin: the input's rate or lines changed without a signal change: capture again");
+					if (stable && !changed)
+						watched_lines = watched_film_lines(&rw, sample, lines);
+					restart_capture = 1;
+				}
 			}
 		}
 		if (started && (!stable || changed || restart_capture)) {
@@ -1848,16 +1854,18 @@ int main(int argc, char **argv)
 				if (strstr(rx, "YUV420"))
 					src_w *= 2;	/* the receiver counts 4:2:0 at half width */
 				vact = src_h = rx_field(rx, "Vactive");
-				rate = rx_field(rx, "Frame Rate");
-				/* the middle of three readings, 50 ms apart (median3) */
-				int r[2] = { rate, rate };
-				for (int k = 0; k < 2; k++) {
+				int r[LOCK_SAMPLES] = { rx_field(rx, "Frame Rate") };
+				for (int k = 1; k < LOCK_SAMPLES; k++) {
 					struct timespec t50 = { 0, 50 * 1000000L };
 					nanosleep(&t50, NULL);
 					if (read_file(RX_INFO, rx, sizeof(rx)) == 0)
 						r[k] = rx_field(rx, "Frame Rate");
+					if (k >= 2) {
+						rate = lock_rate(r, k + 1, watched_lines && watched_lines == vact);
+						if (rate > 0 || !vact)
+							break;
+					}
 				}
-				rate = median3(rate, r[0], r[1]);
 			} else {
 				rx[0] = 0;	/* nothing read: not the input before's */
 				src_w = src_h = 0;

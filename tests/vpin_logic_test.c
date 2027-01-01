@@ -10,6 +10,16 @@ static int fails;
 #define CHECK(name, cond, ...) do { if (cond) printf("ok %s\n", name); \
 	else { fails++; printf("FAIL %s: ", name); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
+static int first_rate(const int *samples, int n)
+{
+	for (int i = 3; i <= n; i++) {
+		int rate = lock_rate(samples, i, 0);
+		if (rate)
+			return rate;
+	}
+	return 0;
+}
+
 int main(void)
 {
 	{	/* rate classes */
@@ -126,6 +136,61 @@ int main(void)
 		CHECK("flip_in_this_wait", due > 14900000 && due < 15100000, "%ld", due);
 		CHECK("flip_past_is_now", flip_sleep_ns(99.0, 100.0, 0.020) == 0, "%ld", flip_sleep_ns(99.0, 100.0, 0.020));
 		CHECK("flip_later", flip_sleep_ns(100.5, 100.0, 0.020) == -1, "%ld", flip_sleep_ns(100.5, 100.0, 0.020));
+	}
+	{
+		int dip[] = {2394, 2394, 2394, 2399};
+		int film[] = {2394, 2397, 2398, 2397, 2398, 2397};
+		int mixed[] = {6000, 2394, 0, 2400};
+		int rising[] = {2394, 2397, 2398, 2400};
+		int slow[] = {2394, 2397, 2398, 2398, 2398, 2400};
+		int low[] = {2396, 2396, 2396, 2396, 2396, 2396};
+		int ub820[] = {2396, 2392, 2396, 2396, 2397, 2396};
+		int ramp[] = {2396, 2397, 2398, 2398, 2398, 2399};
+		int weak[] = {2396, 0, -1, 2392, 0, 2394};
+		int pair[] = {2396, 0, 2397, -1, 0, 0};
+		int repeated[] = {2396, 2396, 0, 0, 0, 0};
+		int dips[] = {2394, 2394, 2394, 2394, 2394, 2394};
+		int partial[] = {5994, 0, -1, 0, 0, 0};
+		int stable[] = {2398, 2397, 2398};
+		int missing[] = {2394, 0, 0};
+		int whole[] = {2397, 2400, 2398};
+		int other[] = {5994, 5993, 5994};
+		CHECK("lock_dip", !first_rate(dip, 3) && first_rate(dip, 4) == 2399,
+		      "%d", first_rate(dip, 3));
+		CHECK("lock_missing", !first_rate(missing, 3), "%d", first_rate(missing, 3));
+		CHECK("lock_film", first_rate(film, 3) == 0 && first_rate(film, 6) == 2397 &&
+		      first_rate(stable, 3) == 2397, "%d", first_rate(film, 3));
+		CHECK("lock_mixed", !first_rate(mixed, 3) && first_rate(mixed, 4) == 2400,
+		      "%d", first_rate(mixed, 3));
+		CHECK("lock_rising", !first_rate(rising, 3) && first_rate(rising, 4) == 2400,
+		      "%d", first_rate(rising, 3));
+		CHECK("lock_slow", !first_rate(slow, 5) && first_rate(slow, 6) == 2400,
+		      "%d", first_rate(slow, 6));
+		CHECK("lock_partial", first_rate(partial, 6) == 5994, "%d", first_rate(partial, 6));
+		CHECK("lock_ub820", first_rate(low, 6) == 2397 && first_rate(ub820, 6) == 2397 &&
+		      !first_rate(pair, 5) && first_rate(pair, 6) == 2397 &&
+		      !first_rate(repeated, 5) && first_rate(repeated, 6) == 2397 &&
+		      !first_rate(ramp, 5) && first_rate(ramp, 6) == 2399 && first_rate(weak, 6) == 2400,
+		      "low %d mixed %d rising %d sparse %d", first_rate(low, 6), first_rate(ub820, 6),
+		      first_rate(ramp, 6), first_rate(weak, 6));
+		struct rate_watch rw = {0};
+		for (int start = 0; start < 2; start++)
+			rate_watch_start(&rw, first_rate(dips, 6), 2205);
+		int restarts = 0;
+		for (int i = 0; i < RATE_LOW_ROW; i++)
+			restarts += rate_watch_step(&rw, 2397 + i % 2, 2205);
+		CHECK("lock_recovery", rw.rate_x100 == 2400 && !rw.blind && restarts == 1,
+		      "rate %d blind %d restarts %d", rw.rate_x100, rw.blind, restarts);
+		int hint = watched_film_lines(&rw, 2398, 2205);
+		CHECK("lock_watch_handoff", hint == 2205 && !watched_film_lines(&rw, 2398, 1080) &&
+		      lock_rate(dips, 6, hint == 2205) == 2397 && lock_rate(whole, 3, 1) == 2400,
+		      "%d", hint);
+		rate_watch_start(&rw, lock_rate(dips, 6, hint == 2205), 2205);
+		for (int i = 0; i < 2 * RATE_LOW_ROW; i++)
+			restarts += rate_watch_step(&rw, 2396, 2205);
+		CHECK("lock_no_loop", restarts == 1, "%d", restarts);
+		CHECK("lock_whole", first_rate(whole, 3) == 2400, "%d", first_rate(whole, 3));
+		CHECK("lock_other", first_rate(other, 3) == 5994, "%d", first_rate(other, 3));
 	}
 	{	/* the rate watch: three readings in a row */
 		struct rate_watch w;

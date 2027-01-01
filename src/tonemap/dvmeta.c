@@ -190,8 +190,16 @@ bool dvmeta_takes(struct vframe_s *vf)
  * (kernel patch 0015, vp_ipt). */
 void dvmeta_mark(struct vframe_s *vf)
 {
+#ifdef VP_EXT_TVLED
+	vf->ext_signal_type &= ~VP_EXT_TVLED;
+#endif
 	if (!READ_ONCE(dv_meta) || (vf->type & VIDTYPE_COMPRESS))
 		return;
+#ifdef VP_EXT_TVLED
+	/* Unlike the shared 4:2:2 tunnel flag, this survives an IPT change
+	 * as evidence that this particular frame was unpacked as Dolby. */
+	vf->ext_signal_type |= VP_EXT_TVLED;
+#endif
 	vf->type_ext |= VIDTYPE_EXT_VP_TUNNEL;
 	vf->prop.master_display_colour.present_flag = false;
 	vf->signal_type |= (1 << 29);

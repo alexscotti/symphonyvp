@@ -587,3 +587,19 @@ class EdidApiTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)
+
+
+def test_cta_blocks_of_an_overlong_extension():
+    """A DTD offset past the block and a last data block cut off by the
+    checksum (an Anthem AVM 70's EDID): the blocks that fit, no DTDs, no error."""
+    e = E
+    blk = bytearray(128)
+    blk[0:4] = bytes([0x02, 0x03, 132, 0x70])
+    blk[4:8] = bytes([0x43, 0x10, 0x1f, 0x05])          # a video block of three
+    blk[8:124] = bytes([0x00] * 116)                    # empty blocks up to the cut one
+    blk[124:127] = bytes([0xe3, 0x0f, 0xff])            # says three bytes, has two
+    dbs, dtds = e.cta_blocks(blk)
+    assert dbs[0] == bytearray([0x43, 0x10, 0x1f, 0x05])
+    assert all(len(b) == (b[0] & 0x1f) + 1 for b in dbs)
+    assert bytearray([0xe3, 0x0f, 0xff]) not in dbs
+    assert dtds == []

@@ -131,13 +131,18 @@ def cta_blocks(blk):
     included), and its DTDs as a list of 18-byte bytearrays."""
     d = blk[2]
     out, i = [], 4
-    end = d if d else 127
+    # A DTD offset past the block, or a data block running past where the
+    # collection ends (an Anthem AVM 70's EDID, 2026-12-31: offset 132, its
+    # last data block cut off by the checksum): what fits is taken.
+    end = d if 4 <= d <= 127 else 127
     while i < end:
         ln = blk[i] & 0x1f
+        if i + 1 + ln > end:
+            break
         out.append(bytearray(blk[i:i + 1 + ln]))
         i += 1 + ln
     dtds = []
-    if d:
+    if 4 <= d <= 127:
         j = d
         while j + 18 <= 127 and (blk[j] or blk[j + 1]):
             dtds.append(bytearray(blk[j:j + 18]))

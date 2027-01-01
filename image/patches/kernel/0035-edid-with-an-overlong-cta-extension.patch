@@ -1,0 +1,79 @@
+SymphonyVP: an EDID whose CTA extension its sender made too long
+
+An Anthem AVM 70 in front of a JVC NZ9 (whose EDID lists 8K modes) sent,
+at some power-ons, an EDID whose extension's data block collection ran four
+bytes past the 128 byte block: the DTD offset said 132, the last data block
+had lost its end, and the four bytes that did not fit lay on the first four
+bytes of the base block's header. The transmitter refused it at the header
+test, read it again and got the same, and the display was then one that
+lists nothing: 1080p out, and the box's built-in EDID to the sources.
+
+Everything else in such an EDID is whole, so it is put right before the
+tests: the header is written again when the base block's checksum says the
+rest of the block is as sent, and the data block that did not fit is left
+out, with the DTD offset and the checksum of what remains. An EDID that is
+not damaged in exactly this way is left as it was read.
+
+--- a/common_drivers/drivers/media/vout/hdmitx_common/hdmitx_edid_parse.c
++++ b/common_drivers/drivers/media/vout/hdmitx_common/hdmitx_edid_parse.c
+@@ -192,6 +192,51 @@
+ 	return true;
+ }
+ 
++/* SymphonyVP: an EDID whose CTA extension was made too long by its sender.
++ * Seen from an Anthem AVM 70 in front of a JVC NZ9: the extension's data
++ * block collection ran four bytes past the block (its DTD offset said 132),
++ * the last data block had lost its end, and the four bytes that did not fit
++ * lay on the first four of the base block's header. Such an EDID failed the
++ * header test and the display was taken as one that lists nothing (1080p).
++ * Nothing else in it was wrong, so it is put right here, before any test:
++ *   - a bad header is written again when the base block's checksum says the
++ *     rest of the block is whole (with the right header it sums to 0);
++ *   - a first extension that is CTA with a DTD offset past the block loses
++ *     the data block that did not fit, and gets the offset and checksum of
++ *     what is left.
++ * An EDID that is not damaged in exactly this way is left as it was read.
++ */
++static void vp_edid_repair(unsigned char *buf)
++{
++	static const unsigned char hdr[8] = { 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00 };
++	unsigned char *b = buf + 0x80;
++	unsigned char sum = 0;
++	int i, last, len;
++
++	if (memcmp(buf, hdr, 8)) {
++		for (i = 8; i < 0x80; i++)
++			sum += buf[i];
++		if ((unsigned char)(sum + 0xfa) != 0)	/* 0xfa: the header's own sum */
++			return;
++		HDMITX_INFO("edid: header %02x %02x %02x %02x %02x %02x %02x %02x over a whole block: put right\n",
++			    buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]);
++		memcpy(buf, hdr, 8);
++	}
++	if (buf[0x7e] == 0 || b[0] != 0x02 || b[2] < 0x80)
++		return;
++	for (i = 4, last = 4; i < 0x7f; i += 1 + len, last = i) {
++		len = b[i] & 0x1f;
++		if (i + 1 + len > 0x7f)
++			break;
++	}
++	HDMITX_INFO("edid: CTA data blocks said to end at %d, past the block: ended at %d\n", b[2], last);
++	memset(b + last, 0, 0x7f - last);
++	b[2] = last;
++	for (i = 0, sum = 0; i < 0x7f; i++)
++		sum += b[i];
++	b[0x7f] = 0x100 - sum;
++}
++
+ /*
+  * check the EDID validity
+  * base structure: header, checksum
+@@ -205,6 +250,8 @@
+ 	if (!buf)
+ 		return false;
+ 
++	vp_edid_repair(buf);	/* SymphonyVP */
++
+ 	blk_cnt = hdmitx_edid_get_block_count(buf);
+ 
+ 	/* check block 0 */

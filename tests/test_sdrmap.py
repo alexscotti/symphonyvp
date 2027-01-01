@@ -3,6 +3,8 @@
 """The curves that map SDR into the output's format (src/vpapi/sdrmap.py), run
 through the kernel patch's matrices as the chip does."""
 import os
+from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -18,6 +20,29 @@ def chip(rgb, eo, oe):
 
 
 class SdrMapTest(unittest.TestCase):
+    def test_t7_limited_grey_ramp(self):
+        # Project the observed +1 code capture bias separately from the chip.
+        patch = (Path(__file__).resolve().parents[1] / 'image/patches/kernel' /
+                 '0031-sdr-into-the-output-format.patch').read_text()
+        row = [230, 594, 52]
+        for i, value in re.findall(r'hdr_mtx_param\.mtx_out\[([012])\] = (\d+);', patch):
+            row[int(i)] = int(value)
+        for args in (('2.2', 200), ('2.4', 100), ('bt1886', 100, 0.05)):
+            eo, oe = S.curves(*args)
+            for step in (1, 4):  # 10-bit and expanded 8-bit legal levels
+                levels = range(64, 941, step)
+                ramp = []
+                for y in levels:
+                    x = (y - 64) * 1192 / 1024**2
+                    rgb = chip([x] * 3, eo, oe)
+                    ramp.append(64 + sum(a * b for a, b in zip(row, rgb)) / 4096)
+                self.assertTrue(all(a < b for a, b in zip(ramp, ramp[1:])))
+                self.assertLessEqual(ramp[-1], 940)
+                # Unbiased model sanity bound; white remains about two codes low.
+                self.assertLessEqual(max(abs(v - y) for v, y in zip(ramp, levels)), 2.0)
+                # Absolute capture gate with the measured bias, not a differential.
+                self.assertLessEqual(max(abs(v + 1 - y) for v, y in zip(ramp, levels)), 1.5)
+
     def test_axes(self):
         self.assertEqual((len(S.EO_X), len(S.OE_X), S.EO_X[-1]), (143, 149, 1.0))
         self.assertEqual(S.eo_code(1 / 1024), 360448, "the kernel's own identity table's second point")

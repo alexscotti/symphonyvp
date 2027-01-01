@@ -1765,6 +1765,15 @@ class Runner:
             self.report_later({'type': 'key', 'key': key_name(code), 'source': source})
         self.last_key = time.monotonic()
         m.message = ''
+        if code in KEY_BACK and not repeat and not m.open:
+            # Back with no menu up ends a test pattern. Here, before the keys a
+            # closed menu does not take are dropped below: the same lines at
+            # the end were never reached with the menu closed, so Back ended
+            # a pattern only from an open menu.
+            try:
+                os.unlink(os.path.join(self.run_dir, 'pattern.json'))
+            except FileNotFoundError:
+                pass
         if code in KEY_MENU and not repeat:
             if m.open:
                 m.close('key')
@@ -1820,6 +1829,15 @@ class Runner:
         self.timed_out(time.monotonic())
         self.tell()
         if not self.menu.open:
+            # A test pattern is the box's own picture, with no menu over it: a
+            # controller's keys are the pattern's while it shows, and Back ends
+            # it, as the Cube's remote does (press). Without this a controller
+            # that started the pattern from the menu could not end it, and its
+            # keys went to whatever is under the pattern.
+            if read_pattern(os.path.join(self.run_dir, 'pattern.json')):
+                if name == 'back':
+                    self.press(KEY_CODES[name], False)
+                return {'used': True}
             return {'closed': True}
         self.press(KEY_CODES[name], False)
         self.tell()

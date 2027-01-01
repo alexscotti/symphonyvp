@@ -3599,6 +3599,7 @@ class Menus:
         self.aspect = None                          # the aspect ratio last announced (an `aspect` event)
         self.aspect_seen = None                     # (aspect, since): as delay_seen
         self.placement = None                       # the last `placement` shown (a `placement` event)
+        self.pattern = None                         # the test pattern showing (a `pattern` event)
         with self.cond:
             self._publish()
 
@@ -3692,7 +3693,8 @@ class Menus:
                     'delay': dict(self.delay) if self.delay else None,
                     'output': dict(self.output) if self.output else None,
                     'aspect': dict(self.aspect) if self.aspect else None,
-                    'placement': dict(self.placement) if self.placement else None}
+                    'placement': dict(self.placement) if self.placement else None,
+                    'pattern': self.pattern}
 
     def put_page(self, owner, name, body):
         page = menu_page(name, body)
@@ -3759,6 +3761,16 @@ class Menus:
         src = {k: inp.get(k) for k in OUTPUT_EVENT_INPUT}
         src['present'] = bool(src['present'])
         self._settle('output', {**signal, 'output_mode': output_mode, 'input': src}, self.clock())
+
+    def follow_pattern(self, kind):
+        """The test pattern showing now (Pattern's `kind`, None: none): a
+        `pattern` event when one starts, changes or ends, however it ended
+        (DELETE, Back, its 15 minutes). While one shows the menu's keys are
+        its (POST /api/menu/key), so a controller routes them here."""
+        with self.cond:
+            if kind != self.pattern:
+                self.pattern = kind
+                self._event('pattern', kind=kind)
 
     def follow_aspect(self, aspect):
         """The picture's aspect ratio as found from the black bars now (Aspect's
@@ -5139,6 +5151,8 @@ class Handler(BaseHTTPRequestHandler):
             out = self.server.pattern.clear()
             with self.store.lock:
                 self.store.write_kernel()        # an SDR input as SDR Input says again
+            if getattr(self.server, 'menus', None):
+                self.server.menus.follow_pattern(None)      # at once: a controller's keys are no longer its
             return self.send_json(out)
         if self.path.split('?', 1)[0] == '/api/record':
             return self.send_json(self.server.recorder.stop())
@@ -5168,6 +5182,8 @@ class Handler(BaseHTTPRequestHandler):
                 out = self.server.pattern.set(self.body())
                 with self.store.lock:
                     self.store.write_kernel()    # an SDR input in the output's format (write_kernel)
+                if getattr(self.server, 'menus', None):
+                    self.server.menus.follow_pattern(out.get('kind'))   # at once, before the menu closes over it
                 if out.get('kind') == 'light_levels':
                     self.server.light.levels.begin(
                         2.2 if self.store.active().get('display_gamma') == '2.2' else 2.4,
@@ -5564,6 +5580,7 @@ def main():
                 srv.screen.follow_aspect(aspect)
                 if getattr(srv, 'menus', None):
                     srv.menus.follow_aspect(aspect)
+                    srv.menus.follow_pattern(srv.pattern.view().get('kind') if hasattr(srv, 'pattern') else None)
                 if n % 5 == 0:
                     with srv.store.lock:
                         srv.store.write_kernel()

@@ -788,6 +788,19 @@ class SlowVpapiTest(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(api.reports()[0], {'type': 'closed', 'reason': 'restart'})
 
+    def test_a_test_pattern_takes_the_controller_keys_and_back_ends_it(self):
+        api = self.Api()
+        self.start(api)
+        time.sleep(0.3)
+        path = os.path.join(self.tmp.name, 'pattern.json')
+        with open(path, 'w') as f:
+            json.dump({'kind': 'window', 'level': 100, 'size': 10, 'until': time.time() + 60}, f)
+        self.assertEqual(self.ask({'key': 'down'})[0], {'used': True}, 'not for what is under the pattern')
+        self.assertTrue(os.path.exists(path), 'only Back ends it')
+        self.assertEqual(self.ask({'key': 'back'})[0], {'used': True})
+        self.assertFalse(os.path.exists(path), 'Back ends the pattern')
+        self.assertEqual(self.ask({'key': 'back'})[0], {'closed': True}, 'no pattern, no menu: not taken')
+
     def test_socket_answers_while_status_is_slow(self):
         api = self.Api(slow_status=3)
         self.start(api)

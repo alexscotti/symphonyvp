@@ -810,6 +810,17 @@ class PlacementTest(unittest.TestCase):
                                            'frames': 0, 'in_ms': 0}])
         self.assertEqual(self.pl.poll(), [])
 
+    def test_a_pattern_event_when_one_starts_and_ends(self):
+        menus = vpapi.Menus(self.run)
+        seq = menus.view()['seq']
+        self.assertIsNone(menus.view()['pattern'])
+        menus.follow_pattern(None)
+        menus.follow_pattern('window')
+        menus.follow_pattern('window')
+        menus.follow_pattern(None)
+        ev = menus.events_since(seq)['events']
+        self.assertEqual([(e['type'], e['kind']) for e in ev], [('pattern', 'window'), ('pattern', None)])
+
     def test_the_menus_send_it_at_once(self):
         menus = vpapi.Menus(self.run)
         seq = menus.view()['seq']

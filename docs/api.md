@@ -760,6 +760,7 @@ Every event has `type`, `seq` and `time` (the box's clock, seconds):
 | `type` | Fields |
 |---|---|
 | `menu_opened` | `owner`, `page` (both null for the box's own first page; `page` `dashboard`, `owner` null, for the Dashboard) |
+| `pattern` | `kind`: the test pattern now showing (`window`, `field`, ...), or null when it has ended, however it ended (`DELETE /api/pattern`, Back, its 15 minutes). Also in `GET /api/menu` as `pattern`. While one shows, `POST /api/menu/key` takes every key (`used`: true) and `back` ends the pattern |
 | `menu_closed` | `reason`: `key` (Menu, Back), `timeout` (the Menu Timeout), `api` (`POST /api/menu/close`, or the page shown was deleted), `lease` (the owner's lease ended), `restart` (the box's menu program started again while the menu was open) |
 | `change` | `owner`, `page`, `row`, `value` |
 | `action` | `owner`, `page`, `row` |

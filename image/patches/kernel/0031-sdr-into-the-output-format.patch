@@ -21,18 +21,23 @@ colour gain stage off as for HDR->SDR.
 diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
 --- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-30 11:00:08
 +++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-30 11:00:08
-@@ -583,6 +583,7 @@
+@@ -583,6 +583,10 @@
  MODULE_PARM_DESC(vp_hist_sel, "\n hdr histogram tap: 0 input max(R,G,B), 4 before / 6 after the gain (tests)\n");
  #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
  static uint cur_vp_oe_seq;
 +static uint cur_vp_sdr_map;	/* SymphonyVP: set_hdr2_v0.c */
++static uint vp_ipt_seq, cur_vp_ipt_seq;
++module_param(vp_ipt_seq, uint, 0664);
++MODULE_PARM_DESC(vp_ipt_seq, "Reload VD1 input matrices without resetting HDMI packet state");
  /* SymphonyVP: which curve maps HDR10 (hdr/am_hdr10_tm.c). The output curve
   * goes with it (set_hdr2_v0.c, vp_oe_plain), so a change counts as an HDR
   * mode change too.
-@@ -8942,6 +8943,11 @@
+@@ -8942,6 +8946,13 @@
  			pr_csc(4, "vp_oe_seq: the SDR output curve changed.\n");
  			signal_change_flag |= SIG_HDR_MODE;
  		}
++		if (vd_path == VD1_PATH && vp_ipt_seq != cur_vp_ipt_seq)
++			signal_change_flag |= SIG_HDR_MODE;
 +		if (vp_sdr_map != cur_vp_sdr_map) {
 +			pr_csc(4, "vp_sdr_map changed from %u to %u.\n",
 +			       cur_vp_sdr_map, vp_sdr_map);
@@ -41,11 +46,13 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c b/common_driv
  		if (hdr10_tm_sel != cur_hdr10_tm_sel) {
  			pr_csc(4, "hdr10_tm_sel changed from %d to %d.\n",
  			       cur_hdr10_tm_sel, hdr10_tm_sel);
-@@ -9117,6 +9123,7 @@
+@@ -9117,6 +9128,9 @@
  		cur_primary_policy = get_primary_policy();
  		cur_force_sdr_out = force_sdr_out;
  		cur_vp_oe_seq = vp_oe_seq;
 +		cur_vp_sdr_map = vp_sdr_map;
++		if (vd_path == VD1_PATH)
++			cur_vp_ipt_seq = vp_ipt_seq;
  		cur_hdr10_tm_sel = hdr10_tm_sel;
  	}
  

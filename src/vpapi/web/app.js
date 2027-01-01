@@ -834,7 +834,9 @@ function audioText(a) {
   if (a.state === 'not_running') return 'the audio service is not running';
   if (a.state === 'no_input') return 'no sound at the input';
   const what = `${AUDIO_KIND[a.kind] ?? a.kind}, ${a.rate / 1000} kHz` + (a.kind === 'pcm' ? `, ${a.channels} channels` : '');
-  return a.state === 'running' ? `${what}, ${a.delay_ms} ms late (the picture: ${a.picture_ms} ms)` : `${what}, starting`;
+  // the display's own delay, as its EDID says it: in the sound's or not (Add the Display's Delay)
+  const disp = a.display_ms ? `, the display: ${a.display_ms} ms${a.display_added ? '' : ', not added'}` : '';
+  return a.state === 'running' ? `${what}, ${a.delay_ms} ms late (the picture: ${a.picture_ms} ms${disp})` : `${what}, starting`;
 }
 
 // The delay told to the AVR (status.audio.avr), when the box is after it.

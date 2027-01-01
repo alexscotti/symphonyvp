@@ -199,6 +199,11 @@ after it starts; any HDR one is held as set. `aspect_switch` still works there, 
 one frame (two for more bars), shown a few frames late. No frames are held
 with `processing` `bypass`: `lookahead` then reports 0.
 
+AUDIO, with `audio` `on`: `audio_display_delay` (`off` default, `on`) adds the
+video latency the display's EDID says it has to the sound's delay, for a sound
+system that does not allow for the display itself. `GET /api/status` reports
+`audio.display_ms` (what the display says, 0: nothing) and `audio.display_added`.
+
 AUDIO, for a box placed after the AVR (`audio` `off`): `avr_delay` tells the AVR
 how long the picture takes (the box's delay and the display's own, 500 ms at
 most): `off` (default); `edid`, the video latency in the input EDID's HDMI

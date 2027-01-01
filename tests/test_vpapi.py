@@ -501,6 +501,27 @@ class StoreTest(unittest.TestCase):
         s.change(lambda d: d['processor'].update(osd_timeout=20))
         self.assertEqual(os.stat(path).st_ino, ino, 'not rewritten when nothing in it changed')
 
+    def test_the_displays_own_delay_is_added_when_asked(self):
+        tm = os.path.join(self.tmp.name, 'tonemap')
+        os.makedirs(tm)
+        with open(os.path.join(tm, 'lookahead'), 'w') as f:
+            f.write('0\n')
+        s = vpapi.Store(self.settings, self.run, kernel_params=self.params, tonemap_params=tm)
+
+        def held():
+            with open(os.path.join(self.run, 'audio.conf')) as f:
+                return int(dict(l.strip().split('=', 1) for l in f)['delay_ms'])
+        self.assertEqual(held(), 271)
+        s.follow_display(80)
+        self.assertEqual((held(), s.display_delay_added()), (271, 0), 'off by default: the display says 80 ms, not added')
+        s.change(lambda d: d['processor'].update(audio_display_delay='on'))
+        self.assertEqual((held(), s.display_delay_added()), (351, 80))
+        s.follow_display(0)
+        self.assertEqual(held(), 271, 'another display, which says none: at once')
+        s.follow_display(80)
+        s.change(lambda d: d['processor'].update(audio_offset=-30))
+        self.assertEqual(held(), 321, 'with the Audio Offset')
+
     def test_audio_delay_follows_the_measured_picture(self):
         tm = os.path.join(self.tmp.name, 'tonemap')
         os.makedirs(tm)

@@ -430,6 +430,13 @@ PROCESSOR_SCHEMA = [
      'help': "Added to the sound's delay, for what happens after the box: a display that is "
              'slower than the sound system needs more (a positive figure), one that is quicker '
              'less. The sound is never held for less than 20 ms.'},
+    {'key': 'audio_display_delay', 'group': 'AUDIO', 'label': "Add the Display's Delay", 'type': 'choice',
+     'choices': [['off', 'Off'], ['on', 'On']], 'default': 'off', 'when': {'audio': 'on'},
+     'help': "On: the sound is also held by the delay your display says it has (its EDID's video "
+             'latency; the Dashboard shows it, and many displays say none). For a sound system '
+             'that does not allow for the display itself: an AVR with no auto lip sync, or one '
+             'with it off. Leave it Off with an AVR that does its own auto lip sync, and when the '
+             "sound comes from the TV's own speakers: the delay would be counted twice."},
     {'key': 'avr_delay', 'group': 'AUDIO', 'label': 'Tell the AVR the Delay', 'type': 'choice',
      'choices': [['off', 'Off'], ['edid', 'EDID'], ['cec', 'CEC']], 'default': 'off', 'when': {'audio': 'off'},
      'help': 'For a box placed after the AVR, which then holds the sound itself: tells it how long '
@@ -1303,6 +1310,7 @@ class Store:
         self.save_error = None           # why the settings could not be saved, last time
         self.light_device = None         # what the light's controller drives: 'iris', 'laser' or not said
         self.pattern_showing = lambda: False     # a test pattern is on the screen (Pattern)
+        self.display_ms = 0              # the video latency the display's EDID says it has (follow_display)
         self.buffers = None              # vdin0's buffers for the input captured (follow_buffers)
         self.lldv = False                # the input is Dolby Vision low latency (follow_lldv)
         self.sdr = set()                 # the Auto Low Latency choices that take the input (follow_sdr)
@@ -1702,10 +1710,23 @@ class Store:
         return round((held + PICTURE_BOX_FRAMES) * 1000 / rate)
 
     def audio_delay_ms(self, rate=None):
-        """What the sound is held: the picture's delay and the Audio Offset,
-        and never less than vpaudio holds it."""
-        return max(AUDIO_DELAY_MIN_MS,
-                   self.picture_delay_ms(rate) + self.data['processor'].get('audio_offset', 0))
+        """What the sound is held: the picture's delay, the display's own when
+        Add the Display's Delay asks for it, and the Audio Offset; never less
+        than vpaudio holds it."""
+        return max(AUDIO_DELAY_MIN_MS, self.picture_delay_ms(rate) + self.display_delay_added()
+                   + self.data['processor'].get('audio_offset', 0))
+
+    def display_delay_added(self):
+        """The display's own delay in the sound's: what its EDID says, with
+        Add the Display's Delay on."""
+        return self.display_ms if self.data['processor'].get('audio_display_delay', 'off') == 'on' else 0
+
+    def follow_display(self, ms):
+        """The video latency the connected display's EDID says (0: none said)."""
+        with self.lock:
+            if ms != self.display_ms:
+                self.display_ms = ms
+                self.write_audio()
 
     def avr_delay(self):
         """How the AVR is told the picture's delay: 'off', 'edid' or 'cec'
@@ -2423,6 +2444,8 @@ class Live:
             audio = {'setting': self.store.data['processor'].get('audio', 'on'),
                      'picture_ms': self.store.picture_delay_ms(rate),
                      'picture_measured': self.store.picture_live is not None,
+                     'display_ms': self.store.display_ms,
+                     'display_added': self.store.display_delay_added() > 0,
                      'delay_ms': self.store.audio_delay_ms(rate)}
             try:
                 with open(os.path.join(os.path.dirname(self.status_path), 'audio.json')) as f:
@@ -5563,6 +5586,8 @@ def main():
                 last_out = out
                 srv.store.follow_picture(int(taken) if flowing else None)
                 srv.store.follow_buffers(read_text(os.path.join(a.run_dir, 'vdin_buffers')))
+                if getattr(srv, 'edid', None):
+                    srv.store.follow_display(srv.edid.display_latency_ms())
                 srv.store.follow_lldv(sig.get('lldv'))
                 srv.store.follow_sdr(sig)
                 srv.store.follow_direct(sig)

@@ -416,6 +416,13 @@ of the box. The Dashboard shows what the AVR is told, and for CEC whether it
 has asked. Not every AVR takes either: check by eye, and set the
 delay by hand if it does not.
 
+**Add the Display's Delay** (with Audio On; off by default) also holds the sound
+by the delay your display says it has. Many displays say none; the Dashboard's
+sound line shows the figure when there is one. Turn it on for a sound system
+that does not allow for the display itself: an AVR with no auto lip sync, or
+with it switched off. Leave it off with an AVR that does auto lip sync, and
+when the sound comes from the TV's own speakers, or the delay is counted twice.
+
 **Audio Offset** (-200 to 500 ms) is added to the sound's delay, for what
 happens after the box: a display slower than the sound system needs a
 positive figure, a quicker one a negative one.

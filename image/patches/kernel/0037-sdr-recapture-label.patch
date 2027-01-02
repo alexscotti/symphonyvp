@@ -1,0 +1,343 @@
+SymphonyVP: keep SDR BT.2020 signalling during HDMI recapture
+
+With SDR mapped into the output, defer the synthetic BT.709 packet for
+eight seconds: UB820 disc gaps approached 8 s, including a false
+start followed by a second gap. Source retains its Dolby-only three
+seconds. A successful HDMI VDIN0 restart during the hold guarantees at
+least three seconds from that start, never shortening the window. Real
+frames and policy changes still end the hold immediately. A mode set
+clears the transmitter: restore only the previous SDR BT.2020 label,
+not mastering metadata or a video transform. Neither a mode set nor
+another synthetic frame buys more time. HDMITX21 restores AVI directly
+only while ready and still in mode 1. Do not route an idle label through
+the ordinary callback: mode 4 would reinterpret it as an HDR10 picture.
+
+VDIN0 is the capture engine, not the connector number: vpin opens
+TVIN_PORT_HDMI0 + port_num (0..3) with parm.index = 0. Accept any
+of those HDMI routes, never another engine or loopback.
+
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-31 17:24:31
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc.c	2026-12-31 17:32:21
+@@ -8819,6 +8819,8 @@
+ EXPORT_SYMBOL(is_video_turn_on);
+ 
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
++static struct vframe_s fake_vframe;
++
+ static int vpp_matrix_update(struct vframe_s *vf,
+ 			     struct vinfo_s *vinfo, int flags,
+ 			     enum vd_path_e vd_path, enum vpp_index_e vpp_index)
+@@ -9060,12 +9062,14 @@
+ 			para =
+ 			hdr10p_meta_updated ?
+ 			&hdmitx_hdr10plus_params[vd_path] : NULL;
+-			hdmi_packet_process(signal_change_flag, vinfo, p,
+-					    para, cuva_meta_updated ?
+-					    &hdmitx_vsif_params[vd_path] : NULL,
+-					    cuva_meta_updated ?
+-					    &hdmitx_edms_params[vd_path] : NULL,
+-					    vd_path, source_format, vpp_index);
++			if (!vp_idle_packet(vinfo, vd_path, vpp_index,
++					    vf == &fake_vframe, NULL, vf))
++				hdmi_packet_process(signal_change_flag, vinfo, p,
++						    para, cuva_meta_updated ?
++						    &hdmitx_vsif_params[vd_path] : NULL,
++						    cuva_meta_updated ?
++						    &hdmitx_edms_params[vd_path] : NULL,
++						    vd_path, source_format, vpp_index);
+ 		}
+ 	} else {
+ 		if (vd_path == VD1_PATH ||
+@@ -9199,7 +9203,7 @@
+ 			  struct vframe_s *vf_rpt, int flags,
+ 			  enum vd_path_e vd_path, enum vpp_index_e vpp_index)
+ {
+-	static struct vframe_s fake_vframe;
++	enum vd_path_e idle_path;
+ 	struct vinfo_s *vinfo;
+ 	int toggle_frame = 0;
+ 	int i, size;
+@@ -9353,6 +9357,17 @@
+ 
+ 	if (is_video_turn_on(video_on, vd_path) == 1)
+ 		cap_changed = true;
++
++	/* Even a candidate rejected while VD1 is off can skip the idle
++	 * branch below. Finish the deferred SDR packet independently. */
++	if (vp_idle_packet(vinfo, vd_path, vpp_index, true, &idle_path, NULL)) {
++		enum hdr_type_e idle_source[VD_PATH_MAX] = { 0 };
++		struct vframe_master_display_colour_s idle_master = { 0 };
++
++		idle_source[idle_path] = HDRTYPE_SDR;
++		hdmi_packet_process(SIG_FORCE_CHG, vinfo, &idle_master,
++				    NULL, NULL, NULL, idle_path, idle_source, vpp_index);
++	}
+ 
+ 	if (vf && (flags & CSC_FLAG_CHECK_OUTPUT)) {
+ 		ret = vpp_matrix_update(vf, vinfo, flags, vd_path, vpp_index);
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc.h b/common_drivers/drivers/media/enhancement/amvecm/amcsc.h
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc.h	2026-12-31 17:24:31
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc.h	2026-12-31 17:24:47
+@@ -172,6 +172,9 @@
+ int get_primary_policy(void);
+ extern uint force_sdr_out;
+ extern uint vp_sdr_map;	/* SymphonyVP: set_hdr2_v0.c */
++bool vp_idle_packet(struct vinfo_s *vinfo, enum vd_path_e path,
++		    enum vpp_index_e top, bool fake, enum vd_path_e *poll,
++		    const struct vframe_s *vf);
+ void set_cur_hdr_policy(uint policy);
+ enum output_format_e get_force_output(void);
+ void set_force_output(enum output_format_e output);
+diff -ru a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c
+--- a/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-31 17:24:31
++++ b/common_drivers/drivers/media/enhancement/amvecm/amcsc_pip.c	2026-12-31 17:32:30
+@@ -30,6 +30,8 @@
+ #include <linux/amlogic/media/video_sink/video.h>
+ #include "arch/vpp_regs.h"
+ #include "reg_helper.h"
++#include <linux/jiffies.h>
++#include <linux/spinlock.h>
+ #include "amcsc.h"
+ #include "set_hdr2_v0.h"
+ #include "hdr/am_hdr10_plus.h"
+@@ -2578,6 +2580,114 @@
+ 
+ static unsigned int content_max_lumin[VD_PATH_MAX];
+ 
++static uint last_sdr_out, last_oe_seq, vp_idle_map;
++static u32 last_sdr_features;
++static DEFINE_SPINLOCK(vp_idle_lock);
++static uint vp_idle_oe;
++static bool vp_idle_held, vp_last_dolby;
++static enum vd_path_e vp_idle_path;
++static unsigned long vp_idle_until;
++
++/* Display polling can stop across a mode set. Account for every
++ * successful start here, before a later start can obscure it. */
++void vp_idle_restart(void)
++{
++	unsigned long flags, now;
++
++	spin_lock_irqsave(&vp_idle_lock, flags);
++	now = jiffies;
++	if (vp_idle_held && time_before(now, vp_idle_until) &&
++	    time_before(vp_idle_until, now + 3 * HZ))
++		vp_idle_until = now + 3 * HZ;
++	spin_unlock_irqrestore(&vp_idle_lock, flags);
++}
++
++/* During recapture the fake frame still tears down HDR2 and the OSD.
++ * Defer only its packet, never a real frame. The normal idle path stops
++ * issuing fake frames after the first one, so poll for packet expiry.
++ */
++bool vp_idle_packet(struct vinfo_s *vinfo, enum vd_path_e path,
++		    enum vpp_index_e top, bool fake, enum vd_path_e *poll,
++		    const struct vframe_s *vf)
++{
++	bool keep;
++	unsigned long flags;
++	uint oe, map;
++	void (*restore)(struct master_display_info_s *);
++
++	if (top != VPP_TOP0 || (path != VD1_PATH && path != VD2_PATH) ||
++	    (poll && !vp_idle_held) || !is_meson_t7_cpu())
++		return false;
++
++	if (poll && (is_video_layer_on(VD1_PATH) || is_video_layer_on(VD2_PATH) ||
++		     is_video_layer_on(VD3_PATH))) {
++		spin_lock_irqsave(&vp_idle_lock, flags);
++		vp_idle_held = false;
++		spin_unlock_irqrestore(&vp_idle_lock, flags);
++		vp_last_dolby = false;
++		if (!force_sdr_out)
++			last_signal_type = SIGNAL_INVALID;
++		return false;
++	}
++	/* Remember the real picture even when its SDR packet is deduplicated.
++	 * VDIN sets vsif.size only for Dolby. LLDV comes through as PQ
++	 * without IPT (0002); dvmeta_mark tags standard Dolby. The next
++	 * capture can change vp_ipt before either layer sends a fake frame.
++	 */
++	if (!fake)
++		vp_last_dolby = path == VD1_PATH && vf &&
++			vf->source_type == VFRAME_SOURCE_TYPE_HDMI &&
++			target_format[path] == BT2020 && force_sdr_out == 1 &&
++			!vp_pkt_none && !is_amdv_on() &&
++			((vf->signal_type >> 8) & 0xff) == 16 && vp_ipt <= 1 &&
++			(vf->vsif.size || (vf->ext_signal_type & VP_EXT_TVLED));
++	if (!fake && !vp_idle_held)
++		return false;
++	oe = READ_ONCE(vp_oe_seq);
++	map = READ_ONCE(vp_sdr_map);
++	restore = vinfo && vinfo->vout_device ? vinfo->vout_device->fresh_tx_hdr_pkt : NULL;
++	keep = fake && force_sdr_out == 1 && map == vp_idle_map &&
++	       (map || vp_last_dolby) && last_sdr_out == 1 &&
++	       output_format == BT2020 && last_signal_type == SIGNAL_SDR &&
++	       last_sdr_features == 0x7509010a && !vp_pkt_again && !vp_pkt_none &&
++	       vp_ipt <= 1 && !is_amdv_on() && get_hdr_policy() == 1 &&
++	       restore && vinfo->mode != VMODE_LCD && vinfo->mode != VMODE_DUMMY_ENCP &&
++	       !is_video_layer_on(VD1_PATH) && !is_video_layer_on(VD2_PATH) &&
++	       !is_video_layer_on(VD3_PATH);
++	/* VD2 can issue the first idle packet while VD1 still targets
++	 * BT.2020. Expire on the deferred path, even if VD1 never follows. */
++	if (poll) {
++		path = vp_idle_path;
++		*poll = path;
++	}
++	spin_lock_irqsave(&vp_idle_lock, flags);
++	if (vp_idle_held && time_after_eq(jiffies, vp_idle_until))
++		keep = false;
++	if (!keep || target_format[path] != BT709 ||
++	    (target_format[VD1_PATH] != BT709 && target_format[VD1_PATH] != BT2020)) {
++		/* Stock deduplication ignores SDR colour changes in bypass. */
++		if (vp_idle_held && (!force_sdr_out || poll))
++			last_signal_type = SIGNAL_INVALID;
++		vp_idle_held = false;
++		spin_unlock_irqrestore(&vp_idle_lock, flags);
++		if (fake)
++			vp_last_dolby = false;
++		return poll && target_format[path] == BT709 && vp_ipt <= 1 &&
++		       !vp_pkt_none && !is_amdv_on();
++	}
++	vp_idle_path = path;
++	if (!vp_idle_held) {
++		vp_idle_oe = last_oe_seq;
++		vp_idle_until = jiffies + (vp_idle_map ? 8 : 3) * HZ;
++		vp_idle_held = true;
++	}
++	spin_unlock_irqrestore(&vp_idle_lock, flags);
++	/* Retry when ready, leaving last_oe_seq for the first real picture. */
++	if (oe != vp_idle_oe && vp_restore_sdr2020(restore, map))
++		vp_idle_oe = oe;
++	return !poll;
++}
++
+ void hdmi_packet_process(int signal_change_flag,
+ 			 struct vinfo_s *vinfo,
+ 			 struct vframe_master_display_colour_s *p,
+@@ -2883,13 +2993,10 @@
+ 	/* none hdr+ and cuva*/
+ 	if (f_h) {
+-		static u32 last_sdr_features;
+-		static uint last_sdr_out;	/* SymphonyVP: 1, 3 and 4 differ only in the label */
+ 		static uint last_hdr10_out[4];	/* ... and 4's metadata is part of it */
+ 		/* a mode set puts the transmitter's label back to its default: the
+ 		 * client bumps vp_oe_seq after one (and after a new output curve),
+ 		 * and the label is sent again
+ 		 */
+-		static uint last_oe_seq;
+ 
+ 		if (vd_signal.signal_type == SIGNAL_SDR &&
+ 			last_signal_type == SIGNAL_SDR &&
+@@ -2897,6 +3004,7 @@
+ 					    force_sdr_out == last_sdr_out &&
+ 					    vp_oe_seq == last_oe_seq &&
+ 					    !memcmp(vp_hdr10_out, last_hdr10_out, sizeof(last_hdr10_out))))) {
++			vp_idle_map = vp_sdr_map;
+ 			return;
+ 		}
+ 		last_signal_type = vd_signal.signal_type;
+@@ -2904,6 +3012,7 @@
+ 		last_sdr_out = force_sdr_out;
+ 		memcpy(last_hdr10_out, vp_hdr10_out, sizeof(last_hdr10_out));
+ 		last_oe_seq = vp_oe_seq;
++		vp_idle_map = vp_sdr_map;
+ 		f_h(&send_info);
+ 		notify_vd_signal_to_amvideo(&vd_signal, vpp_index);
+ 	}
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c
+@@ -6681,7 +6681,7 @@
+ 	 * VDIN defaults these SDR frames to 709. Never infer SDR from AVI
+ 	 * alone, or carry a previous classification on a recycled frame.
+ 	 */
+-	vf->ext_signal_type &= ~VP_EXT_SDR2020_YCC;
++	vf->ext_signal_type &= ~(VP_EXT_SDR2020_YCC | VP_EXT_TVLED);
+ 	if (is_meson_t7_cpu() && IS_HDMI_SRC(devp->parm.port) &&
+ 	    /* VDIN sets present_flag only after accepting the DRM data. */
+ 	    (devp->prop.hdr_info.hdr_state == HDR_STATE_NULL ||
+--- a/common_drivers/include/linux/amlogic/media/vfm/vframe.h
++++ b/common_drivers/include/linux/amlogic/media/vfm/vframe.h
+@@ -69,6 +69,8 @@
+ #define VIDTYPE_EXT_LCEVC		0x10
+ #define VIDTYPE_EXT_VP_TUNNEL		0x8000	/* SymphonyVP: 12-bit 4:2:2 packed in 8-bit 4:4:4 */
+ #define VP_EXT_SDR2020_YCC		(1U << 16) /* ext_signal_type: native HDMI YCbCr SDR */
++#define VP_EXT_TVLED			(1U << 17) /* ext_signal_type: dvmeta_mark supplied IPT */
++void vp_idle_restart(void);
+ 
+ #define DISP_RATIO_FORCECONFIG          0x80000000
+ #define DISP_RATIO_FORCE_NORMALWIDE     0x40000000
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_drv.c
+@@ -4468,18 +4468,20 @@
+ 		ret = vdin_start_dec(devp);
+ 		if (ret) {
+ 			pr_err("TVIN_IOC_START_DEC(%d) error, start_dec fail\n",
+ 			       devp->index);
+ 			ret = -EFAULT;
+ 			mutex_unlock(&devp->fe_lock);
+ 			break;
+ 		}
+ 		devp->flags |= VDIN_FLAG_DEC_STARTED;
++		if (devp->index == 0 && IS_HDMI_SRC(devp->parm.port))
++			vp_idle_restart();
+ 		if (devp->parm.port != TVIN_PORT_VIU1 ||
+ 		    viu_hw_irq != 0) {
+ 			/*enable irq */
+ 			enable_irq(devp->irq);
+ 			devp->flags |= VDIN_FLAG_ISR_EN;
+ 			vdin_calculate_isr_interval_value(devp); //init pre cur us value
+ 
+ 			if (cpu_after_eq(MESON_CPU_MAJOR_ID_TM2) &&
+ 			    devp->index == 0 && devp->vpu_crash_irq > 0)
+--- a/common_drivers/include/linux/amlogic/media/vout/vinfo.h
++++ b/common_drivers/include/linux/amlogic/media/vout/vinfo.h
+@@ -60,6 +60,8 @@
+ 	u32 max_frame_average;	/* Maximum Frame-average Light Level */
+ };
+ 
++bool vp_restore_sdr2020(void (*tx)(struct master_display_info_s *), uint map);
++
+ /* SBTM packet info */
+ struct vtem_sbtm_st {
+ 	u8 sbtm_ver: 4; /* MD0 */
+--- a/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c
++++ b/common_drivers/drivers/media/vout/hdmitx21/hdmi_tx_main.c
+@@ -865,6 +865,36 @@
+ static const uint vp_hdr10_out[4];
+ #endif
+ static struct master_display_info_s drm_config_data;
++#ifdef CONFIG_AMLOGIC_MEDIA_ENHANCEMENT_VECM
++extern uint vp_sdr_map, vp_pkt_none, vp_pkt_again, vp_ipt;
++/* A temporary SDR label is not a picture for the HDR10 converter.
++ * Use the normal TX packet lock and the same SDR-only writes. */
++bool vp_restore_sdr2020(void (*tx)(struct master_display_info_s *), uint map)
++{
++	struct hdmitx_dev *hdev = get_hdmitx21_device();
++	unsigned long flags;
++	bool sent = false;
++
++	if (!hdev || tx != hdmitx_set_drm_pkt)
++		return false;
++
++	spin_lock_irqsave(&hdev->tx_comm.edid_spinlock, flags);
++	/* Settings and packet ownership can change while waiting for TX. */
++	if (hdev->tx_comm.ready && READ_ONCE(force_sdr_out) == 1 &&
++	    READ_ONCE(vp_sdr_map) == map && READ_ONCE(vp_ipt) <= 1 &&
++	    !READ_ONCE(vp_pkt_none) && !READ_ONCE(vp_pkt_again)) {
++		hdev->hdr_transfer_feature = T_BT709;
++		hdev->hdr_color_feature = C_BT2020;
++		hdev->colormetry = 1;
++		hdmi_drm_infoframe_set(NULL);
++		hdmi_avi_infoframe_config(CONF_AVI_BT2020, SET_AVI_BT2020);
++		sent = true;
++	}
++	spin_unlock_irqrestore(&hdev->tx_comm.edid_spinlock, flags);
++	return sent;
++}
++#endif
++
+ static void hdmitx_set_drm_pkt(struct master_display_info_s *data)
+ {
+ 	struct hdmitx_dev *hdev = get_hdmitx21_device();

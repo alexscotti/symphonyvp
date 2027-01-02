@@ -213,12 +213,13 @@ static void route_to_video(void)
 
 #define DV_META_PAYLOAD "/sys/module/tonemap/parameters/dv_meta_payload"
 /* the kernel's HDR block told the picture is I P T, and with which matrices
- * (kernel patch 0015); vp_oe_seq bumped has the block programmed again (0004) */
+ * (kernel patch 0015). Older kernels use the output sequence for this too. */
 #define VP_IPT "/sys/module/aml_media/parameters/vp_ipt"
 #define VP_IPT_IN "/sys/module/aml_media/parameters/vp_ipt_in"
 #define VP_IPT_GMUT "/sys/module/aml_media/parameters/vp_ipt_gmut"
 #define VP_IPT_PRE "/sys/module/aml_media/parameters/vp_ipt_pre"	/* patch 0030 */
 #define VP_OE_SEQ "/sys/module/aml_media/parameters/vp_oe_seq"
+#define VP_IPT_SEQ "/sys/module/aml_media/parameters/vp_ipt_seq"
 
 /* The HDR block's matrices for a standard Dolby Vision picture (on), or its
  * own again. The matrices measured from a UHD Blu-ray until a picture's own
@@ -231,6 +232,7 @@ static int ipt_on = -1;		/* what the kernel was last told (-1: nothing yet; 2: p
 static void ipt_apply(int on)
 {
 	char text[160], seq[32] = "";
+	const char *refresh = VP_OE_SEQ;
 
 	if (access(VP_IPT, W_OK) != 0)
 		return;			/* a kernel without patch 0015 */
@@ -247,9 +249,14 @@ static void ipt_apply(int on)
 		}
 	}
 	write_file(VP_IPT, on == 2 ? "2" : on ? "1" : "0");
-	if (read_file(VP_OE_SEQ, seq, sizeof(seq)) == 0) {
+	/* Entering, retuning or leaving tone-mapped IPT changes VD1 matrices,
+	 * not HDMI. Keep the output refresh for startup, Direct and old kernels. */
+	if (((ipt_on == 0 && on == 1) || (ipt_on == 1 && (on == 0 || on == 1))) &&
+	    access(VP_IPT_SEQ, W_OK) == 0)
+		refresh = VP_IPT_SEQ;
+	if (read_file(refresh, seq, sizeof(seq)) == 0) {
 		snprintf(text, sizeof(text), "%u", (unsigned)strtoul(seq, NULL, 10) + 1);
-		write_file(VP_OE_SEQ, text);
+		write_file(refresh, text);
 	}
 	ipt_on = on;
 }

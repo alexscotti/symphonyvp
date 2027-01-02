@@ -502,6 +502,24 @@ class MenuPagesTest(unittest.TestCase):
         self.m.back()
         self.assertEqual((self.m.page, self.labels()[self.m.sel]), ('main', 'Dashboard'))
 
+    def test_no_input_follows_held_output(self):
+        st = {'input': {'present': False}, 'output': {'signal': 'SDR', 'colorimetry': 'BT.2020'}}
+        self.m.page, self.m.status = 'dashboard', st
+        self.assertEqual(vposd.dashboard_model(st, 'Film')['notice'], 'No input signal')
+        with tempfile.TemporaryDirectory() as d:
+            p = vposd.Painter(d)
+            p.lut_state_path = os.path.join(d, 'lut3d_state')
+            self.assertEqual(vposd.osd_encoding(st, p.lut_state_path), ('sdr2020',))
+            p.draw(self.m, st, True)
+            held = p.last
+            st['output']['colorimetry'] = 'BT.709'
+            self.assertIsNone(vposd.osd_encoding(st, p.lut_state_path))
+            p.draw(self.m, st, True)
+            self.assertNotEqual(p.last, held)
+            st['output']['colorimetry'] = 'BT.2020'
+            p.draw(self.m, st, True)
+            self.assertEqual(p.last, held)
+
     def test_dashboard_draws_over_the_picture(self):
         import math
         st = {'input': {'present': True, 'width': 3840, 'height': 2160, 'rate': 23.976, 'eotf': 'PQ',

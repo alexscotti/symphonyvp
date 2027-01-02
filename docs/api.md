@@ -147,7 +147,8 @@ with `processing` `bypass`, with the source's own Dolby packet). Until
 2026-12-29 this was the `output_mode` `source`: a stored or imported profile
 with it becomes `source_direct` `all`, and a `PATCH` with it is refused),
 `sdr_input` (what an SDR input is sent as: `source`, the default, BT.709 as it
-came; `output`, converted into `output_mode`'s format, with nothing to do for
+came, or native BT.2020 for HDMI YCbCr marked BT.2020 NCL on an SDR BT.2020
+output; `output`, converted into `output_mode`'s format, with nothing to do for
 `sdr709`), `sdr_white` (nits, 20 to 1000, default 203, held to `display_peak`)
 and `sdr_gamma` (2.4, the default, or 2.2), both for `sdr_input` `output`
 with `output_mode` `hdr10`, `output_depth`

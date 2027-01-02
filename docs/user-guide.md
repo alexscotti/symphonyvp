@@ -139,9 +139,7 @@ chosen above but Follow Display (strict):
   and tone maps itself (see Standard Dolby Vision below), or low latency
   (LLDV), mapped by the player.
 - **Standard only**: standard Dolby Vision only, for a player that sends low
-  latency whenever it is offered. Standard is offered in its 8-bit RGB form
-  alone, not as 12-bit YCbCr 4:2:2: choose it too for a player that sends
-  standard Dolby Vision as 4:2:2 when it may (a Kaleidescape Strato).
+  latency whenever it is offered.
 - **LLDV only**: low latency only, for a player that does not manage
   standard Dolby Vision.
 - **As the EDID has it**: nothing added. The EDID is presented exactly as it
@@ -262,7 +260,10 @@ remote's Fast-forward key, held for a second, switches it on and off.
 
 **Standard Dolby Vision.** With Standard and LLDV or Standard only (or an EDID of its own
 that offers standard Dolby Vision), a player can send its Dolby Vision picture
-unmapped, with the film's own metadata inside it. SymphonyVP reads that
+unmapped, with the film's own metadata inside it. The box offers standard Dolby
+Vision in its 8-bit RGB form only, which every player has; one that arrives
+as 12-bit YCbCr 4:2:2 (a display's own EDID may allow it, and that EDID is
+what a player sees with Source Direct or Bypass) is taken just the same. SymphonyVP reads that
 metadata on every frame and tone maps the picture itself: the peak is each
 shot's own figure from the metadata (steady through the shot, a new figure
 is a scene cut), each shot is mapped with Dolby's own curve for it unless

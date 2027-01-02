@@ -1,0 +1,53 @@
+SymphonyVP: a standard Dolby Vision input over YCbCr 4:2:2 through the 12-bit tunnel
+
+A standard ("TV-led") Dolby Vision picture is 12-bit 4:2:2 in 24 bits a
+pixel. A source may announce the link as RGB (8 bits) or as YCbCr 4:2:2 (12
+bits): the bits are the same. Over the 4:2:2 form the stock driver has the
+receiver tunnel it only when the Dolby module's state says so
+(vdin_dv_is_need_tunnel), which on this box it does not, and patch 0013 left
+standard Dolby Vision out of its own tunnel: the receiver made 4:4:4 of the
+picture as of video.
+
+Seen on a Cube 2027-01-01 (a 2160p60 film from an AM9, the AVI InfoFrame's
+colour format rewritten to YCbCr 4:2:2 by an HDFury between the two): the
+input read YUV422, Dolby Vision, not low latency; tonemap.ko's dvmeta found
+no frame with its metadata whole (542 of 542 bad); in the stored frame
+luma's top 8 bits were whole, the two colour differences no longer on
+alternate pixels and the low-nibble byte not the source's.
+
+aml_media parameter vp_422_tunnel_std (default 1): such an input goes
+through vp_422_tunnel like any other 4:2:2 input (the capture's starter
+already sets vp_422_tunnel for it). 0: the stock handling.
+
+--- a/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2027-01-01 19:40:39
++++ b/common_drivers/drivers/media/vin/tvin/vdin/vdin_ctl.c	2027-01-01 19:40:52
+@@ -5452,6 +5452,19 @@
+ 	       devp->dv.dv_flag && !devp->dv.low_latency &&
+ 	       devp->prop.color_format == TVIN_YUV444;
+ }
++
++/* SymphonyVP: a standard ("TV-led") Dolby Vision input may come over a link
++ * the source announces as YCbCr 4:2:2 (12 bits, a form the display's Dolby
++ * block may allow): the same 24 bits a pixel as over an RGB link. The stock driver tunnels such an input only when the Dolby
++ * module's state says so, and on this box it does not: the receiver made
++ * 4:4:4 of it as of video (seen 2027-01-01, a 2160p60 film: luma's top 8
++ * bits whole, the two colour differences no longer on alternate pixels, no
++ * frame with its metadata whole). With vp_422_tunnel_std (the default) it
++ * goes through the 12-bit tunnel like any other 4:2:2 input. 0: as before.
++ */
++static uint vp_422_tunnel_std = 1;
++module_param(vp_422_tunnel_std, uint, 0664);
++MODULE_PARM_DESC(vp_422_tunnel_std, "\n a standard Dolby Vision input over YCbCr 4:2:2 through the 12-bit tunnel: 1 on, 0 the stock handling\n");
+ 
+ bool vdin_vp_tunnel(struct vdin_dev_s *devp)
+ {
+@@ -5460,7 +5473,8 @@
+ 	       IS_HDMI_SRC(devp->parm.port) &&
+ 	       devp->work_mode != VDIN_WORK_MD_V4L &&
+ 	       devp->prop.color_format == TVIN_YUV422 &&
+-	       (!devp->dv.dv_flag || vdin_vp_lldv(devp)) &&
++	       (!devp->dv.dv_flag || vdin_vp_lldv(devp) ||
++		(vp_422_tunnel_std && !devp->dv.low_latency)) &&
+ 	       !(devp->fmt_info_p &&
+ 		 devp->fmt_info_p->scan_mode == TVIN_SCAN_MODE_INTERLACED);
+ }

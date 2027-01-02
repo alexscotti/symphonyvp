@@ -13,7 +13,7 @@ Four modes (vpapi's processor setting edid_mode):
   custom   an uploaded EDID.
 
 In any mode but follow_strict, vpapi's setting edid_dv then puts our Dolby Vision block in
-it (standard + low latency by default; low latency only), or leaves it as it
+it (standard + low latency by default; standard only; low latency only), or leaves it as it
 is (edid).
 
 The kernel takes up to 4 blocks per slot (1.4 and 2.0, written the same), and

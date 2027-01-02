@@ -353,6 +353,27 @@ class InputEdidTest(unittest.TestCase):
         expect = {k: v for k, v in X.DEFAULT_DV.items() if k not in ('target_max_pq_raw',)}
         self.assertEqual({k: dvs[0].get(k) for k in expect}, expect, 'the TV\'s block is replaced by ours')
 
+    def test_dolby_vision_standard_only(self):
+        # a player that sends low latency whenever it is offered (a Kaleidescape): a version 1 block,
+        # which can say standard only (a version 2 block always offers low latency)
+        import edidedit as X
+        for display in (SAMSUNG, TV21):                # without and with a Dolby Vision block of its own
+            self.display = display
+            x = self.make(); x.refresh()
+            self.store.change(lambda d: d['processor'].update(edid_dv='standard_only'))
+            got = self.loads[-1]
+            self.assertIn('Dolby Vision', E.summary(got)['hdr'])
+            self.assertEqual(mode_names(got, display), mode_names(display), 'the display\'s modes, untouched')
+            dvs = [db for e in X.parse(X.to_json(got))['extensions'] for db in e.get('data_blocks', [])
+                   if db.get('kind') == 'dolby_vision']
+            self.assertEqual(len(dvs), 1, 'one Dolby Vision block')
+            self.assertEqual((dvs[0]['version'], dvs[0]['low_latency']), (1, 0), 'standard only')
+            self.assertEqual({k: dvs[0].get(k) for k in X.DEFAULT_DV_STANDARD}, X.DEFAULT_DV_STANDARD)
+            self.assertIsNone(x.dv_target(), 'no low latency target')
+            self.store.change(lambda d: d['processor'].update(edid_dv='standard'))
+            dv = X.handle({'json': X.to_json(self.loads[-1]), 'op': 'validate'})['dv']
+            self.assertEqual(dv['interface'], 'standard+low_latency', 'and back')
+
     def test_hdr10plus_offered_on_top(self):
         import edidedit as X
         self.display = TV21                            # a TV with HDR10

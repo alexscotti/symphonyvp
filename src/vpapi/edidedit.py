@@ -157,6 +157,17 @@ DEFAULT_DV = {'block': 'vendor_video', 'extended_tag': 1, 'oui': '00-D0-46',
               'target_max_pq_raw': 15,
               'unique_gx_raw': 43, 'unique_gy_raw': 76, 'unique_rx_raw': 21,
               'unique_ry_raw': 10, 'unique_bx_raw': 1, 'unique_by_raw': 3}
+# Standard (TV-led) Dolby Vision only: a version 2 block always offers low
+# latency, so this is a version 1 block with its low latency bit clear (same
+# primaries, DM v3.x, 12-bit YCbCr 4:2:2, 2160p60, 1000 cd/m2: a player sending
+# standard Dolby Vision maps nothing, so the figure steers nothing).
+DEFAULT_DV_STANDARD = {'block': 'vendor_video', 'extended_tag': 1, 'oui': '00-D0-46',
+                       'vendor': 'Dolby', 'kind': 'dolby_vision', 'version': 1,
+                       'dm_version': 1, 'yuv422_12bit': True, 'supports_2160p60': True,
+                       'global_dimming': False, 'target_max_luminance_raw': 18,
+                       'colorimetry': 1, 'target_min_luminance_raw': 0, 'low_latency': 0,
+                       'unique_gx_raw': 43, 'unique_gy_raw': 76, 'unique_rx_raw': 21,
+                       'unique_ry_raw': 10, 'unique_bx_raw': 1, 'unique_by_raw': 3}
 FEATURES = ('hdr10', 'hlg', 'bt2020', 'hdr10plus', 'dolbyvision', 'threed')
 
 
@@ -417,7 +428,7 @@ def lldv_at_or_below(nits):
     return fit[-1] if fit else LLDV_ALL[0]
 
 
-DV_INTERFACES = ('standard+low_latency', 'low_latency')
+DV_INTERFACES = ('standard+low_latency', 'low_latency', 'standard')
 
 
 def add_dv(raw, nits, interface='standard+low_latency'):
@@ -425,8 +436,9 @@ def add_dv(raw, nits, interface='standard+low_latency'):
     already has is replaced by a v2 block with the defaults of DEFAULT_DV,
     the low-latency target `nits` and `interface`: standard + low latency
     (the source may send standard, TV-led Dolby Vision, which the box
-    decodes and tone maps itself, or LLDV mapped to `nits`) or low latency
-    only. Answers the new bytes."""
+    decodes and tone maps itself, or LLDV mapped to `nits`), low latency
+    only, or standard only (the version 1 block of DEFAULT_DV_STANDARD, which
+    offers no low latency; `nits` is not used). Answers the new bytes."""
     if interface not in DV_INTERFACES:
         raise EditError(f'unknown Dolby Vision interface {interface!r}')
     obj = parse(to_json(raw))
@@ -438,8 +450,12 @@ def add_dv(raw, nits, interface='standard+low_latency'):
             e['data_blocks'] = [db for db in e['data_blocks'] if db.get('kind') != 'dolby_vision']
             e['padding'] = ''
     try:
-        fit_block(obj, dict(DEFAULT_DV))
-        new, _ = set_dv(obj, {'max_cdm2': nits, 'interface': interface})
+        if interface == 'standard':
+            fit_block(obj, dict(DEFAULT_DV_STANDARD))
+            new, _ = normalize(obj)
+        else:
+            fit_block(obj, dict(DEFAULT_DV))
+            new, _ = set_dv(obj, {'max_cdm2': nits, 'interface': interface})
     except EditError as e:
         raise EditError(f'Dolby Vision does not fit in this EDID ({e})')
     return new

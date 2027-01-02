@@ -657,12 +657,14 @@ PROCESSOR_SCHEMA = [
      'help': '3D from the source (Blu-ray 3D, frame packing): passed on as 3D when the display '
              'takes it, else shown in 2D; or always in 2D.'},
     {'key': 'edid_dv', 'group': 'INPUT', 'label': 'Dolby Vision', 'type': 'choice',
-     'choices': [['standard', 'Standard and LLDV'], ['lldv', 'LLDV only'], ['edid', 'As the EDID has it']],
+     'choices': [['standard', 'Standard and LLDV'], ['standard_only', 'Standard only'], ['lldv', 'LLDV only'],
+                 ['edid', 'As the EDID has it']],
      'default': 'standard', 'when': {'edid_mode': EDID_ADDS},
      'help': 'The Dolby Vision the EDID above offers. Standard and LLDV: a player may send its '
              'Dolby Vision picture unmapped, with the film\'s metadata, which the processor reads '
              'and tone maps itself (standard, or TV-led), or low latency (LLDV), mapped by the '
-             'player to the target below. LLDV only: low latency only, for a player that does not '
+             'player to the target below. Standard only: standard only, for a player that sends '
+             'low latency whenever it is offered. LLDV only: low latency only, for a player that does not '
              'manage standard Dolby Vision. As the EDID has it: nothing added, so the EDID above '
              'is presented exactly (Dolby Vision only if it has its own block).'},
     {'key': 'lldv_mode', 'group': 'INPUT', 'label': 'LLDV Tone Mapping', 'type': 'choice',
@@ -2675,7 +2677,7 @@ class InputEdid:
         elif raw and dv != 'edid':
             try:
                 raw = edidedit.add_dv(raw, self.store.lldv_target(),
-                                      'low_latency' if dv == 'lldv' else 'standard+low_latency')
+                                      {'lldv': 'low_latency', 'standard_only': 'standard'}.get(dv, 'standard+low_latency'))
             except edidedit.EditError as e:
                 note = ' '.join(x for x in (note, f'Dolby Vision not added: {e}.') if x)
         if raw and self.store.data['processor'].get('edid_hdr10plus', 'on') == 'on':

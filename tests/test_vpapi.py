@@ -1209,6 +1209,9 @@ class ApiTest(unittest.TestCase):
         self.call('PATCH', '/api/processor', {'edid_dv': 'lldv'})
         h = self.call('GET', '/api/source_hints')[1]
         self.assertEqual((h['dolby_vision'], h['dolby_vision_direct'], h['dolby_vision_film']), ('lldv', False, False))
+        self.call('PATCH', '/api/processor', {'edid_dv': 'standard_only'})
+        h = self.call('GET', '/api/source_hints')[1]
+        self.assertEqual((h['dolby_vision'], h['dolby_vision_direct'], h['dolby_vision_film']), ('standard', True, True))
         # an EDID the box adds nothing to: it cannot say which Dolby Vision is offered
         self.call('PATCH', '/api/processor', {'edid_dv': 'standard', 'edid_mode': 'follow_strict'})
         h = self.call('GET', '/api/source_hints')[1]

@@ -127,6 +127,22 @@ class EditorTest(unittest.TestCase):
         b = bytearray(SAMSUNG[:128]); b[126] = 1; E.fix_checksum(b)
         return bytes(b) + bytes(E.cta_build((blk[0], blk[1], blk[3]), dbs, [])), len(video) - 1 - len(tail)
 
+    def test_dolby_vision_standard_only_is_a_version_1_block(self):
+        raw, _ = self.full_avr_like()
+        got = X.add_dv(raw, 1000, 'standard')
+        self.assertEqual(len(got), len(X.add_dv(raw, 1000)), 'the size of the version 2 block')
+        obj = X.parse(X.to_json(got))
+        dv = X.dv_block(obj)
+        self.assertEqual((dv['version'], dv['low_latency'], dv['yuv422_12bit'], dv['supports_2160p60']),
+                         (1, 0, True, True))
+        self.assertEqual(X.normalize(obj)[1]['extensions'][0]['data_blocks'][
+            obj['extensions'][0]['data_blocks'].index(dv)]['_derived']['low_latency_str'], 'Only Standard')
+        self.assertIsNone(X.dv_form(obj), 'not the editor\'s version 2 form')
+        again = X.add_dv(got, 1000, 'low_latency')      # and it is replaced like any other
+        self.assertEqual(X.dv_form(X.parse(X.to_json(again)))['interface'], 'low_latency')
+        with self.assertRaises(X.EditError):
+            X.add_dv(raw, 1000, 'standard_only')
+
     def test_dolby_vision_made_room_for_in_256_bytes(self):
         # a repeater that keeps 256 bytes (an HDFury) drops a third block: room is made in the first
         raw, kept = self.full_avr_like()

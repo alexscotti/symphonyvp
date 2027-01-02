@@ -138,6 +138,8 @@ chosen above but Follow Display (strict):
   Dolby Vision, unmapped with the film's own metadata, which SymphonyVP reads
   and tone maps itself (see Standard Dolby Vision below), or low latency
   (LLDV), mapped by the player.
+- **Standard only**: standard Dolby Vision only, for a player that sends low
+  latency whenever it is offered.
 - **LLDV only**: low latency only, for a player that does not manage
   standard Dolby Vision.
 - **As the EDID has it**: nothing added. The EDID is presented exactly as it
@@ -256,7 +258,7 @@ remote's Fast-forward key, held for a second, switches it on and off.
 - A Compare is not a Bypass: for its 30 seconds only the tone mapping is left
   out, so that the picture changes at once and stays in its place.
 
-**Standard Dolby Vision.** With Standard and LLDV (or an EDID of its own
+**Standard Dolby Vision.** With Standard and LLDV or Standard only (or an EDID of its own
 that offers standard Dolby Vision), a player can send its Dolby Vision picture
 unmapped, with the film's own metadata inside it. SymphonyVP reads that
 metadata on every frame and tone maps the picture itself: the peak is each

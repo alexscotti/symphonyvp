@@ -381,7 +381,10 @@ INPUT, the input EDID, `edid_mode`:
   (the default) puts a Dolby Vision v2 block with the standard and
   low-latency interfaces in that EDID, so a player may send standard
   (TV-led) Dolby Vision, unmapped with its metadata, or low latency; `lldv`
-  the same block with the low-latency interface only; `edid` adds nothing,
+  the same block with the low-latency interface only; `standard_only` a
+  version 1 block that offers standard Dolby Vision and no low latency (a
+  version 2 block cannot say so), for a player that sends low latency
+  whenever it is offered; `edid` adds nothing,
   so the EDID is presented exactly as it is (Dolby Vision only if it has
   its own block). An EDID whose CTA-861 extensions have no room (an AVR's,
   often) has room made for it with what is not lost or the box cannot use: a

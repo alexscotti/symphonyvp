@@ -100,7 +100,7 @@ The player sends whichever HDR form the box's EDID offers and the player prefers
 
 |  | HDR10 | HDR10+ | Dolby Vision, standard (TV-led) | Dolby Vision LLDV |
 |---|---|---|---|---|
-| Offered by | Any HDR EDID | HDR10+: Offered (default) | Dolby Vision: Standard and LLDV (default) | Dolby Vision: Standard and LLDV (default) or LLDV only |
+| Offered by | Any HDR EDID | HDR10+: Offered (default) | Dolby Vision: Standard and LLDV (default) or Standard only | Dolby Vision: Standard and LLDV (default) or LLDV only |
 | Who maps first | Nobody | Nobody | Nobody: the box gets the unmapped master | The player, down to the LLDV target |
 | Peak used | Measured | The scene's own figure | The shot's L1 max | Measured, capped at the LLDV target |
 | Exact scene cuts | No (detected) | Yes, when the figures change | Yes, when the shot's figures or trims change | No (detected) |

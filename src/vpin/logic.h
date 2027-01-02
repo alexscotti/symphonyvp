@@ -36,6 +36,45 @@ static inline int median3(int a, int b, int c)
 	return a > b ? a : b;
 }
 
+#define LOCK_SAMPLES 6
+
+/* Only valid reads vote. A rising 23.94, 23.97, 23.98 counter needs
+ * another poll, unlike a settled 23.976 source. The UB820 normally reads
+ * 23.96. Count it only at the deadline: a rising counter can pass through
+ * 23.96 on its way to 23.99 (whole 24). */
+static inline int lock_rate(const int *samples, int n, int watched_fractional)
+{
+	int a = 0, b = 0, c = 0, whole = 0, fractional = 0, low_film = 0;
+
+	for (int i = 0; i < n; i++) {
+		int r = samples[i];
+
+		if (r <= 0)
+			continue;
+		a = b;
+		b = c;
+		c = r;
+		if (r >= 2399 && r < 2450)
+			whole = r;
+		if (r == 2397 || r == 2398)
+			fractional++;
+		if (r == 2396)
+			low_film++;
+	}
+	if (!c || (!a && n < LOCK_SAMPLES))
+		return 0;
+	int rate = a ? median3(a, b, c) : c;
+	if (rate < 2370 || rate >= 2450)
+		return rate;
+	if (whole)
+		return whole;
+	if (fractional == n)
+		return 2397;
+	if (n < LOCK_SAMPLES)
+		return 0;
+	return fractional + low_film >= 2 || watched_fractional ? 2397 : 2400;
+}
+
 /* The same class: the rate and its /1.001 alike (a change of either is a new
  * output mode). */
 static inline int same_rate_class(int a_x100, int b_x100)
@@ -149,7 +188,7 @@ static inline int deep_444(int keep, int depth, int lines)
  * kernel has vp_rgb_raw); else it is made YCbCr as before. */
 static inline int raw_input(int bypass, int can, int space, int keep, int rgb_order)
 {
-	if (!bypass || !(can & 1))
+	if (!bypass || !(can & 1) || space < 0 || space > 3)
 		return 0;
 	return space != 0 || (keep && rgb_order);
 }
@@ -430,6 +469,14 @@ static inline int rate_watch_step(struct rate_watch *w, int rate_x100, int lines
 
 		return ++w->differ >= (low ? RATE_LOW_ROW : 3);
 	}
+}
+
+/* Only carry a confirmed change into the immediate same-lock restart.
+ * Otherwise repeated low startup windows could restart every 12 seconds. */
+static inline int watched_film_lines(const struct rate_watch *w, int sample, int lines)
+{
+	return w->differ >= RATE_LOW_ROW && w->lines == lines &&
+	       sample >= 2370 && sample < 2399 ? lines : 0;
 }
 
 /* A file's change stamp: its time to the nanosecond, its size and its inode,

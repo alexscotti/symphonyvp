@@ -47,9 +47,87 @@ class VpinLogicTest(unittest.TestCase):
                 self.assertEqual(self.results[n][0], 'ok', self.results[n][1])
 
     def test_rates(self):
+        self.check('lock_dip', 'lock_missing', 'lock_film', 'lock_mixed', 'lock_rising', 'lock_slow', 'lock_partial',
+                   'lock_ub820', 'lock_recovery', 'lock_watch_handoff', 'lock_no_loop', 'lock_whole', 'lock_other')
         self.check('rate_class', 'rate_60_not_fractional', 'median3', 'rate_watch_measured_60', 'rate_watch_three', 'rate_watch_steady', 'rate_watch_unknown_start', 'rate_watch_unknown_twice', 'rate_watch_unknown_in_a_row',
                    'rate_watch_never_read', 'rate_watch_lines', 'rate_watch_low_dips', 'rate_watch_to_fractional',
                    'rate_watch_low_dips_24', 'rate_watch_to_whole')
+
+    def test_frame_packing_needs_a_rate(self):
+        with open(os.path.join(SRC, 'vpin.c')) as f:
+            code = f.read()
+        start = code.index('static int set_3d(')
+        source = r'''
+#include <assert.h>
+#include "logic.h"
+static int out_3d, writes;
+static double left_3d_at;
+#define STEREO "stereo"
+#define TX_CONFIG "config"
+#define read_file(path, text, len) ((void)0)
+#define logf_(...) ((void)0)
+#define now_s() 1.0
+static int display_has_fp(int h, int rate) { return h == 1080 && rate_class(rate, NULL) == 24; }
+static int write_file(const char *path, const char *text) {
+    assert(!strcmp(path, TX_CONFIG));
+    assert(!strcmp(text, writes ? "3doff" : "3dfp"));
+    writes++;
+    return 0;
+}
+''' + code[start:code.index('\n}', start) + 2] + r'''
+int main(void) {
+    assert(!set_3d(1080, 0, 1) && !writes);
+    assert(set_3d(1080, 2397, 1) && out_3d);
+    assert(!set_3d(1080, 2400, 1) && out_3d);
+    assert(!set_3d(1080, 0, 1) && out_3d && writes == 1);
+    assert(!set_3d(1080, 2397, 1) && out_3d && writes == 1);
+    assert(set_3d(0, 2400, 1) && !out_3d && writes == 2);
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, 'fp')
+            subprocess.run([cc(), '-std=gnu11', '-Wall', '-Werror', '-I', SRC, '-x', 'c', '-', '-o', exe],
+                           input=source, text=True, check=True)
+            subprocess.run([exe], check=True)
+
+    def test_rate_polls_keep_bypass_colour(self):
+        with open(os.path.join(SRC, 'vpin.c')) as f:
+            code = f.read()
+        field = code.index('static int rx_field(')
+        start = code.index('static char rx[2048];', code.index('int main('))
+        end = code.index('\n', code.index('in_depth = rx[0]', start))
+        source = r'''
+#include <assert.h>
+#include <time.h>
+#include "logic.h"
+#define RX_INFO "rx"
+#define nanosleep(delay, rem) ((void)(delay))
+#define fp_eye_height(fmt, lines) 0
+static int reads;
+static int read_file(const char *path, char *buf, size_t len) {
+    const char *sample[] = {
+        "Hactive: 1920\nVactive: 1080\nColor Space: 0-RGB\nColor Depth: 10\nFrame Rate: 2396\n",
+        "Frame Rate: 2396\n", "", "Color Space: 1-YUV422\n", "", ""
+    };
+    assert(reads < LOCK_SAMPLES);
+    snprintf(buf, len, "%s", sample[reads++]);
+    return 0;
+}
+''' + code[field:code.index('\n}', field) + 2] + r'''
+int main(void) {
+    int src_w, src_h, cap_fp, cap_422, in_space, in_depth, watched_lines = 0;
+''' + code[start:end] + r'''
+    assert(reads == 6 && rate == 2397 && src_w == 1920 && src_h == 1080);
+    assert(!cap_fp && !cap_422 && !interlaced && in_space == 0 && in_depth == 10);
+    assert(!raw_input(1, 1, in_space, 1, 0));
+    assert(!raw_input(1, 1, -1, 0, 1));
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, 'rx')
+            subprocess.run([cc(), '-std=gnu11', '-Wall', '-Werror', '-I', SRC, '-x', 'c', '-', '-o', exe],
+                           input=source, text=True, check=True)
+            subprocess.run([exe], check=True)
 
     def test_input_colour(self):
         self.check('input_colour')

@@ -95,6 +95,33 @@ static inline bool pass_area(const u32 *src_bars, u32 src_w, u32 src_h, const in
 	return true;
 }
 
+/* The active area grown to hold what the box draws over the picture (its
+ * on-screen menu and messages): a display shows nothing outside the area
+ * level 5 names (seen 2027-01-01, a Hisense television: a line drawn in a
+ * film's black bar was not there, one over the picture was). `osd`: x y
+ * width height of what is drawn, in the graphics layer's own pixels, then the
+ * layer's width and height; the layer is shown at the output's height,
+ * centred (a 3840 wide layer on a 4096 wide output). bars: left right top
+ * bottom, output pixels, changed in place. True when they were changed. */
+static inline bool pass_area_osd(u32 *bars, const u32 *osd, u32 out_w, u32 out_h)
+{
+	s64 x0, x1, y0, y1, off;
+	bool changed = false;
+
+	if (!osd[2] || !osd[3] || !osd[4] || !osd[5] || !out_w || !out_h)
+		return false;
+	off = ((s64)out_w - (s64)osd[4] * out_h / osd[5]) / 2;
+	x0 = pass_within(off + (s64)osd[0] * out_h / osd[5], out_w);
+	x1 = pass_within(off + ((s64)osd[0] + osd[2]) * out_h / osd[5] + 1, out_w);
+	y0 = pass_within((s64)osd[1] * out_h / osd[5], out_h);
+	y1 = pass_within(((s64)osd[1] + osd[3]) * out_h / osd[5] + 1, out_h);
+	if (x0 < bars[0]) { bars[0] = x0; changed = true; }
+	if ((s64)out_w - x1 < bars[1]) { bars[1] = out_w - x1; changed = true; }
+	if (y0 < bars[2]) { bars[2] = y0; changed = true; }
+	if ((s64)out_h - y1 < bars[3]) { bars[3] = out_h - y1; changed = true; }
+	return changed;
+}
+
 /* The payload's level 5 block set to `bars` (left right top bottom): written
  * over the block when the payload has one, added as its last block when it
  * has none and a bar is not zero. The payload's new size (its old one when

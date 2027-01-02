@@ -489,6 +489,7 @@ static struct {
  * process: DRM removes a file's framebuffers when it is closed, which would
  * turn the output off, so the DRM file stays open. */
 #define OSD_FILE "/run/symphonyvp/osd"		/* from vposd: the menu image */
+#define PASS_OSD "/sys/module/tonemap/parameters/pass_osd"	/* where it is drawn, for a Dolby Vision picture passed on (pass.c) */
 #define OSD_SIZE "/run/symphonyvp/osd_size"	/* to vposd: the layer's W H */
 
 static void osd_size_write(unsigned w, unsigned h)
@@ -1243,6 +1244,12 @@ static void osd_apply(int force)
 	if (f)
 		fclose(f);
 	osd_px = px; osd_py = py; osd_pw = pw; osd_ph = ph; osd_my = my; osd_mh = mh;
+	if (access(PASS_OSD, W_OK) == 0) {
+		char t[96];
+
+		snprintf(t, sizeof(t), "%d,%d,%d,%d,%u,%u", px, py, pw, ph, (unsigned)drm_fb_w, (unsigned)drm_fb_h);
+		write_file(PASS_OSD, t);
+	}
 	timing_draw();
 	fb_dirty();
 }

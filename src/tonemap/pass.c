@@ -49,6 +49,8 @@
  *   /sys/module/tonemap/parameters/pass_exact  1: samples below video black are kept
  *   /sys/module/tonemap/parameters/pass_dv     1: a standard Dolby Vision picture goes out as one
  *   /sys/module/tonemap/parameters/pass_hp     1: an HDR10+ input's packets go out with its frames
+ *   /sys/module/tonemap/parameters/pass_osd    what the box draws over the picture (vpin): kept in the
+ *                                              active area a Dolby Vision picture's metadata names
  *   /sys/module/tonemap/parameters/pass_dither 1: the output's dither left on, to compare
  *   /sys/module/tonemap/parameters/pass_state  what is being sent
  */
@@ -79,6 +81,10 @@ MODULE_PARM_DESC(pass_ll, "Source Direct: a low latency Dolby Vision input's pac
 static uint pass_dither;
 module_param(pass_dither, uint, 0644);
 MODULE_PARM_DESC(pass_dither, "the output's dither left as the kernel sets it, to compare: 1 left, 0 taken off (default)");
+static uint pass_osd[6];
+static int pass_osd_n;
+module_param_array(pass_osd, uint, &pass_osd_n, 0644);
+MODULE_PARM_DESC(pass_osd, "what the box draws over the picture, from vpin: x,y,width,height in the graphics layer's pixels, then the layer's width,height (a width of 0: nothing)");
 static int pass_cs = -1;
 module_param(pass_cs, int, 0644);
 MODULE_PARM_DESC(pass_cs, "the output's colour format for the display's packets: 0 RGB, 1 4:2:2, 2 4:4:4, 3 4:2:0, -1 not known (default)");
@@ -309,7 +315,15 @@ static void dv_frame(struct vframe_s *vf, u32 seq)
 	}
 	dvm_level(dv_pay, size, 5, src_bars, 4);
 	if (sw && sh && pass_area(src_bars, sw, sh, crop, win, vi->width, vi->height, bars)) {
-		u32 s2 = pass_set_l5(dv_pay, size, sizeof(dv_pay), bars);
+		u32 osd[6], s2;
+		int i;
+
+		/* ... and what the box draws is inside it (pass_math.h) */
+		for (i = 0; i < 6; i++)
+			osd[i] = READ_ONCE(pass_osd[i]);
+		if (READ_ONCE(pass_osd_n) == 6)
+			pass_area_osd(bars, osd, vi->width, vi->height);
+		s2 = pass_set_l5(dv_pay, size, sizeof(dv_pay), bars);
 
 		if (s2) {
 			size = s2;

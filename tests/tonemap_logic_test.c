@@ -894,6 +894,23 @@ int main(void)
 		CHECK("pass_area_clipped", pass_area(src, 3840, 2160, crop, win, 3840, 2160, bars) &&
 		      bars[2] == 0 && bars[3] == 0, "%u %u", bars[2], bars[3]);
 		crop[0] = crop[2] = 1080;
+		{
+			u32 b[4] = { 0, 0, 280, 280 }, osd[6] = { 58, 43, 1427, 142, 3840, 2160 };
+			u32 none[6] = { 0, 0, 0, 0, 3840, 2160 }, mid[6] = { 1134, 908, 1572, 345, 3840, 2160 };
+			u32 half[6] = { 29, 21, 713, 71, 1920, 1080 };
+
+			CHECK("pass_area_osd_in_bar", pass_area_osd(b, osd, 3840, 2160) &&
+			      b[0] == 0 && b[1] == 0 && b[2] == 43 && b[3] == 280, "%u %u %u %u", b[0], b[1], b[2], b[3]);
+			b[2] = 280;
+			CHECK("pass_area_osd_none", !pass_area_osd(b, none, 3840, 2160) && !pass_area_osd(b, mid, 3840, 2160) &&
+			      b[2] == 280 && b[3] == 280, "%u %u", b[2], b[3]);
+			/* a 1920 layer on a 2160 line output: twice the size */
+			CHECK("pass_area_osd_scaled", pass_area_osd(b, half, 3840, 2160) && b[2] == 42, "%u", b[2]);
+			/* a 3840 wide layer centred on a 4096 wide output, pillarboxed picture */
+			b[0] = 500; b[1] = 500; b[2] = 0; b[3] = 0;
+			CHECK("pass_area_osd_wide", pass_area_osd(b, osd, 4096, 2160) && b[0] == 128 + 58 && b[1] == 500,
+			      "%u %u", b[0], b[1]);
+		}
 		CHECK("pass_area_nothing", !pass_area(src, 3840, 2160, crop, win, 3840, 2160, bars) &&
 		      !pass_area(src, 0, 2160, crop, win, 3840, 2160, bars), "taken");
 		/* level 5 written over, the rest untouched */

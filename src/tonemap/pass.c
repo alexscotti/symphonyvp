@@ -49,6 +49,7 @@
  *   /sys/module/tonemap/parameters/pass_exact  1: samples below video black are kept
  *   /sys/module/tonemap/parameters/pass_dv     1: a standard Dolby Vision picture goes out as one
  *   /sys/module/tonemap/parameters/pass_hp     1: an HDR10+ input's packets go out with its frames
+ *   /sys/module/tonemap/parameters/pass_dither 1: the output's dither left on, to compare
  *   /sys/module/tonemap/parameters/pass_state  what is being sent
  */
 #include <linux/kernel.h>
@@ -75,6 +76,9 @@ MODULE_PARM_DESC(pass_exact, "Bypass: samples below video black are kept: 1 on, 
 static uint pass_ll;
 module_param(pass_ll, uint, 0644);
 MODULE_PARM_DESC(pass_ll, "Source Direct: a low latency Dolby Vision input's packet goes out: 1 on, 0 off (default)");
+static uint pass_dither;
+module_param(pass_dither, uint, 0644);
+MODULE_PARM_DESC(pass_dither, "the output's dither left as the kernel sets it, to compare: 1 left, 0 taken off (default)");
 static int pass_cs = -1;
 module_param(pass_cs, int, 0644);
 MODULE_PARM_DESC(pass_cs, "the output's colour format for the display's packets: 0 RGB, 1 4:2:2, 2 4:4:4, 3 4:2:0, -1 not known (default)");
@@ -521,13 +525,14 @@ void pass_frame_out(struct vframe_s *vf, u32 seq)
 	else
 		ll_stop();
 	avi_frame();
-	if (dv_on || READ_ONCE(pass_exact)) {
+	if (dv_on || READ_ONCE(pass_exact))
 		vadj_off();
-		dith_off();
-	} else {
+	else
 		vadj_back();
+	if ((dv_on || READ_ONCE(pass_exact)) && !READ_ONCE(pass_dither))
+		dith_off();
+	else
 		dith_back();
-	}
 	if (said++ % 24)
 		return;
 	if (dv_on)

@@ -127,6 +127,14 @@ class EditorTest(unittest.TestCase):
         b = bytearray(SAMSUNG[:128]); b[126] = 1; E.fix_checksum(b)
         return bytes(b) + bytes(E.cta_build((blk[0], blk[1], blk[3]), dbs, [])), len(video) - 1 - len(tail)
 
+    def test_dv_takes_standard(self):
+        raw, _ = self.full_avr_like()
+        self.assertFalse(X.dv_takes_standard(raw), 'no Dolby Vision block')
+        self.assertTrue(X.dv_takes_standard(X.add_dv(raw, 1000)), 'version 2, standard + low latency')
+        self.assertFalse(X.dv_takes_standard(X.add_dv(raw, 1000, 'low_latency')), 'version 2, low latency only')
+        self.assertTrue(X.dv_takes_standard(X.add_dv(raw, 1000, 'standard')), 'version 1, standard only')
+        self.assertFalse(X.dv_takes_standard(b'not an EDID'))
+
     def test_dolby_vision_standard_only_is_a_version_1_block(self):
         raw, _ = self.full_avr_like()
         got = X.add_dv(raw, 1000, 'standard')

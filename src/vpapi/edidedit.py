@@ -428,6 +428,22 @@ def lldv_at_or_below(nits):
     return fit[-1] if fit else LLDV_ALL[0]
 
 
+def dv_takes_standard(raw):
+    """Does this EDID offer standard (TV-led) Dolby Vision? A version 2 block
+    says so in its interface field (it always offers low latency); the two
+    older versions always offer it. False with no Dolby Vision block, or an
+    EDID that cannot be read."""
+    try:
+        blk = dv_block(parse(to_json(raw)))
+    except Exception:
+        return False
+    if blk is None:
+        return False
+    if blk.get('version') == 2:
+        return str(blk.get('interface') or '').startswith('standard')
+    return True
+
+
 DV_INTERFACES = ('standard+low_latency', 'low_latency', 'standard')
 
 

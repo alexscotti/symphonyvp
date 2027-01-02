@@ -110,6 +110,15 @@ void aml_write_vcbus(unsigned int reg, unsigned int val);
  * on 45 % of a frame's pixels with it on, on all of them with it off). */
 #define VPP_VADJ1_MISC 0x3280
 
+/* The transmitter's last stage (VPU_HDMI_DITH_CNTL, the kernel's
+ * hdmitx21_dither_config): bit 4 dithers an 8-bit output. The kernel sets it
+ * at every 8-bit mode set unless its own Dolby Vision is on, which ours
+ * never is: read set with a standard Dolby Vision picture going out
+ * (2027-01-01, 0x410, with Source Direct and with Bypass). The tunnel's
+ * bytes are data, not samples, and Bypass sends samples on as they are. */
+#define VPU_HDMI_DITH_CNTL 0x27fc
+#define DITH_EN (1u << 4)
+
 #define PASS_AGAIN 48				/* frames between two sendings of an unchanged packet */
 
 static bool dv_on;				/* core 3 is in the path */
@@ -192,6 +201,29 @@ static void vadj_back(void)
 	if (vadj_was)
 		VSYNC_WR_MPEG_REG(VPP_VADJ1_MISC, VSYNC_RD_MPEG_REG(VPP_VADJ1_MISC) | vadj_was);
 	vadj_was = 0;
+}
+
+/* The output's dither off: at the start, and whenever a mode set turns it
+ * on again. */
+static u32 dith_was;				/* the register as we left it, 0: not ours */
+
+static void dith_off(void)
+{
+	u32 d = aml_read_vcbus(VPU_HDMI_DITH_CNTL);
+
+	if (d & DITH_EN) {
+		dith_was = d & ~DITH_EN;
+		aml_write_vcbus(VPU_HDMI_DITH_CNTL, dith_was);
+	}
+}
+
+/* ... and on again, unless a mode set has written the register since (its
+ * value is then the new mode's: no dither for a deeper output). */
+static void dith_back(void)
+{
+	if (dith_was && aml_read_vcbus(VPU_HDMI_DITH_CNTL) == dith_was)
+		aml_write_vcbus(VPU_HDMI_DITH_CNTL, dith_was | DITH_EN);
+	dith_was = 0;
 }
 
 static void dv_stop(void)
@@ -489,10 +521,13 @@ void pass_frame_out(struct vframe_s *vf, u32 seq)
 	else
 		ll_stop();
 	avi_frame();
-	if (dv_on || READ_ONCE(pass_exact))
+	if (dv_on || READ_ONCE(pass_exact)) {
 		vadj_off();
-	else
+		dith_off();
+	} else {
 		vadj_back();
+		dith_back();
+	}
 	if (said++ % 24)
 		return;
 	if (dv_on)
@@ -545,6 +580,7 @@ void pass_exit(void)
 	if (vadj_was)
 		aml_write_vcbus(VPP_VADJ1_MISC, aml_read_vcbus(VPP_VADJ1_MISC) | vadj_was);
 	vadj_was = 0;
+	dith_back();
 	hp_stop();
 	ll_stop();
 	if (avi_on && tx_avi)

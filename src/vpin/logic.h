@@ -113,6 +113,18 @@ static inline int bypass_key(int bypass, int space, int depth)
 	return 1 + (space < 0 ? 0 : (space + 1) * 16 + (space == 1 ? 12 : depth < 0 ? 0 : depth));
 }
 
+/* Bypass: is this input one to store and send on exactly as it comes (the
+ * `bypass` of keep_444 and raw_input below)? Every picture but a standard
+ * ("TV-led") Dolby Vision one (`tvled`): that is 12-bit 4:2:2 in an 8-bit
+ * container, which tonemap.ko has the chip unpack and pack again sample for
+ * sample (pass.c), from the three bytes in the order vdin stores them by
+ * itself. Seen 2027-01-01: stored as an RGB picture is for Bypass, it went
+ * out with luma's top byte where chroma's belongs. */
+static inline int exact_input(int bypass, int tvled)
+{
+	return bypass && !tvled;
+}
+
 /* Bypass: is the input's full colour resolution to be stored (vdin makes 4:2:2
  * of RGB and 4:4:4 by itself)? Not frame packing (`eye`: its own storage) nor
  * an interlaced input. Measured 2026-12-30: 1080p60 RGB, the output equal to

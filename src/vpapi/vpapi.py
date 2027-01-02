@@ -2526,6 +2526,7 @@ class InputEdid:
         self.display_connected = False
         self.state = {}
         self.dv_cache = (None, None)
+        self._dv_seen = (None, False)       # the display's EDID, and whether it offers standard Dolby Vision
         self.applied = self._applied_at_boot()
         self.delay = avrdelay.EdidDelay()
         self.delay_view = self.delay_set = None
@@ -2588,6 +2589,16 @@ class InputEdid:
             return d, ''
         d = self._read(self.display_path)
         return d, '' if d is None else 'The display is not connected: following the last one seen.'
+
+    def display_takes_standard_dv(self):
+        """Does the display's own EDID offer standard (TV-led) Dolby Vision?"""
+        with self.lock:
+            d, _ = self.display()
+        if d is None:
+            return False
+        if d != self._dv_seen[0]:
+            self._dv_seen = (d, edidedit.dv_takes_standard(d))
+        return self._dv_seen[1]
 
     def target(self):
         """(edid bytes, source, note) for the settings and the display now:
@@ -4814,14 +4825,18 @@ class Visible:
 SOURCE_HINTS_VERSION = 1
 
 
-def source_hints(store):
+def source_hints(store, display_standard_dv=False):
     """What a source feeding this box should send (GET /api/source_hints), in
     words a player turns into its own settings. The box does the scaling, the
-    tone mapping and the placement, so the source sends each film as it is."""
+    tone mapping and the placement, so the source sends each film as it is.
+    `display_standard_dv`: the display's own EDID offers standard Dolby Vision."""
     proc = store.processor()
     bypass = store.bypassed()
     if store.bypass_set():
-        dv = None                           # the display's own EDID: what it takes
+        # the display's own EDID is offered: standard where the display takes
+        # it (the picture is then its to map, and a player that sent standard
+        # before Bypass came on goes on as it was), else what that EDID says
+        dv = 'standard' if display_standard_dv else None
     elif proc.get('edid_mode', 'follow') not in EDID_ADDS or proc.get('edid_dv', 'standard') == 'edid':
         dv = None                           # the EDID is not ours to speak for
     else:
@@ -4917,7 +4932,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(live.geometry_view() if live and live.geometry else
                                   self.server.geometry.view())
         if path == '/api/source_hints':
-            return self.send_json(source_hints(self.server.store))
+            takes = getattr(getattr(self.server, 'edid', None), 'display_takes_standard_dv', None)
+            return self.send_json(source_hints(self.server.store, bool(takes and takes())))
         if path == '/api/pattern':
             return self.send_json(self.server.pattern.view())
         if path == '/api/osd':

@@ -1874,39 +1874,6 @@ int main(int argc, char **argv)
 				snprintf(es, sizeof(es), "%d", eye);
 				write_file(TONEMAP_EYE, es);
 			}
-			/* A frame packed input is stored 8 bits a component (it is 8 bits:
-			 * HDMI 1.4 3D). Left automatic, vdin sometimes stored it 10 bit
-			 * full pack with the values wrapped (posterised, false colours;
-			 * 2026-12-05, seen in wbcap pictures of the output). Every other
-			 * input is left to the driver, which stores HDR and 4:2:2 at 10
-			 * bits, the most it can ("vdin not support 12bit now": a 12-bit
-			 * input is stored at 10). Until 2026-12-07 this asked for 8 bits
-			 * for EVERY input (the test was made with a constant 2205 lines,
-			 * which is frame packing whatever the format): HDR10 and Dolby
-			 * Vision low latency were tone mapped from 8 bits. */
-			write_file("/sys/class/vdin/vdin0/attr", eye ? "color_depth 8" :
-				   deep_444(keep_444(bypass, in_space, vact, eye, interlaced), in_depth, vact) ?
-				   "color_depth 10" : "color_depth 0");
-			/* Bypass: RGB and 4:4:4 stored as 4:4:4 (its dest_cfmt 2; 0 0: at
-			 * the size it has), else vdin's own rule (logic.h, keep_444) */
-			int can = 0, raw, keep;
-			{
-				char cs[16] = "";
-
-				if (read_file(PASS_CAN, cs, sizeof(cs)) == 0)
-					can = atoi(cs);
-			}
-			/* ... and with a kernel that can tell the display so (patch
-			 * 0032), unconverted: vdin with no matrix at all (its debug
-			 * switch, any number that is no matrix; it is read at a
-			 * capture's start), so RGB stays RGB, full range full and a
-			 * small picture's BT.601 colours as they are */
-			keep = keep_444(bypass, in_space, vact, eye, interlaced);
-			raw = raw_input(bypass, can, in_space, keep, access(RGB_RAW, W_OK) == 0);
-			write_file(VDIN_ATTR, raw ? "manual_change_csc 999" : "manual_change_csc 0");
-			if (access(RGB_RAW, W_OK) == 0)
-				write_file(RGB_RAW, raw && in_space == 0 ? "1" : "0");
-			write_file(VDIN_ATTR, keep ? "conversion 0 0 2" : "conversion");
 			/* the kind of Dolby Vision, the most of three readings (logic.h) */
 			int kind = 0, hdr_on = 0;	/* hdr_on: an HDR10+ or HDR10 picture sent on */
 			char direct[32] = "";
@@ -1934,6 +1901,45 @@ int main(int argc, char **argv)
 					announce_again = 1;
 				last_kind = kind;
 			}
+			/* Bypass sends a picture on as it is stored (logic.h, exact_input):
+			 * not a standard Dolby Vision one, whose three bytes the cores that
+			 * unpack it take in the order vdin stores them by itself. Stored as
+			 * G B R (patch 0034) it went out scrambled (seen 2027-01-01, a
+			 * 2160p24 film over an RGB link: luma's top byte where chroma's goes). */
+			int exact = exact_input(bypass, kind == 2 && !eye && !interlaced);
+			/* A frame packed input is stored 8 bits a component (it is 8 bits:
+			 * HDMI 1.4 3D). Left automatic, vdin sometimes stored it 10 bit
+			 * full pack with the values wrapped (posterised, false colours;
+			 * 2026-12-05, seen in wbcap pictures of the output). Every other
+			 * input is left to the driver, which stores HDR and 4:2:2 at 10
+			 * bits, the most it can ("vdin not support 12bit now": a 12-bit
+			 * input is stored at 10). Until 2026-12-07 this asked for 8 bits
+			 * for EVERY input (the test was made with a constant 2205 lines,
+			 * which is frame packing whatever the format): HDR10 and Dolby
+			 * Vision low latency were tone mapped from 8 bits. */
+			write_file("/sys/class/vdin/vdin0/attr", eye ? "color_depth 8" :
+				   deep_444(keep_444(exact, in_space, vact, eye, interlaced), in_depth, vact) ?
+				   "color_depth 10" : "color_depth 0");
+			/* Bypass: RGB and 4:4:4 stored as 4:4:4 (its dest_cfmt 2; 0 0: at
+			 * the size it has), else vdin's own rule (logic.h, keep_444) */
+			int can = 0, raw, keep;
+			{
+				char cs[16] = "";
+
+				if (read_file(PASS_CAN, cs, sizeof(cs)) == 0)
+					can = atoi(cs);
+			}
+			/* ... and with a kernel that can tell the display so (patch
+			 * 0032), unconverted: vdin with no matrix at all (its debug
+			 * switch, any number that is no matrix; it is read at a
+			 * capture's start), so RGB stays RGB, full range full and a
+			 * small picture's BT.601 colours as they are */
+			keep = keep_444(exact, in_space, vact, eye, interlaced);
+			raw = raw_input(exact, can, in_space, keep, access(RGB_RAW, W_OK) == 0);
+			write_file(VDIN_ATTR, raw ? "manual_change_csc 999" : "manual_change_csc 0");
+			if (access(RGB_RAW, W_OK) == 0)
+				write_file(RGB_RAW, raw && in_space == 0 ? "1" : "0");
+			write_file(VDIN_ATTR, keep ? "conversion 0 0 2" : "conversion");
 			{
 				/* The GPU scaler: whole frames, not compressed, and no 12-bit
 				 * tunnel (it reads plain 10-bit 4:2:2). vdin reads both at a
@@ -1950,7 +1956,7 @@ int main(int argc, char **argv)
 				/* ... and a 2160p 4:4:4 picture kept at 10 bits (Bypass): vdin's
 				 * compressed frames of one come out a quarter as bright and
 				 * green (seen 2026-12-31), stored plain they are right */
-				plain = gpu || deep_444(keep_444(bypass, in_space, vact, eye, interlaced), in_depth, vact);
+				plain = gpu || deep_444(keep_444(exact, in_space, vact, eye, interlaced), in_depth, vact);
 				{
 					/* vdin decides a capture's compression from the flag it
 					 * had BEFORE this start, and takes the new one for the

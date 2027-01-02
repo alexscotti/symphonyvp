@@ -1222,6 +1222,12 @@ class ApiTest(unittest.TestCase):
         h = self.call('GET', '/api/source_hints')[1]
         self.assertEqual((h['dolby_vision'], h['dolby_vision_direct'], h['dolby_vision_film'], h['processing'], h['stereo']),
                          (None, False, False, 'bypass', 'frame_packing'))
+        # ... but a display that takes standard Dolby Vision itself is sent standard,
+        # so a player that sent it before Bypass came on does not change what it sends
+        self.srv.edid = type('Edid', (), {'hotplug': lambda self: None, 'display_takes_standard_dv': lambda self: True})()
+        h = self.call('GET', '/api/source_hints')[1]
+        self.assertEqual((h['dolby_vision'], h['dolby_vision_direct'], h['dolby_vision_film'], h['processing']),
+                         ('standard', False, False, 'bypass'))
 
     def test_patch_undo_and_errors(self):
         pid = self.call('GET', '/api/settings')[1]['profiles'][0]['id']

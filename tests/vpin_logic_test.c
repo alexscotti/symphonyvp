@@ -79,6 +79,7 @@ int main(void)
 		CHECK("bypass_key", !bypass_key(0, 2, 8) && bypass_key(1, 2, 8) && bypass_key(1, 2, 8) == bypass_key(1, 0, 8) &&
 		      bypass_key(1, 2, 8) != bypass_key(1, 2, 10) && bypass_key(1, 1, 8) == bypass_key(1, 1, 12) &&
 		      bypass_key(1, 1, 12) != bypass_key(1, 2, 12) && bypass_key(1, -1, 0), "%d", bypass_key(1, 2, 8));
+		CHECK("exact_input", exact_input(1, 0) && !exact_input(1, 1) && !exact_input(0, 0) && !exact_input(0, 1), "%d", 0);
 		CHECK("keep_444", keep_444(1, 0, 1080, 0, 0) && keep_444(1, 2, 1080, 0, 0) && keep_444(1, 2, 2160, 0, 0) &&
 		      !keep_444(1, 1, 1080, 0, 0) && !keep_444(1, 3, 2160, 0, 0) && !keep_444(0, 0, 1080, 0, 0) &&
 		      !keep_444(1, 2, 2205, 1080, 0) && !keep_444(1, 2, 540, 0, 1), "%d", 0);

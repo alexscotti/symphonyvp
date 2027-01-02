@@ -142,7 +142,7 @@ class EditorTest(unittest.TestCase):
         obj = X.parse(X.to_json(got))
         dv = X.dv_block(obj)
         self.assertEqual((dv['version'], dv['low_latency'], dv['yuv422_12bit'], dv['supports_2160p60']),
-                         (1, 0, True, True))
+                         (1, 0, False, True))         # no 12-bit 4:2:2 form: the 8-bit RGB one only
         self.assertEqual(X.normalize(obj)[1]['extensions'][0]['data_blocks'][
             obj['extensions'][0]['data_blocks'].index(dv)]['_derived']['low_latency_str'], 'Only Standard')
         self.assertIsNone(X.dv_form(obj), 'not the editor\'s version 2 form')

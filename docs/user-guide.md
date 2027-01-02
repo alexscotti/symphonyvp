@@ -139,7 +139,9 @@ chosen above but Follow Display (strict):
   and tone maps itself (see Standard Dolby Vision below), or low latency
   (LLDV), mapped by the player.
 - **Standard only**: standard Dolby Vision only, for a player that sends low
-  latency whenever it is offered.
+  latency whenever it is offered. Standard is offered in its 8-bit RGB form
+  alone, not as 12-bit YCbCr 4:2:2: choose it too for a player that sends
+  standard Dolby Vision as 4:2:2 when it may (a Kaleidescape Strato).
 - **LLDV only**: low latency only, for a player that does not manage
   standard Dolby Vision.
 - **As the EDID has it**: nothing added. The EDID is presented exactly as it

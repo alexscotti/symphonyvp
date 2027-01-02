@@ -159,11 +159,15 @@ DEFAULT_DV = {'block': 'vendor_video', 'extended_tag': 1, 'oui': '00-D0-46',
               'unique_ry_raw': 10, 'unique_bx_raw': 1, 'unique_by_raw': 3}
 # Standard (TV-led) Dolby Vision only: a version 2 block always offers low
 # latency, so this is a version 1 block with its low latency bit clear (same
-# primaries, DM v3.x, 12-bit YCbCr 4:2:2, 2160p60, 1000 cd/m2: a player sending
-# standard Dolby Vision maps nothing, so the figure steers nothing).
+# primaries, DM v3.x, 2160p60, 1000 cd/m2: a player sending standard Dolby
+# Vision maps nothing, so the figure steers nothing). It does not offer the
+# 12-bit YCbCr 4:2:2 form of standard Dolby Vision, only the 8-bit RGB one:
+# a player that picks 4:2:2 when it may (a Kaleidescape Strato, reported
+# 2027-01-01) sends a picture the box stores without its low bits, banded when
+# it is sent on; its owner had cleared the same bit with an HDFury.
 DEFAULT_DV_STANDARD = {'block': 'vendor_video', 'extended_tag': 1, 'oui': '00-D0-46',
                        'vendor': 'Dolby', 'kind': 'dolby_vision', 'version': 1,
-                       'dm_version': 1, 'yuv422_12bit': True, 'supports_2160p60': True,
+                       'dm_version': 1, 'yuv422_12bit': False, 'supports_2160p60': True,
                        'global_dimming': False, 'target_max_luminance_raw': 18,
                        'colorimetry': 1, 'target_min_luminance_raw': 0, 'low_latency': 0,
                        'unique_gx_raw': 43, 'unique_gy_raw': 76, 'unique_rx_raw': 21,

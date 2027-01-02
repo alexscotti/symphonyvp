@@ -368,7 +368,7 @@ class RoomTest(unittest.TestCase):
             self.assertIn('first two blocks', str(c.exception))
         got = X.add_dv(filled(BUILTIN, 12), 1037)              # exactly the room: to byte 126
         self.assertEqual(got[128 + 2], 127)
-        self.assertEqual(got[128 + 115:128 + 127].hex(), 'eb0146d0004500825798a953', 'the whole block, as asked')
+        self.assertEqual(got[128 + 115:128 + 127].hex(), 'eb0146d0004400825798a953', 'the whole block, as asked')
         self.assertEqual(edit(got)['dv']['max_cdm2'], 1037)
         got = X.add_hdr10plus(filled(BUILTIN, 6))
         self.assertEqual(got[128 + 121:128 + 127].hex(), 'e5018b849001')

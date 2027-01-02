@@ -146,12 +146,15 @@ DEFAULT_COLORIMETRY = {'block': 'colorimetry', 'extended_tag': 5, 'name': 'color
                        'st2113rgb': False}
 # Defaults (HDR10+ App Version 1; Dolby Vision v2, BT.2020
 # primaries, low-latency 12-bit YCbCr 4:2:2, DM v3.x, ~1000 cd/m2).
+# Neither Dolby Vision block offers STANDARD Dolby Vision as 12-bit YCbCr
+# 4:2:2 (yuv422_12bit): every source has the 8-bit RGB form, and the flag
+# says nothing about low latency, which is 4:2:2 by its interface field.
 DEFAULT_HDR10PLUS = {'block': 'vendor_video', 'extended_tag': 1, 'oui': '90-84-8B',
                      'vendor': 'HDR10+', 'kind': 'hdr10plus', 'application_version': 1,
                      'full_frame_peak_lum_index': 0, 'peak_lum_index': 0}
 DEFAULT_DV = {'block': 'vendor_video', 'extended_tag': 1, 'oui': '00-D0-46',
               'vendor': 'Dolby', 'kind': 'dolby_vision', 'version': 2,
-              'dm_version': 1, 'yuv422_12bit': True, 'backlight_control': False,
+              'dm_version': 1, 'yuv422_12bit': False, 'backlight_control': False,
               'global_dimming': False, 'backlt_min_luma': 0, 'target_min_pq_raw': 0,
               'interface': 'low_latency', 'supports_10b_12b_444': '12bit',
               'target_max_pq_raw': 15,

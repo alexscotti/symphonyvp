@@ -171,7 +171,7 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c b/commo
  	} else if (hdr_process_select == IPT_SDR) {
  		for (i = 0; i < HDR2_OETF_LUT_SIZE; i++) {
  			hdr_lut_param.oetf_lut[i]  = oe_y_lut_sdr[i];
-@@ -4575,6 +4603,20 @@
+@@ -4575,6 +4603,29 @@
  			pr_csc(1, "%s: prime_sl frame,SDR_GMT_CONVERT mtx change\n", __func__);
  		}
  #endif
@@ -187,6 +187,15 @@ diff -ru a/common_drivers/drivers/media/enhancement/amvecm/set_hdr2_v0.c b/commo
 +				if (i < 9)	/* 2048 is one */
 +					hdr_mtx_param.mtx_gamut[i] = in2020 ?
 +						(i % 4 ? 0 : 2048) : ncl_709_2020[i];
++			}
++			/* T7's limited-range round trip (1192 * 876 / 1024^2)
++			 * loses four codes at white. Recover two on the mapped
++			 * SDR path only: the measured capture already rounds high.
++			 * Leave chroma and the PQ output curve's matrix alone.
++			 */
++			if (!in2020 && force_sdr_out == 1 && get_cpu_type() == MESON_CPU_MAJOR_ID_T7) {
++				hdr_mtx_param.mtx_out[0] = 231;
++				hdr_mtx_param.mtx_out[1] = 595;
 +			}
 +		}
  		hdr_mtx_param.mtx_on = MTX_ON;
